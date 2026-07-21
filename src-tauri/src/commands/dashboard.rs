@@ -11,6 +11,8 @@ pub struct DashboardData {
     pub ganancias_hoy: f64,
     pub dia_cerrado: bool,
     pub productos_por_categoria: Vec<CategoriaCount>,
+    pub bajo_stock_general: i64,
+    pub bajo_stock_tienda: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,6 +92,18 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
     .filter_map(|r| r.ok())
     .collect();
 
+    let bajo_stock_general: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM products WHERE activo = 1 AND cantidad_general <= COALESCE(stock_minimo,0) AND stock_minimo > 0",
+        [],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+
+    let bajo_stock_tienda: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM store_inventory si JOIN products p ON p.id = si.product_id AND p.activo = 1 WHERE si.cantidad <= si.stock_minimo AND si.stock_minimo > 0",
+        [],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+
     Ok(DashboardData {
         valor_inventario_general,
         valor_inventario_tienda,
@@ -97,6 +111,8 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
         ganancias_hoy,
         dia_cerrado,
         productos_por_categoria,
+        bajo_stock_general,
+        bajo_stock_tienda,
     })
 }
 

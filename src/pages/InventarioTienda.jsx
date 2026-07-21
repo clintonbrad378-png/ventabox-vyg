@@ -18,9 +18,10 @@ export default function InventarioTienda() {
   const [showTransfer, setShowTransfer] = useState(false);
   const [showAjuste, setShowAjuste] = useState(null);
   const [origenId, setOrigenId] = useState("");
-  const [transfer, setTransfer] = useState({ product_id: "", cantidad: "", precio_venta: "" });
+  const [transfer, setTransfer] = useState({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "" });
   const [ajusteCant, setAjusteCant] = useState("");
   const [ajustePrecio, setAjustePrecio] = useState("");
+  const [ajusteStockMin, setAjusteStockMin] = useState("");
   const [loading, setLoading] = useState(true);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -53,7 +54,7 @@ export default function InventarioTienda() {
 
   async function abrirTransferir() {
     setOrigenId("");
-    setTransfer({ product_id: "", cantidad: "", precio_venta: "" });
+    setTransfer({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "" });
     try {
       setProductosDisponibles(await invoke("listar_inventario_general_disponible"));
     } catch (e) {
@@ -64,7 +65,7 @@ export default function InventarioTienda() {
 
   async function cambiarOrigen(id) {
     setOrigenId(id);
-    setTransfer({ product_id: "", cantidad: "", precio_venta: "" });
+    setTransfer({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "" });
     try {
       if (id) {
         const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(id) });
@@ -87,21 +88,25 @@ export default function InventarioTienda() {
     if (!transfer.product_id || !transfer.cantidad || !transfer.precio_venta) return;
     try {
       if (origenId) {
+        const sm = transfer.stock_minimo ? parseFloat(transfer.stock_minimo) : null;
         await invoke("transferir_desde_almacen", {
           input: {
             warehouse_id: parseInt(origenId),
             product_id: parseInt(transfer.product_id),
             cantidad: parseFloat(transfer.cantidad),
             precio_venta: parseFloat(transfer.precio_venta),
+            stock_minimo: sm,
           },
         });
         success("Producto transferido desde el almacén");
       } else {
+        const sm = transfer.stock_minimo ? parseFloat(transfer.stock_minimo) : null;
         await invoke("transferir_a_tienda", {
           input: {
             product_id: parseInt(transfer.product_id),
             cantidad: parseFloat(transfer.cantidad),
             precio_venta: parseFloat(transfer.precio_venta),
+            stock_minimo: sm,
           },
         });
         success("Producto transferido correctamente");
@@ -117,6 +122,7 @@ export default function InventarioTienda() {
     setShowAjuste(item);
     setAjusteCant(String(item.cantidad));
     setAjustePrecio(String(item.precio_venta));
+    setAjusteStockMin(String(item.stock_minimo || ""));
   }
 
   const handlePrint = () => {
@@ -179,7 +185,8 @@ export default function InventarioTienda() {
   async function guardarAjuste() {
     try {
       const pv = ajustePrecio.trim() ? parseFloat(ajustePrecio) : undefined;
-      await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: parseFloat(ajusteCant), precioVenta: pv });
+      const sm = ajusteStockMin.trim() ? parseFloat(ajusteStockMin) : null;
+      await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: parseFloat(ajusteCant), precioVenta: pv, stockMinimo: sm });
       success("Stock ajustado correctamente");
       setShowAjuste(null);
       cargar();
@@ -414,6 +421,15 @@ export default function InventarioTienda() {
             placeholder="0.00"
             required
           />
+          <Input
+            label="Stock Mínimo (opcional)"
+            type="number"
+            step="0.01"
+            min="0"
+            value={transfer.stock_minimo}
+            onChange={(e) => setTransfer({ ...transfer, stock_minimo: e.target.value })}
+            placeholder="0 = sin alerta"
+          />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowTransfer(false)}>Cancelar</Button>
@@ -443,6 +459,15 @@ export default function InventarioTienda() {
             min="0.01"
             value={ajustePrecio}
             onChange={(e) => setAjustePrecio(e.target.value)}
+          />
+          <Input
+            label="Stock Mínimo"
+            type="number"
+            step="0.01"
+            min="0"
+            value={ajusteStockMin}
+            onChange={(e) => setAjusteStockMin(e.target.value)}
+            placeholder="0 = sin alerta"
           />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">

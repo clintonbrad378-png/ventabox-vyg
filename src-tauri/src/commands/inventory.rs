@@ -23,6 +23,7 @@ pub struct TransferInput {
     pub product_id: i64,
     pub cantidad: f64,
     pub precio_venta: f64,
+    pub stock_minimo: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -136,8 +137,8 @@ pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<
         } else {
             conn.execute(
                 "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5, '')",
-                rusqlite::params![input.product_id, input.cantidad, input.precio_venta, um, now],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
+                rusqlite::params![input.product_id, input.cantidad, input.stock_minimo.unwrap_or(0.0), input.precio_venta, um, now],
             ).map_err(|e| e.to_string())?;
         }
 
@@ -179,7 +180,7 @@ pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<
 }
 
 #[tauri::command]
-pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_venta: Option<f64>) -> Result<StoreItem, String> {
+pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_venta: Option<f64>, stock_minimo: Option<f64>) -> Result<StoreItem, String> {
     if cantidad < 0.0 {
         return Err("La cantidad no puede ser negativa".to_string());
     }
@@ -207,6 +208,13 @@ pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_
             "UPDATE store_inventory SET cantidad=?1, precio_venta=?2, updated_at=?3 WHERE id=?4",
             rusqlite::params![cantidad, pv_final, now, id],
         ).map_err(|e| e.to_string())?;
+
+        if let Some(sm) = stock_minimo {
+            conn.execute(
+                "UPDATE store_inventory SET stock_minimo=?1, updated_at=?2 WHERE id=?3",
+                rusqlite::params![sm, now, id],
+            ).map_err(|e| e.to_string())?;
+        }
 
         let row = conn.query_row(
             "SELECT si.id, si.product_id, p.nombre, p.precio_unitario,

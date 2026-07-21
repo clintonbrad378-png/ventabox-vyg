@@ -151,6 +151,7 @@ impl Database {
             "ALTER TABLE sale_items ADD COLUMN ganancia REAL DEFAULT 0",
             "ALTER TABLE products ADD COLUMN activo INTEGER DEFAULT 1",
             "ALTER TABLE store_inventory ADD COLUMN origen_almacen TEXT DEFAULT ''",
+            "ALTER TABLE products ADD COLUMN stock_minimo REAL NOT NULL DEFAULT 0",
         ];
         for m in &migrations {
             conn.execute(m, []).ok();

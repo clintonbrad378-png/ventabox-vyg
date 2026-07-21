@@ -113,6 +113,7 @@ pub struct WarehouseTransferInput {
     pub product_id: i64,
     pub cantidad: f64,
     pub precio_venta: f64,
+    pub stock_minimo: Option<f64>,
 }
 
 #[tauri::command]
@@ -171,8 +172,8 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
         } else {
             conn.execute(
                 "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, updated_at, origen_almacen)
-                 VALUES (?1, ?2, 0, ?3, ?4, ?5)",
-                rusqlite::params![input.product_id, input.cantidad, input.precio_venta, now, nombre_almacen],
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![input.product_id, input.cantidad, input.stock_minimo.unwrap_or(0.0), input.precio_venta, now, nombre_almacen],
             ).map_err(|e| e.to_string())?;
         }
 

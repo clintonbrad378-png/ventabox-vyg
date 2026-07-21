@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart,
+  Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart, AlertTriangle,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { Button, KpiCard, SectionCard, Modal } from "../components/ui";
@@ -174,8 +174,8 @@ export default function Dashboard() {
   if (loading) {
     return (
       <div className="space-y-6 animate-pulse">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1,2,3,4].map(i => (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1,2,3,4,5,6].map(i => (
             <div key={i} className="h-28 bg-surface-800/50 rounded-2xl border border-surface-700" />
           ))}
         </div>
@@ -190,6 +190,8 @@ export default function Dashboard() {
   const kpis = [
     { key: "valor_inventario_general", label: "Valor Inventario General", icon: Package, variant: "info" },
     { key: "valor_inventario_tienda", label: "Valor Inventario Tienda", icon: Store, variant: "info" },
+    { key: "bajo_stock_general", label: "Stock Bajo (Gral)", icon: AlertTriangle, variant: "danger" },
+    { key: "bajo_stock_tienda", label: "Stock Bajo (Tienda)", icon: AlertTriangle, variant: "danger" },
     { key: "vendido_hoy", label: "Vendido Hoy", icon: DollarSign, variant: "success", disabled: data?.dia_cerrado },
     { key: "ganancias_hoy", label: "Ganancias de Hoy", icon: TrendingUp, variant: "success", disabled: data?.dia_cerrado },
   ];
@@ -233,9 +235,10 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {kpis.map((k) => {
           const isSales = k.key === "vendido_hoy" || k.key === "ganancias_hoy";
+          const isBajoStock = k.key === "bajo_stock_general" || k.key === "bajo_stock_tienda";
           const valor = isSales && data?.dia_cerrado ? 0 : (data?.[k.key] || 0);
           return (
             <KpiCard

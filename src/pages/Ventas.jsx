@@ -135,7 +135,9 @@ export default function Ventas() {
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3">
-              {filtrados.map((item) => (
+              {filtrados.map((item) => {
+                const bajoStock = item.cantidad <= (item.stock_minimo || 0) && item.stock_minimo > 0;
+                return (
                 <button
                   key={item.product_id}
                   onClick={() => agregarAlCarrito(item)}
@@ -143,12 +145,14 @@ export default function Ventas() {
                 >
                   <p className="font-semibold text-sm">{item.nombre}</p>
                   {item.categoria && <Badge variant="outline" size="sm" className="mt-1">{item.categoria}</Badge>}
+                  {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">Stock bajo</Badge>}
                   <div className="flex gap-3 mt-2 text-xs">
                     <span className="text-primary-500 font-mono font-semibold">${item.precio_venta.toFixed(2)}</span>
                     <span className="text-surface-500">Stock: {item.cantidad} {item.unidad_medida}</span>
                   </div>
                 </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

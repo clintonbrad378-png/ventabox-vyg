@@ -12,6 +12,7 @@ pub struct Product {
     pub precio_unitario: f64,
     pub cantidad_general: f64,
     pub unidad_medida: String,
+    pub stock_minimo: f64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -24,6 +25,7 @@ pub struct ProductInput {
     pub precio_unitario: f64,
     pub cantidad_general: f64,
     pub unidad_medida: String,
+    pub stock_minimo: Option<f64>,
 }
 
 fn validate_product_input(input: &ProductInput) -> Result<(), String> {
@@ -46,7 +48,7 @@ fn validate_product_input(input: &ProductInput) -> Result<(), String> {
 pub fn listar_productos(db: State<Database>) -> Result<Vec<Product>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-         "SELECT id, nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, created_at, updated_at
+         "SELECT id, nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, COALESCE(stock_minimo,0), created_at, updated_at
           FROM products WHERE activo = 1 ORDER BY nombre"
     ).map_err(|e| e.to_string())?;
     let prods = stmt.query_map([], |row| {
@@ -58,8 +60,9 @@ pub fn listar_productos(db: State<Database>) -> Result<Vec<Product>, String> {
             precio_unitario: row.get(4)?,
             cantidad_general: row.get(5)?,
             unidad_medida: row.get(6)?,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
+            stock_minimo: row.get(7)?,
+            created_at: row.get(8)?,
+            updated_at: row.get(9)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -74,11 +77,12 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
     let desc = input.descripcion.unwrap_or_default();
     let cat = input.categoria.unwrap_or_default();
 
+    let sm = input.stock_minimo.unwrap_or(0.0);
     db.with_transaction(|conn| {
         conn.execute(
-            "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, now, now],
+            "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, sm, now, now],
         ).map_err(|e| e.to_string())?;
 
         let id = conn.last_insert_rowid();
@@ -100,6 +104,7 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
             precio_unitario: input.precio_unitario,
             cantidad_general: input.cantidad_general,
             unidad_medida: input.unidad_medida,
+            stock_minimo: sm,
             created_at: now.clone(),
             updated_at: now,
         })
@@ -113,15 +118,16 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
     let desc = input.descripcion.unwrap_or_default();
     let cat = input.categoria.unwrap_or_default();
 
+    let sm = input.stock_minimo.unwrap_or(0.0);
     db.with_transaction(|conn| {
-        let old_created_at: String = conn.query_row(
-            "SELECT created_at FROM products WHERE id=?1", rusqlite::params![id],
-            |row| row.get(0),
+        let (old_created_at, _old_sm): (String, f64) = conn.query_row(
+            "SELECT created_at, COALESCE(stock_minimo,0) FROM products WHERE id=?1", rusqlite::params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|_| "Producto no encontrado".to_string())?;
 
         conn.execute(
-            "UPDATE products SET nombre=?1, descripcion=?2, categoria=?3, precio_unitario=?4, cantidad_general=?5, unidad_medida=?6, updated_at=?7 WHERE id=?8",
-            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, now, id],
+            "UPDATE products SET nombre=?1, descripcion=?2, categoria=?3, precio_unitario=?4, cantidad_general=?5, unidad_medida=?6, stock_minimo=?7, updated_at=?8 WHERE id=?9",
+            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, sm, now, id],
         ).map_err(|e| e.to_string())?;
 
         conn.execute(
@@ -141,6 +147,7 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
             precio_unitario: input.precio_unitario,
             cantidad_general: input.cantidad_general,
             unidad_medida: input.unidad_medida,
+            stock_minimo: sm,
             created_at: old_created_at,
             updated_at: now,
         })

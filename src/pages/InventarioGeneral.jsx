@@ -22,6 +22,7 @@ export default function InventarioGeneral() {
   const [form, setForm] = useState({
     nombre: "", descripcion: "", categoria: "",
     precio_unitario: "", cantidad_general: "", unidad_medida: "Unidades",
+    stock_minimo: "",
   });
   const [busqueda, setBusqueda] = useState("");
   const [filtroCat, setFiltroCat] = useState("");
@@ -82,7 +83,7 @@ export default function InventarioGeneral() {
 
   function abrirNuevo() {
     setEditando(null);
-    setForm({ nombre: "", descripcion: "", categoria: "", precio_unitario: "", cantidad_general: "", unidad_medida: "Unidades" });
+    setForm({ nombre: "", descripcion: "", categoria: "", precio_unitario: "", cantidad_general: "", unidad_medida: "Unidades", stock_minimo: "" });
     setShowModal(true);
     cargarCategorias();
   }
@@ -92,6 +93,7 @@ export default function InventarioGeneral() {
     setForm({
       nombre: p.nombre, descripcion: p.descripcion || "", categoria: p.categoria,
       precio_unitario: String(p.precio_unitario), cantidad_general: String(p.cantidad_general), unidad_medida: p.unidad_medida,
+      stock_minimo: String(p.stock_minimo || ""),
     });
     setShowModal(true);
     cargarCategorias();
@@ -122,6 +124,7 @@ export default function InventarioGeneral() {
       precio_unitario: precio,
       cantidad_general: cantidad,
       unidad_medida: form.unidad_medida,
+      stock_minimo: form.stock_minimo ? parseFloat(form.stock_minimo) : null,
     };
 
     try {
@@ -163,21 +166,24 @@ export default function InventarioGeneral() {
           title: "Inventario General",
           subtitle: `${almacenNombre} — ${new Date().toLocaleDateString("es-MX")}`,
           columns: [
-            { header: "Nombre", align: "left", width: 0.35 },
-            { header: "Categoría", align: "left", width: 0.2 },
-            { header: "Stock", align: "right", width: 0.2 },
-            { header: "P. Costo", align: "right", width: 0.25 },
+            { header: "Nombre", align: "left", width: 0.3 },
+            { header: "Categoría", align: "left", width: 0.15 },
+            { header: "Stock", align: "right", width: 0.15 },
+            { header: "Stock Mín", align: "right", width: 0.12 },
+            { header: "P. Costo", align: "right", width: 0.28 },
           ],
           rows: filtrados.map(p => [
             p.nombre,
             p.categoria || "—",
             `${p.cantidad_general} ${p.unidad_medida}`,
+            `${p.stock_minimo || 0}`,
             `$${p.precio_unitario.toFixed(2)}`,
           ]),
           footer: [
             "Totales",
             "",
             filtrados.reduce((s, p) => s + p.cantidad_general, 0).toFixed(2),
+            "",
             `$${filtrados.reduce((s, p) => s + p.precio_unitario * p.cantidad_general, 0).toFixed(2)}`,
           ],
         },
@@ -270,11 +276,13 @@ export default function InventarioGeneral() {
                   <Th className="h-10 bg-surface-800" />
                   <Th className="h-10 bg-surface-800" />
                   <Th className="h-10 bg-surface-800" />
+                  <Th className="h-10 bg-surface-800" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {[1,2,3,4,5].map(i => (
                   <TableRow key={i} className="border-b border-surface-700">
+                    <Td className="h-12 bg-surface-800/50" />
                     <Td className="h-12 bg-surface-800/50" />
                     <Td className="h-12 bg-surface-800/50" />
                     <Td className="h-12 bg-surface-800/50" />
@@ -301,12 +309,15 @@ export default function InventarioGeneral() {
                     <Th>Categoría</Th>
                     <Th>Descripción</Th>
                     <Th className="text-right">{almacenId ? "Stock" : "Stock Gral"}</Th>
+                    <Th className="text-right">Stock Mín</Th>
                     <Th className="text-right">P. Costo</Th>
                     <Th className="text-right">Acciones</Th>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtrados.map((p) => (
+                  {filtrados.map((p) => {
+                    const bajoStock = !almacenId && p.cantidad_general <= (p.stock_minimo || 0) && p.stock_minimo > 0;
+                    return (
                     <TableRow key={p.id} className="border-b border-surface-700/50 hover:bg-surface-800/30">
                       <Td className="font-medium">{p.nombre}</Td>
                       <Td>
@@ -317,7 +328,11 @@ export default function InventarioGeneral() {
                         )}
                       </Td>
                       <Td className="text-surface-500 text-xs max-w-xs truncate block">{p.descripcion || "—"}</Td>
-                      <Td className="text-right font-mono">{p.cantidad_general} <span className="text-surface-500 text-xs ml-1">{p.unidad_medida}</span></Td>
+                      <Td className={`text-right font-mono ${bajoStock ? "text-danger-500 font-semibold" : ""}`}>
+                        {p.cantidad_general} <span className="text-surface-500 text-xs ml-1">{p.unidad_medida}</span>
+                        {bajoStock && <Badge variant="danger" size="sm" dot className="ml-1" />}
+                      </Td>
+                      <Td className="text-right font-mono text-surface-400">{p.stock_minimo || 0}</Td>
                       <Td className="text-right text-primary-500 font-mono font-semibold">${p.precio_unitario.toFixed(2)}</Td>
                       <Td className="text-right">
                         <div className="flex items-center justify-end gap-1">
@@ -344,7 +359,9 @@ export default function InventarioGeneral() {
                         </div>
                       </Td>
                     </TableRow>
-                  ))}
+                    );
+                  })
+                }
                 </TableBody>
               </Table>
           </div>
@@ -371,6 +388,7 @@ export default function InventarioGeneral() {
                 <th className="text-left py-2 text-surface-400 font-medium">Nombre</th>
                 <th className="text-left py-2 text-surface-400 font-medium">Categoría</th>
                 <th className="text-right py-2 text-surface-400 font-medium">Stock</th>
+                <th className="text-right py-2 text-surface-400 font-medium">Stock Mín</th>
                 <th className="text-right py-2 text-surface-400 font-medium">P. Costo</th>
               </tr>
             </thead>
@@ -380,14 +398,15 @@ export default function InventarioGeneral() {
                   <td className="py-2 text-surface-50">{p.nombre}</td>
                   <td className="py-2 text-surface-500">{p.categoria || "—"}</td>
                   <td className="py-2 text-right text-surface-300 font-mono">{p.cantidad_general} {p.unidad_medida}</td>
+                  <td className="py-2 text-right text-surface-500 font-mono">{p.stock_minimo || 0}</td>
                   <td className="py-2 text-right text-primary-500 font-mono">${p.precio_unitario.toFixed(2)}</td>
                 </tr>
               ))}
             </tbody>
             <tfoot>
               <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
-                <td colSpan={2} className="py-3 text-right">Totales</td>
-                <td className="py-3 text-right text-surface-300 font-mono">{filtrados.reduce((s, p) => s + p.cantidad_general, 0).toFixed(2)}</td>
+                <td colSpan={3} className="py-3 text-right">Totales</td>
+                <td className="py-3 text-right text-surface-500 font-mono"></td>
                 <td className="py-3 text-right text-primary-500 font-mono">${filtrados.reduce((s, p) => s + p.precio_unitario * p.cantidad_general, 0).toFixed(2)}</td>
               </tr>
             </tfoot>
@@ -477,6 +496,15 @@ export default function InventarioGeneral() {
             value={form.cantidad_general}
             onChange={(e) => setForm({ ...form, cantidad_general: e.target.value })}
             required
+          />
+          <Input
+            label="Stock Mínimo (opcional)"
+            type="number"
+            step="0.01"
+            min="0"
+            value={form.stock_minimo}
+            onChange={(e) => setForm({ ...form, stock_minimo: e.target.value })}
+            placeholder="0 = sin alerta"
           />
           <Select
             label="Unidad de Medida"
