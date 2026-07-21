@@ -1,0 +1,61 @@
+import { Modal } from "./Modal";
+import { Button } from "./Button";
+import { AlertTriangle, AlertCircle, HelpCircle } from "lucide-react";
+
+const variantConfig = {
+  danger: { icon: AlertCircle, iconColor: "text-danger-500", bg: "bg-danger-500/10", border: "border-danger-500/20", btn: "danger" },
+  warning: { icon: AlertTriangle, iconColor: "text-warning-500", bg: "bg-warning-500/10", border: "border-warning-500/20", btn: "warning" },
+  info: { icon: HelpCircle, iconColor: "text-primary-500", bg: "bg-primary-500/10", border: "border-primary-500/20", btn: "primary" },
+};
+
+export function ConfirmDialog({
+  isOpen,
+  onClose,
+  onConfirm,
+  title,
+  message,
+  confirmText = "Confirmar",
+  cancelText = "Cancelar",
+  variant = "danger",
+  isLoading = false,
+  icon: CustomIcon,
+}) {
+  const { icon: DefaultIcon, iconColor, bg, border, btn } = variantConfig[variant];
+  const Icon = CustomIcon || DefaultIcon;
+
+  return (
+    <Modal 
+      isOpen={isOpen} 
+      onClose={onClose} 
+      title={title} 
+      size="sm"
+      className={border}
+    >
+      <div className="space-y-4">
+        <div className={`flex gap-4 p-4 rounded-xl ${bg} border ${border}`}>
+          <div className={`flex-shrink-0 ${iconColor}`}>
+            <Icon className="w-6 h-6" />
+          </div>
+          <p className="text-surface-300 text-sm flex-1">{message}</p>
+        </div>
+        
+        <div className="flex justify-end gap-3">
+          <Button
+            variant="secondary"
+            onClick={onClose}
+            disabled={isLoading}
+          >
+            {cancelText}
+          </Button>
+          <Button
+            variant={btn}
+            onClick={onConfirm}
+            isLoading={isLoading}
+          >
+            {confirmText}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

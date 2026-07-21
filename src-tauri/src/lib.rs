@@ -1,0 +1,66 @@
+mod database;
+mod commands;
+mod fingerprint;
+mod license;
+mod pdf;
+
+use database::Database;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let app_dir = app.path().app_data_dir().expect("failed to get app data dir");
+            let db = Database::new(app_dir).expect("failed to initialize database");
+            app.manage(db);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::products::listar_productos,
+            commands::products::crear_producto,
+            commands::products::editar_producto,
+            commands::products::eliminar_producto,
+            commands::products::listar_categorias,
+            commands::inventory::listar_inventario_general_disponible,
+            commands::inventory::listar_inventario_tienda,
+            commands::inventory::transferir_a_tienda,
+            commands::inventory::ajustar_stock_tienda,
+            commands::inventory::entrar_producto,
+            commands::sales::crear_venta,
+            commands::movements::listar_movimientos,
+            commands::movements::limpiar_movimientos,
+            commands::history::listar_resumen_dias,
+            commands::history::listar_ventas_del_dia,
+            commands::history::listar_ventas_hoy,
+            commands::history::limpiar_historial_ventas,
+            commands::dashboard::obtener_dashboard,
+            commands::dashboard::resetear_ventas_dia,
+            commands::dashboard::cerrar_dia,
+            commands::reports::obtener_reporte,
+            commands::license::obtener_fingerprint,
+            commands::license::obtener_estado_licencia,
+            commands::license::activar_licencia,
+            commands::warehouses::listar_almacenes,
+            commands::warehouses::crear_almacen,
+            commands::warehouses::eliminar_almacen,
+            commands::warehouses::listar_inventario_almacen,
+            commands::warehouses::transferir_desde_almacen,
+            commands::warehouses::entrar_a_almacen,
+            commands::warehouses::listar_productos_para_almacen,
+            commands::warehouses::crear_producto_en_almacen,
+            commands::warehouses::eliminar_producto_de_almacen,
+            commands::settings::get_password_enabled,
+            commands::settings::set_password_enabled,
+            commands::settings::has_password,
+            commands::settings::set_password,
+            commands::settings::verify_password,
+            commands::pdf::exportar_pdf,
+            commands::backup::crear_respaldo,
+            commands::backup::restaurar_respaldo,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

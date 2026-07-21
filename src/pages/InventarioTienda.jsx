@@ -1,0 +1,455 @@
+import { useState, useEffect, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download } from "lucide-react";
+import { useToast } from "@hooks/useToast";
+import {
+  Button, Input, Select, Modal, SectionCard,
+  Badge,
+} from "../components/ui";
+import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
+
+export default function InventarioTienda() {
+  const { success, error } = useToast();
+  const [items, setItems] = useState([]);
+  const [almacenes, setAlmacenes] = useState([]);
+  const [productosDisponibles, setProductosDisponibles] = useState([]);
+  const [busqueda, setBusqueda] = useState("");
+  const [filtroCat, setFiltroCat] = useState("");
+  const [showTransfer, setShowTransfer] = useState(false);
+  const [showAjuste, setShowAjuste] = useState(null);
+  const [origenId, setOrigenId] = useState("");
+  const [transfer, setTransfer] = useState({ product_id: "", cantidad: "", precio_venta: "" });
+  const [ajusteCant, setAjusteCant] = useState("");
+  const [ajustePrecio, setAjustePrecio] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [exportando, setExportando] = useState(false);
+
+  const cargar = useCallback(async () => {
+    setLoading(true);
+    try {
+      setItems(await invoke("listar_inventario_tienda"));
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [error]);
+
+  useEffect(() => {
+    invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
+  }, []);
+
+  useEffect(() => { cargar(); }, [cargar]);
+
+  const categorias = [...new Set(items.map((i) => i.categoria).filter(Boolean))];
+
+  const filtrados = items.filter((i) => {
+    const matchNombre = i.nombre.toLowerCase().includes(busqueda.toLowerCase());
+    const matchCat = !filtroCat || i.categoria === filtroCat;
+    return matchNombre && matchCat;
+  });
+
+  async function abrirTransferir() {
+    setOrigenId("");
+    setTransfer({ product_id: "", cantidad: "", precio_venta: "" });
+    try {
+      setProductosDisponibles(await invoke("listar_inventario_general_disponible"));
+    } catch (e) {
+      error(String(e));
+    }
+    setShowTransfer(true);
+  }
+
+  async function cambiarOrigen(id) {
+    setOrigenId(id);
+    setTransfer({ product_id: "", cantidad: "", precio_venta: "" });
+    try {
+      if (id) {
+        const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(id) });
+        setProductosDisponibles(items.map(i => ({
+          id: i.product_id,
+          nombre: i.nombre,
+          cantidad_general: i.cantidad,
+          unidad_medida: i.unidad_medida,
+          precio_unitario: i.precio_unitario,
+        })));
+      } else {
+        setProductosDisponibles(await invoke("listar_inventario_general_disponible"));
+      }
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
+  async function hacerTransferencia() {
+    if (!transfer.product_id || !transfer.cantidad || !transfer.precio_venta) return;
+    try {
+      if (origenId) {
+        await invoke("transferir_desde_almacen", {
+          input: {
+            warehouse_id: parseInt(origenId),
+            product_id: parseInt(transfer.product_id),
+            cantidad: parseFloat(transfer.cantidad),
+            precio_venta: parseFloat(transfer.precio_venta),
+          },
+        });
+        success("Producto transferido desde el almacén");
+      } else {
+        await invoke("transferir_a_tienda", {
+          input: {
+            product_id: parseInt(transfer.product_id),
+            cantidad: parseFloat(transfer.cantidad),
+            precio_venta: parseFloat(transfer.precio_venta),
+          },
+        });
+        success("Producto transferido correctamente");
+      }
+      setShowTransfer(false);
+      cargar();
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
+  function abrirAjuste(item) {
+    setShowAjuste(item);
+    setAjusteCant(String(item.cantidad));
+    setAjustePrecio(String(item.precio_venta));
+  }
+
+  const handlePrint = () => {
+    setPrinting(true);
+    setTimeout(() => {
+      window.print();
+      setPrinting(false);
+    }, 100);
+  };
+
+  function printPreview() {
+    setShowPrintPreview(true);
+  }
+
+  async function handleExportPdf() {
+    setExportando(true);
+    try {
+      const path = await invoke("exportar_pdf", {
+        input: {
+          title: "Inventario Tienda",
+          subtitle: new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" }),
+          columns: [
+            { header: "Nombre", align: "left", width: 0.2 },
+            { header: "Categoría", align: "left", width: 0.12 },
+            { header: "Stock", align: "right", width: 0.1 },
+            { header: "P. Venta", align: "right", width: 0.14 },
+            { header: "P. Costo", align: "right", width: 0.12 },
+            { header: "Ganancia", align: "right", width: 0.12 },
+            { header: "Origen", align: "left", width: 0.2 },
+          ],
+          rows: filtrados.map(item => [
+            item.nombre,
+            item.categoria || "—",
+            `${item.cantidad} ${item.unidad_medida}`,
+            `$${item.precio_venta.toFixed(2)}`,
+            `$${item.precio_unitario.toFixed(2)}`,
+            `$${(item.precio_venta - item.precio_unitario).toFixed(2)}`,
+            item.origen_almacen || "—",
+          ]),
+          footer: [
+            "Totales",
+            "",
+            filtrados.reduce((s, i) => s + i.cantidad, 0).toFixed(2),
+            `$${filtrados.reduce((s, i) => s + i.precio_venta * i.cantidad, 0).toFixed(2)}`,
+            `$${filtrados.reduce((s, i) => s + i.precio_unitario * i.cantidad, 0).toFixed(2)}`,
+            `$${filtrados.reduce((s, i) => s + (i.precio_venta - i.precio_unitario) * i.cantidad, 0).toFixed(2)}`,
+            "",
+          ],
+        },
+      });
+      success(`PDF guardado en: ${path}`);
+      setShowPrintPreview(false);
+    } catch (e) {
+      if (e !== "Export cancelled") error(String(e));
+    } finally {
+      setExportando(false);
+    }
+  }
+
+  async function guardarAjuste() {
+    try {
+      const pv = ajustePrecio.trim() ? parseFloat(ajustePrecio) : undefined;
+      await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: parseFloat(ajusteCant), precioVenta: pv });
+      success("Stock ajustado correctamente");
+      setShowAjuste(null);
+      cargar();
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
+  const almacenOptions = [
+    { value: "", label: "Inventario General" },
+    ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
+  ];
+
+  return (
+    <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
+            <Store size={22} strokeWidth={1.5} className="text-primary-500" />
+            Inventario Tienda
+          </h2>
+          <p className="text-surface-500 text-sm mt-1">Gestiona el stock disponible para venta</p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
+            Imprimir / PDF
+          </Button>
+          <Button onClick={abrirTransferir} icon={Plus}>
+            Transferir Producto
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
+          <Input
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            placeholder="Buscar por nombre..."
+            className="pl-10"
+          />
+        </div>
+        <Select
+          value={filtroCat}
+          onChange={(e) => setFiltroCat(e.target.value)}
+          options={[{ value: "", label: "Todas las categorías" }, ...categorias.map(c => ({ value: c, label: c }))]}
+          className="w-full sm:w-56"
+        />
+      </div>
+
+      <div className="flex-1 min-h-0">
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[1,2,3,4,5,6].map(i => (
+              <div key={i} className="animate-pulse rounded-2xl border border-surface-700 bg-surface-800/50 p-5 h-48" />
+            ))}
+          </div>
+        ) : filtrados.length === 0 ? (
+          <div className="rounded-2xl border border-surface-700 p-8 text-center text-surface-500 bg-surface-800/50">
+            <Store className="w-14 h-14 mx-auto mb-3 opacity-50" />
+            <p>{busqueda || filtroCat ? "No hay resultados para tu búsqueda" : "No hay productos en la tienda"}</p>
+          </div>
+        ) : (
+          <div className="overflow-y-auto h-full">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filtrados.map((item) => {
+              const ganancia = item.precio_venta - item.precio_unitario;
+              const bajoStock = item.cantidad <= (item.stock_minimo || 0) && item.stock_minimo > 0;
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-surface-700 p-5 bg-surface-800/50 hover:border-primary-500/30 transition-colors shadow-sm"
+                >
+                  <div className="flex items-start justify-between mb-4">
+                    <div className="min-w-0 pr-3">
+                      <h3 className="font-semibold text-surface-50 truncate">{item.nombre}</h3>
+                      {item.categoria && <Badge variant="outline" size="sm" className="mt-1">{item.categoria}</Badge>}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => abrirAjuste(item)}
+                      aria-label="Ajustar stock"
+                      className="text-surface-500 hover:text-surface-200"
+                    >
+                      <Settings size={16} strokeWidth={1.5} />
+                    </Button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 mb-4 text-sm">
+                    <div>
+                      <p className="text-surface-500 text-xs font-medium">Stock</p>
+                      <p className={`text-xl font-bold font-mono ${bajoStock ? "text-danger-500" : "text-primary-500"}`}>
+                        {item.cantidad}
+                      </p>
+                      {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">Stock bajo</Badge>}
+                    </div>
+                    <div className="text-right">
+                      <p className="text-surface-500 text-xs font-medium">P. Venta</p>
+                      <p className="text-surface-100 font-mono font-semibold">${item.precio_venta.toFixed(2)}</p>
+                    </div>
+                    <div>
+                      <p className="text-surface-500 text-xs font-medium">P. Costo</p>
+                      <p className="text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-surface-500 text-xs font-medium">Ganancia/ud</p>
+                      <p className={`font-mono font-semibold ${ganancia > 0 ? "text-success-500" : "text-danger-500"}`}>
+                        ${ganancia.toFixed(2)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="pt-3 border-t border-surface-700 flex items-center justify-between">
+                    <span className="text-xs text-surface-500">
+                      {item.unidad_medida} • Min: {item.stock_minimo || 0}
+                    </span>
+                    {item.origen_almacen && (
+                      <Badge variant="primary" size="sm" dot>
+                        {item.origen_almacen}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          </div>
+        )}
+      </div>
+
+      <Modal
+        isOpen={showPrintPreview}
+        onClose={() => setShowPrintPreview(false)}
+        title="Vista previa — Inventario Tienda"
+        size="xl"
+      >
+        <div className="print-area">
+          <div className="mb-6 text-center">
+            <h2 className="text-xl font-bold text-surface-50">Inventario Tienda</h2>
+            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" })}</p>
+          </div>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-surface-700">
+                <th className="text-left py-2 text-surface-400 font-medium">Nombre</th>
+                <th className="text-left py-2 text-surface-400 font-medium">Categoría</th>
+                <th className="text-right py-2 text-surface-400 font-medium">Stock</th>
+                <th className="text-right py-2 text-surface-400 font-medium">P. Venta</th>
+                <th className="text-right py-2 text-surface-400 font-medium">P. Costo</th>
+                <th className="text-right py-2 text-surface-400 font-medium">Ganancia</th>
+                <th className="text-left py-2 text-surface-400 font-medium">Origen</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtrados.map((item) => {
+                const ganancia = item.precio_venta - item.precio_unitario;
+                return (
+                  <tr key={item.id} className="border-b border-surface-700/50">
+                    <td className="py-2 text-surface-50">{item.nombre}</td>
+                    <td className="py-2 text-surface-500">{item.categoria || "—"}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad} {item.unidad_medida}</td>
+                    <td className="py-2 text-right text-surface-100 font-mono">${item.precio_venta.toFixed(2)}</td>
+                    <td className="py-2 text-right text-surface-400 font-mono">${item.precio_unitario.toFixed(2)}</td>
+                    <td className={`py-2 text-right font-mono ${ganancia > 0 ? "text-success-500" : "text-danger-500"}`}>${ganancia.toFixed(2)}</td>
+                    <td className="py-2 text-surface-500">{item.origen_almacen || "—"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
+                <td colSpan={3} className="py-3 text-right">Totales</td>
+                <td className="py-3 text-right text-surface-100 font-mono">${filtrados.reduce((s, i) => s + i.precio_venta * i.cantidad, 0).toFixed(2)}</td>
+                <td className="py-3 text-right text-surface-400 font-mono">${filtrados.reduce((s, i) => s + i.precio_unitario * i.cantidad, 0).toFixed(2)}</td>
+                <td className="py-3 text-right text-success-500 font-mono">${filtrados.reduce((s, i) => s + (i.precio_venta - i.precio_unitario) * i.cantidad, 0).toFixed(2)}</td>
+                <td></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
+          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
+            {exportando ? "Generando..." : "Exportar PDF"}
+          </Button>
+          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+            {printing ? "Preparando..." : "Imprimir"}
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={showTransfer}
+        onClose={() => setShowTransfer(false)}
+        title="Transferir a Tienda"
+        size="md"
+      >
+        <div className="space-y-4">
+          <Select
+            label="Origen"
+            value={origenId}
+            onChange={(e) => cambiarOrigen(e.target.value)}
+            options={almacenOptions}
+          />
+          <Select
+            label="Producto"
+            value={transfer.product_id}
+            onChange={(e) => setTransfer({ ...transfer, product_id: e.target.value })}
+            options={productosDisponibles.map(p => ({
+              value: String(p.id),
+              label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida} (${p.precio_unitario})`
+            }))}
+            placeholder="Seleccionar..."
+          />
+          <Input
+            label="Cantidad"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={transfer.cantidad}
+            onChange={(e) => setTransfer({ ...transfer, cantidad: e.target.value })}
+            placeholder="0"
+            required
+          />
+          <Input
+            label="Precio de Venta"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={transfer.precio_venta}
+            onChange={(e) => setTransfer({ ...transfer, precio_venta: e.target.value })}
+            placeholder="0.00"
+            required
+          />
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowTransfer(false)}>Cancelar</Button>
+          <Button onClick={hacerTransferencia}>Transferir</Button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={!!showAjuste}
+        onClose={() => setShowAjuste(null)}
+        title={`Ajustar: ${showAjuste?.nombre}`}
+        size="sm"
+      >
+        <div className="space-y-4">
+          <Input
+            label={`Nueva cantidad (${showAjuste?.unidad_medida})`}
+            type="number"
+            step="0.01"
+            min="0"
+            value={ajusteCant}
+            onChange={(e) => setAjusteCant(e.target.value)}
+          />
+          <Input
+            label="Precio de Venta ($)"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={ajustePrecio}
+            onChange={(e) => setAjustePrecio(e.target.value)}
+          />
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowAjuste(null)}>Cancelar</Button>
+          <Button onClick={guardarAjuste}>Guardar</Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

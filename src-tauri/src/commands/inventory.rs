@@ -1,0 +1,297 @@
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use tauri::State;
+use crate::database::Database;
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct StoreItem {
+    pub id: i64,
+    pub product_id: i64,
+    pub nombre: String,
+    pub categoria: String,
+    pub precio_unitario: f64,
+    pub precio_venta: f64,
+    pub cantidad: f64,
+    pub stock_minimo: f64,
+    pub unidad_medida: String,
+    pub updated_at: String,
+    pub origen_almacen: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TransferInput {
+    pub product_id: i64,
+    pub cantidad: f64,
+    pub precio_venta: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GeneralInventoryItem {
+    pub id: i64,
+    pub product_id: i64,
+    pub nombre: String,
+    pub cantidad_general: f64,
+    pub unidad_medida: String,
+    pub precio_unitario: f64,
+}
+
+#[tauri::command]
+pub fn listar_inventario_general_disponible(db: State<Database>) -> Result<Vec<GeneralInventoryItem>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT p.id, COALESCE(si.id, 0), p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
+         FROM products p
+         LEFT JOIN store_inventory si ON si.product_id = p.id
+         WHERE p.activo = 1 AND p.cantidad_general > 0
+         ORDER BY p.nombre"
+    ).map_err(|e| e.to_string())?;
+    let items = stmt.query_map([], |row| {
+        Ok(GeneralInventoryItem {
+            id: row.get(0)?,
+            product_id: row.get(0)?,
+            nombre: row.get(2)?,
+            cantidad_general: row.get(3)?,
+            unidad_medida: row.get(4)?,
+            precio_unitario: row.get(5)?,
+        })
+    }).map_err(|e| e.to_string())?
+    .filter_map(|r| r.ok())
+    .collect();
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn listar_inventario_tienda(db: State<Database>) -> Result<Vec<StoreItem>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+         "SELECT si.id, si.product_id, p.nombre, p.precio_unitario,
+                 COALESCE(si.precio_venta, p.precio_unitario), si.cantidad, si.stock_minimo,
+                 COALESCE(si.unidad_medida, p.unidad_medida), si.updated_at,
+                 COALESCE(p.categoria, ''),
+                 COALESCE(si.origen_almacen, '')
+          FROM store_inventory si
+          JOIN products p ON p.id = si.product_id AND p.activo = 1
+          WHERE si.cantidad > 0
+          ORDER BY p.nombre"
+    ).map_err(|e| e.to_string())?;
+    let items = stmt.query_map([], |row| {
+        Ok(StoreItem {
+            id: row.get(0)?,
+            product_id: row.get(1)?,
+            nombre: row.get(2)?,
+            categoria: row.get(9)?,
+            precio_unitario: row.get(3)?,
+            precio_venta: row.get(4)?,
+            cantidad: row.get(5)?,
+            stock_minimo: row.get(6)?,
+            unidad_medida: row.get(7)?,
+            updated_at: row.get(8)?,
+            origen_almacen: row.get(10)?,
+        })
+    }).map_err(|e| e.to_string())?
+    .filter_map(|r| r.ok())
+    .collect();
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<StoreItem, String> {
+    if input.cantidad <= 0.0 {
+        return Err("La cantidad debe ser mayor a 0".to_string());
+    }
+    if input.precio_venta <= 0.0 {
+        return Err("El precio de venta debe ser mayor a 0".to_string());
+    }
+
+    db.with_transaction(|conn| {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+        let (nombre, cant_gral, um, _precio_costo): (String, f64, String, f64) = conn.query_row(
+            "SELECT nombre, cantidad_general, unidad_medida, precio_unitario FROM products WHERE id=?1",
+            rusqlite::params![input.product_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).map_err(|e| e.to_string())?;
+
+        if cant_gral < input.cantidad {
+            return Err(format!("Stock insuficiente en inventario general de '{}': disponible {} {}, solicitado {}",
+                nombre, cant_gral, um, input.cantidad));
+        }
+
+        conn.execute(
+            "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id=?3",
+            rusqlite::params![input.cantidad, now, input.product_id],
+        ).map_err(|e| e.to_string())?;
+
+        let existing: Option<(i64, f64, f64)> = conn.query_row(
+            "SELECT id, cantidad, precio_venta FROM store_inventory WHERE product_id=?1",
+            rusqlite::params![input.product_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).ok();
+
+        if let Some((inv_id, cant_actual, _precio_actual)) = existing {
+            conn.execute(
+                "UPDATE store_inventory SET cantidad=?1, updated_at=?2 WHERE id=?3",
+                rusqlite::params![cant_actual + input.cantidad, now, inv_id],
+            ).map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5, '')",
+                rusqlite::params![input.product_id, input.cantidad, input.precio_venta, um, now],
+            ).map_err(|e| e.to_string())?;
+        }
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('transfer', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Se transfirieron {} {} de '{}' a tienda (P.Venta: ${:.2})", input.cantidad, um, nombre, input.precio_venta),
+                input.product_id, input.cantidad, um, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        let row = conn.query_row(
+            "SELECT si.id, si.product_id, p.nombre, p.precio_unitario,
+                    COALESCE(si.precio_venta, p.precio_unitario), si.cantidad, si.stock_minimo,
+                    COALESCE(si.unidad_medida, p.unidad_medida), si.updated_at,
+                    COALESCE(p.categoria, ''),
+                    COALESCE(si.origen_almacen, '')
+             FROM store_inventory si JOIN products p ON p.id = si.product_id
+             WHERE si.product_id=?1",
+            rusqlite::params![input.product_id],
+            |row| Ok(StoreItem {
+                id: row.get(0)?,
+                product_id: row.get(1)?,
+                nombre: row.get(2)?,
+                categoria: row.get(9)?,
+                precio_unitario: row.get(3)?,
+                precio_venta: row.get(4)?,
+                cantidad: row.get(5)?,
+                stock_minimo: row.get(6)?,
+                unidad_medida: row.get(7)?,
+                updated_at: row.get(8)?,
+                origen_almacen: row.get(10)?,
+            }),
+        ).map_err(|e| e.to_string())?;
+
+        Ok(row)
+    })
+}
+
+#[tauri::command]
+pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_venta: Option<f64>) -> Result<StoreItem, String> {
+    if cantidad < 0.0 {
+        return Err("La cantidad no puede ser negativa".to_string());
+    }
+    if let Some(pv) = precio_venta {
+        if pv <= 0.0 {
+            return Err("El precio de venta debe ser mayor a 0".to_string());
+        }
+    }
+
+    db.with_transaction(|conn| {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+        let (cantidad_anterior, precio_anterior, nombre, product_id, um): (f64, f64, String, i64, String) = conn.query_row(
+            "SELECT si.cantidad, COALESCE(si.precio_venta, p.precio_unitario), p.nombre, si.product_id, COALESCE(si.unidad_medida, p.unidad_medida)
+             FROM store_inventory si JOIN products p ON p.id = si.product_id
+             WHERE si.id=?1",
+            rusqlite::params![id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).map_err(|e| e.to_string())?;
+
+        let delta = cantidad - cantidad_anterior;
+        let pv_final = precio_venta.unwrap_or(precio_anterior);
+
+        conn.execute(
+            "UPDATE store_inventory SET cantidad=?1, precio_venta=?2, updated_at=?3 WHERE id=?4",
+            rusqlite::params![cantidad, pv_final, now, id],
+        ).map_err(|e| e.to_string())?;
+
+        let row = conn.query_row(
+            "SELECT si.id, si.product_id, p.nombre, p.precio_unitario,
+                    COALESCE(si.precio_venta, p.precio_unitario), si.cantidad, si.stock_minimo,
+                    COALESCE(si.unidad_medida, p.unidad_medida), si.updated_at,
+                    COALESCE(p.categoria, ''),
+                    COALESCE(si.origen_almacen, '')
+             FROM store_inventory si JOIN products p ON p.id = si.product_id
+             WHERE si.id=?1",
+            rusqlite::params![id],
+            |row| Ok(StoreItem {
+                id: row.get(0)?,
+                product_id: row.get(1)?,
+                nombre: row.get(2)?,
+                categoria: row.get(9)?,
+                precio_unitario: row.get(3)?,
+                precio_venta: row.get(4)?,
+                cantidad: row.get(5)?,
+                stock_minimo: row.get(6)?,
+                unidad_medida: row.get(7)?,
+                updated_at: row.get(8)?,
+                origen_almacen: row.get(10)?,
+            }),
+        ).map_err(|e| e.to_string())?;
+
+        let mut desc = format!("Se ajustó stock de '{}': {} → {} {} ({:+} {})", nombre, cantidad_anterior, cantidad, um, delta, um);
+        if let Some(pv) = precio_venta {
+            if (pv - precio_anterior).abs() > f64::EPSILON {
+                desc.push_str(&format!(" | Precio: ${:.2} → ${:.2}", precio_anterior, pv));
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('stock_adjust', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![desc, product_id, delta, um, now],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(row)
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EntryInput {
+    pub product_id: i64,
+    pub cantidad: f64,
+    pub nuevo_costo: Option<f64>,
+}
+
+#[tauri::command]
+pub fn entrar_producto(db: State<Database>, input: EntryInput) -> Result<String, String> {
+    if input.cantidad <= 0.0 {
+        return Err("La cantidad debe ser mayor a 0".to_string());
+    }
+
+    db.with_transaction(|conn| {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+        let (nombre, um): (String, String) = conn.query_row(
+            "SELECT nombre, unidad_medida FROM products WHERE id=?1 AND activo=1",
+            rusqlite::params![input.product_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
+
+        conn.execute(
+            "UPDATE products SET cantidad_general = cantidad_general + ?1, updated_at = ?2 WHERE id=?3",
+            rusqlite::params![input.cantidad, now, input.product_id],
+        ).map_err(|e| e.to_string())?;
+
+        if let Some(costo) = input.nuevo_costo {
+            conn.execute(
+                "UPDATE products SET precio_unitario = ?1, updated_at = ?2 WHERE id=?3",
+                rusqlite::params![costo, now, input.product_id],
+            ).map_err(|e| e.to_string())?;
+        }
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Entraron {} {} de '{}' al inventario general", input.cantidad, um, nombre),
+                input.product_id, input.cantidad, um, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(format!("Entraron {} {} de '{}' al inventario general", input.cantidad, um, nombre))
+    })
+}

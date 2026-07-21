@@ -1,0 +1,184 @@
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use tauri::State;
+use crate::database::Database;
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Product {
+    pub id: i64,
+    pub nombre: String,
+    pub descripcion: String,
+    pub categoria: String,
+    pub precio_unitario: f64,
+    pub cantidad_general: f64,
+    pub unidad_medida: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProductInput {
+    pub nombre: String,
+    pub descripcion: Option<String>,
+    pub categoria: Option<String>,
+    pub precio_unitario: f64,
+    pub cantidad_general: f64,
+    pub unidad_medida: String,
+}
+
+fn validate_product_input(input: &ProductInput) -> Result<(), String> {
+    if input.nombre.trim().is_empty() {
+        return Err("El nombre del producto es obligatorio".to_string());
+    }
+    if input.precio_unitario <= 0.0 {
+        return Err("El precio debe ser mayor a 0".to_string());
+    }
+    if input.cantidad_general < 0.0 {
+        return Err("La cantidad no puede ser negativa".to_string());
+    }
+    if input.unidad_medida.trim().is_empty() {
+        return Err("La unidad de medida es obligatoria".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn listar_productos(db: State<Database>) -> Result<Vec<Product>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+         "SELECT id, nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, created_at, updated_at
+          FROM products WHERE activo = 1 ORDER BY nombre"
+    ).map_err(|e| e.to_string())?;
+    let prods = stmt.query_map([], |row| {
+        Ok(Product {
+            id: row.get(0)?,
+            nombre: row.get(1)?,
+            descripcion: row.get(2)?,
+            categoria: row.get(3)?,
+            precio_unitario: row.get(4)?,
+            cantidad_general: row.get(5)?,
+            unidad_medida: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
+        })
+    }).map_err(|e| e.to_string())?
+    .filter_map(|r| r.ok())
+    .collect();
+    Ok(prods)
+}
+
+#[tauri::command]
+pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Product, String> {
+    validate_product_input(&input)?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let desc = input.descripcion.unwrap_or_default();
+    let cat = input.categoria.unwrap_or_default();
+
+    db.with_transaction(|conn| {
+        conn.execute(
+            "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, now, now],
+        ).map_err(|e| e.to_string())?;
+
+        let id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Se creó el producto '{}' ({})", input.nombre, input.unidad_medida),
+                id, input.cantidad_general, input.unidad_medida, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(Product {
+            id,
+            nombre: input.nombre,
+            descripcion: desc,
+            categoria: cat,
+            precio_unitario: input.precio_unitario,
+            cantidad_general: input.cantidad_general,
+            unidad_medida: input.unidad_medida,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Result<Product, String> {
+    validate_product_input(&input)?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let desc = input.descripcion.unwrap_or_default();
+    let cat = input.categoria.unwrap_or_default();
+
+    db.with_transaction(|conn| {
+        let old_created_at: String = conn.query_row(
+            "SELECT created_at FROM products WHERE id=?1", rusqlite::params![id],
+            |row| row.get(0),
+        ).map_err(|_| "Producto no encontrado".to_string())?;
+
+        conn.execute(
+            "UPDATE products SET nombre=?1, descripcion=?2, categoria=?3, precio_unitario=?4, cantidad_general=?5, unidad_medida=?6, updated_at=?7 WHERE id=?8",
+            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, now, id],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('edit', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Se editó el producto '{}'", input.nombre),
+                id, input.cantidad_general, input.unidad_medida, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(Product {
+            id,
+            nombre: input.nombre,
+            descripcion: desc,
+            categoria: cat,
+            precio_unitario: input.precio_unitario,
+            cantidad_general: input.cantidad_general,
+            unidad_medida: input.unidad_medida,
+            created_at: old_created_at,
+            updated_at: now,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn eliminar_producto(db: State<Database>, id: i64) -> Result<(), String> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    db.with_transaction(|conn| {
+        let nombre: String = conn.query_row(
+            "SELECT nombre FROM products WHERE id=?1", rusqlite::params![id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute("UPDATE products SET activo = 0, updated_at = ?1 WHERE id=?2", rusqlite::params![now, id])
+            .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, created_at) VALUES ('delete', ?1, ?2, ?3)",
+            rusqlite::params![format!("Se eliminó el producto '{}'", nombre), id, now],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn listar_categorias(db: State<Database>) -> Result<Vec<String>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT categoria FROM products WHERE activo = 1 AND categoria != '' ORDER BY categoria"
+    ).map_err(|e| e.to_string())?;
+    let cats = stmt.query_map([], |row| {
+        row.get(0)
+    }).map_err(|e| e.to_string())?
+    .filter_map(|r| r.ok())
+    .collect();
+    Ok(cats)
+}

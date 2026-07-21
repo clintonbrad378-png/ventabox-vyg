@@ -1,0 +1,296 @@
+import { useState, useEffect, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart,
+} from "lucide-react";
+import { useToast } from "@hooks/useToast";
+import { Button, KpiCard, SectionCard, Modal } from "../components/ui";
+
+const tipoLabels = {
+  create: "Creación", edit: "Edición", delete: "Eliminación",
+  transfer: "Transferencia", sale: "Venta", stock_adjust: "Ajuste Stock",
+  stock_entry: "Entrada", reset: "Reinicio",
+};
+
+const tipoColors = {
+  create: "bg-primary-100/30 text-primary-600 dark:bg-primary-900/30 dark:text-primary-400 border-primary-200 dark:border-primary-800",
+  edit: "bg-blue-100/30 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400 border-blue-200 dark:border-blue-800",
+  delete: "bg-danger-100/30 text-danger-600 dark:bg-danger-900/30 dark:text-danger-400 border-danger-200 dark:border-danger-800",
+  transfer: "bg-warning-100/30 text-warning-600 dark:bg-warning-900/30 dark:text-warning-400 border-warning-200 dark:border-warning-800",
+  sale: "bg-success-100/30 text-success-600 dark:bg-success-900/30 dark:text-success-400 border-success-200 dark:border-success-800",
+  stock_adjust: "bg-purple-100/30 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400 border-purple-200 dark:border-purple-800",
+  stock_entry: "bg-teal-100/30 text-teal-600 dark:bg-teal-900/30 dark:text-teal-400 border-teal-200 dark:border-teal-800",
+  reset: "bg-surface-100/30 text-surface-600 dark:bg-surface-900/30 dark:text-surface-400 border-surface-200 dark:border-surface-800",
+};
+
+function TodaySales({ items }) {
+  if (!items?.length) {
+    return (
+      <div className="text-center py-8">
+        <ShoppingCart className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
+        <p className="text-surface-500 text-sm">Sin ventas hoy</p>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-1.5 -mx-1">
+      {items.map((item, i) => (
+        <div
+          key={i}
+          className="flex items-center justify-between py-2 px-3 rounded-xl border border-transparent"
+        >
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-primary-500 shrink-0" />
+            <span className="text-sm text-surface-200 truncate">{item.nombre}</span>
+          </div>
+          <div className="flex items-center gap-3 shrink-0 ml-3">
+            <span className="text-xs text-surface-500 font-mono">{item.cantidad}x</span>
+            <span className="text-sm text-primary-500 font-mono font-semibold">${item.subtotal.toFixed(2)}</span>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ActivityFeed({ movements }) {
+  if (!movements?.length) {
+    return (
+      <div className="text-center py-8">
+        <Activity className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
+        <p className="text-surface-500 text-sm">Sin movimientos recientes</p>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2 -mx-1">
+      {movements.map((m) => (
+        <div
+          key={m.id}
+          className="flex items-center justify-between py-2.5 px-3 rounded-xl hover:bg-surface-800/50 transition-colors border border-transparent hover:border-surface-700"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${tipoColors[m.tipo]?.split(" ")[1] || "bg-primary-500"}`} />
+            <span className="text-sm text-surface-300 truncate">{m.descripcion}</span>
+          </div>
+          <span className="text-[11px] text-surface-500 font-mono shrink-0 ml-3">
+            {m.created_at?.slice(0, 16).replace("T", " ")}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CategoryStats({ categories }) {
+  if (!categories?.length) {
+    return (
+      <div className="text-center py-6">
+        <Package className="w-10 h-10 text-surface-600 mx-auto mb-2 opacity-50" />
+        <p className="text-surface-500 text-sm">No hay categorías registradas</p>
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+      {categories.map((cat) => (
+        <div
+          key={cat.categoria}
+          className="bg-surface-800/50 rounded-xl p-3 flex items-center justify-between border border-surface-700 hover:border-primary-500/30 transition-colors"
+        >
+          <span className="text-sm text-surface-200 font-medium truncate pr-2">{cat.categoria}</span>
+          <span className="text-primary-500 font-bold font-mono text-sm bg-primary-500/10 px-2.5 py-0.5 rounded-lg">
+            {cat.cantidad}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function Dashboard() {
+  const { success, error } = useToast();
+  const [data, setData] = useState(null);
+  const [movements, setMovements] = useState([]);
+  const [todaySales, setTodaySales] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [closingDay, setClosingDay] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  const cargarTodo = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [dash, movs, ventasHoy] = await Promise.all([
+        invoke("obtener_dashboard"),
+        invoke("listar_movimientos"),
+        invoke("listar_ventas_hoy"),
+      ]);
+      setData(dash);
+      setMovements(movs.slice(0, 6));
+      setTodaySales(dash.dia_cerrado ? [] : ventasHoy);
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [error]);
+
+  useEffect(() => { cargarTodo(); }, [cargarTodo]);
+
+  const showTimedToast = useCallback((type, message) => {
+    type(message, 4000);
+  }, []);
+
+  async function handleReset() {
+    if (resetting) return;
+    setResetting(true);
+    try {
+      const res = await invoke("resetear_ventas_dia");
+      showTimedToast(success, res);
+      cargarTodo();
+    } catch (e) {
+      showTimedToast(error, String(e));
+    } finally {
+      setResetting(false);
+      setShowResetConfirm(false);
+    }
+  }
+
+  async function handleCloseDay() {
+    if (closingDay) return;
+    setClosingDay(true);
+    try {
+      await invoke("cerrar_dia");
+      showTimedToast(success, "Día cerrado. Las ventas de hoy están ocultas del Dashboard pero siguen en el historial.");
+      cargarTodo();
+    } catch (e) {
+      showTimedToast(error, String(e));
+    } finally {
+      setClosingDay(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="space-y-6 animate-pulse">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1,2,3,4].map(i => (
+            <div key={i} className="h-28 bg-surface-800/50 rounded-2xl border border-surface-700" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="h-64 bg-surface-800/50 rounded-2xl border border-surface-700" />
+          <div className="h-64 bg-surface-800/50 rounded-2xl border border-surface-700" />
+        </div>
+      </div>
+    );
+  }
+
+  const kpis = [
+    { key: "valor_inventario_general", label: "Valor Inventario General", icon: Package, variant: "info" },
+    { key: "valor_inventario_tienda", label: "Valor Inventario Tienda", icon: Store, variant: "info" },
+    { key: "vendido_hoy", label: "Vendido Hoy", icon: DollarSign, variant: "success", disabled: data?.dia_cerrado },
+    { key: "ganancias_hoy", label: "Ganancias de Hoy", icon: TrendingUp, variant: "success", disabled: data?.dia_cerrado },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
+            <Target className="w-7 h-7 text-primary-500" />
+            Dashboard
+          </h2>
+          <p className="text-surface-500 text-sm mt-1">Resumen general de tu negocio</p>
+        </div>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            icon={RefreshCw}
+            onClick={cargarTodo}
+            disabled={loading}
+            aria-label="Actualizar datos"
+          >
+            Actualizar
+          </Button>
+          <Button
+            variant="danger"
+            icon={RotateCcw}
+            onClick={() => setShowResetConfirm(true)}
+            disabled={data?.dia_cerrado || loading || resetting}
+          >
+            Resetear Ventas
+          </Button>
+          <Button
+            variant={data?.dia_cerrado ? "ghost" : "secondary"}
+            icon={Lock}
+            onClick={handleCloseDay}
+            disabled={data?.dia_cerrado || loading || closingDay}
+          >
+            {data?.dia_cerrado ? "Día Cerrado" : "Cerrar Día"}
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        {kpis.map((k) => {
+          const isSales = k.key === "vendido_hoy" || k.key === "ganancias_hoy";
+          const valor = isSales && data?.dia_cerrado ? 0 : (data?.[k.key] || 0);
+          return (
+            <KpiCard
+              key={k.key}
+              icon={k.icon}
+              label={k.label}
+              value={valor}
+              variant={k.variant}
+              disabled={k.disabled}
+            />
+          );
+        })}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <SectionCard title="Ventas de Hoy" icon={ShoppingCart}>
+          {data?.dia_cerrado ? (
+            <div className="text-center py-8">
+              <Lock className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
+              <p className="text-surface-500 text-sm">Día cerrado</p>
+            </div>
+          ) : (
+            <TodaySales items={todaySales} />
+          )}
+        </SectionCard>
+        <SectionCard title="Actividad Reciente" icon={Activity}>
+          <ActivityFeed movements={movements} />
+        </SectionCard>
+      </div>
+
+      <SectionCard title="Productos por Categoría" icon={Package}>
+        <CategoryStats categories={data?.productos_por_categoria} />
+      </SectionCard>
+
+      <Modal
+        isOpen={showResetConfirm}
+        onClose={() => setShowResetConfirm(false)}
+        title="¿Resetear ventas del día?"
+        size="sm"
+      >
+        <div className="space-y-2">
+          <p className="text-surface-300 text-sm">
+            Se eliminarán <strong>todas las ventas de hoy</strong> y los productos volverán al inventario de la tienda.
+            Esta acción no se puede deshacer.
+          </p>
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowResetConfirm(false)} disabled={resetting}>
+            Cancelar
+          </Button>
+          <Button variant="danger" onClick={handleReset} isLoading={resetting}>
+            Sí, Resetear
+          </Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

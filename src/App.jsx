@@ -1,0 +1,155 @@
+import { useState, useEffect } from "react";
+import { Routes, Route, Navigate } from "react-router-dom";
+import { invoke } from "@tauri-apps/api/core";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import Sidebar from "./components/Sidebar";
+import Dashboard from "./pages/Dashboard";
+import InventarioGeneral from "./pages/InventarioGeneral";
+import Entrantes from "./pages/Entrantes";
+import InventarioTienda from "./pages/InventarioTienda";
+import Ventas from "./pages/Ventas";
+import Movimientos from "./pages/Movimientos";
+import HistorialVentas from "./pages/HistorialVentas";
+import Reportes from "./pages/Reportes";
+import MenuVenta from "./pages/MenuVenta";
+import Almacenes from "./pages/Almacenes";
+import Configuracion from "./pages/Configuracion";
+import ActivacionLicencia from "./pages/ActivacionLicencia";
+import { Button, Input } from "./components/ui";
+import { Lock } from "lucide-react";
+
+function PasswordGate() {
+  const { verificarPassword, passwordEnabled, loading } = useAuth();
+  const [password, setPassword] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-screen bg-surface-950">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500" />
+      </div>
+    );
+  }
+
+  if (!passwordEnabled) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-950/90 backdrop-blur-sm">
+      <div className="w-full max-w-sm mx-4 rounded-2xl border border-surface-700 bg-surface-900 p-8 shadow-2xl">
+        <div className="text-center mb-6">
+          <Lock size={40} className="mx-auto text-primary-500 mb-3" />
+          <h2 className="text-xl font-bold text-surface-50">Acceso Restringido</h2>
+          <p className="text-surface-500 text-sm mt-1">Ingresa la contraseña de gerente</p>
+        </div>
+        <Input
+          type="password"
+          value={password}
+          onChange={(e) => { setPassword(e.target.value); setErrorMsg(""); }}
+          onKeyDown={async (e) => {
+            if (e.key === "Enter" && password) {
+              const ok = await verificarPassword(password);
+              if (!ok) setErrorMsg("Contraseña incorrecta");
+              setPassword("");
+            }
+          }}
+          placeholder="Contraseña..."
+          className="text-center text-lg"
+        />
+        {errorMsg && <p className="text-danger-500 text-xs mt-2 text-center">{errorMsg}</p>}
+        <Button
+          className="w-full justify-center mt-4"
+          disabled={!password}
+          onClick={async () => {
+            const ok = await verificarPassword(password);
+            if (!ok) setErrorMsg("Contraseña incorrecta");
+            setPassword("");
+          }}
+        >
+          Ingresar
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AppContent() {
+  const { modo, autenticado, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-screen bg-surface-950">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500" />
+      </div>
+    );
+  }
+
+  if (!autenticado) {
+    return <PasswordGate />;
+  }
+
+  const restricted = modo === "dependiente";
+  const redirectTo = restricted ? "/ventas" : null;
+
+  return (
+    <div className="flex h-screen bg-surface-950 text-surface-50">
+      <Sidebar />
+      <main className="flex-1 overflow-auto p-6">
+        <Routes>
+          <Route path="/" element={redirectTo ? <Ventas /> : <Dashboard />} />
+          {!restricted && (
+            <>
+              <Route path="/inventario-general" element={<InventarioGeneral />} />
+              <Route path="/entrantes" element={<Entrantes />} />
+              <Route path="/inventario-tienda" element={<InventarioTienda />} />
+              <Route path="/movimientos" element={<Movimientos />} />
+              <Route path="/historial" element={<HistorialVentas />} />
+              <Route path="/reportes" element={<Reportes />} />
+              <Route path="/menu-venta" element={<MenuVenta />} />
+              <Route path="/almacenes" element={<Almacenes />} />
+              <Route path="/configuracion" element={<Configuracion />} />
+            </>
+          )}
+          <Route path="/ventas" element={<Ventas />} />
+          {restricted && <Route path="*" element={<Navigate to="/ventas" replace />} />}
+        </Routes>
+      </main>
+    </div>
+  );
+}
+
+function App() {
+  const [licenciaValida, setLicenciaValida] = useState(null);
+  const [errorLicencia, setErrorLicencia] = useState(null);
+
+  useEffect(() => {
+    invoke("obtener_estado_licencia")
+      .then((estado) => {
+        setLicenciaValida(estado.activa);
+      })
+      .catch((e) => {
+        console.error("Error al verificar licencia:", e);
+        setLicenciaValida(false);
+        setErrorLicencia("Error al verificar licencia: " + e);
+      });
+  }, []);
+
+  if (licenciaValida === null) {
+    return (
+      <div className="flex items-center justify-center h-screen bg-surface-950">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500" />
+      </div>
+    );
+  }
+
+  if (!licenciaValida) {
+    return <ActivacionLicencia onActivada={() => setLicenciaValida(true)} errorInicial={errorLicencia} />;
+  }
+
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
+  );
+}
+
+export default App;

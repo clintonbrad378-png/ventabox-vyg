@@ -1,0 +1,12 @@
+pub mod products;
+pub mod inventory;
+pub mod sales;
+pub mod movements;
+pub mod history;
+pub mod dashboard;
+pub mod reports;
+pub mod license;
+pub mod warehouses;
+pub mod settings;
+pub mod pdf;
+pub mod backup;

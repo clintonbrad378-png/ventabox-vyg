@@ -1,0 +1,157 @@
+import { useState, useEffect, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Printer, RefreshCw } from "lucide-react";
+import { Button, Modal } from "../components/ui";
+
+export default function MenuVenta() {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showPreview, setShowPreview] = useState(false);
+  const [printing, setPrinting] = useState(false);
+
+  const cargar = useCallback(async () => {
+    setLoading(true);
+    try {
+      setItems(await invoke("listar_inventario_tienda"));
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { cargar(); }, [cargar]);
+
+  const handlePrint = () => {
+    setPrinting(true);
+    setTimeout(() => {
+      window.print();
+      setPrinting(false);
+    }, 100);
+  };
+
+  const total = items.reduce((sum, i) => sum + i.precio_venta, 0);
+
+  function printPreview() {
+    setShowPreview(true);
+  }
+
+  return (
+    <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
+      <div className="flex items-center justify-between gap-4 shrink-0">
+        <div>
+          <h2 className="text-2xl font-bold text-surface-50 tracking-tight">Menú Venta</h2>
+          <p className="text-surface-500 text-sm mt-1">Formulario imprimible para registro de ventas</p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
+            Actualizar
+          </Button>
+          <Button variant="primary" icon={Printer} onClick={printPreview} disabled={loading}>
+            Imprimir
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {loading ? (
+          <div className="animate-pulse space-y-3">
+            {[1,2,3,4,5].map(i => (
+              <div key={i} className="h-12 bg-surface-800 rounded-xl" />
+            ))}
+          </div>
+        ) : items.length === 0 ? (
+          <div className="text-center py-12 text-surface-500">
+            <Printer className="w-14 h-14 mx-auto mb-3 opacity-50" />
+            <p>No hay productos en la tienda</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-surface-700">
+                  <th className="text-left py-3 px-4 text-surface-400 font-medium">Producto</th>
+                  <th className="text-right py-3 px-4 text-surface-400 font-medium">Cant. Actual</th>
+                  <th className="text-center py-3 px-4 text-surface-400 font-medium">Entrante</th>
+                  <th className="text-right py-3 px-4 text-surface-400 font-medium">Precio Venta</th>
+                  <th className="text-center py-3 px-4 text-surface-400 font-medium">Cant. Vendida</th>
+                  <th className="text-right py-3 px-4 text-surface-400 font-medium">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => (
+                  <tr key={item.id} className="border-b border-surface-700/50">
+                    <td className="py-3 px-4 text-surface-50 font-medium">{item.nombre}</td>
+                    <td className="py-3 px-4 text-right text-surface-300 font-mono">{item.cantidad} <span className="text-surface-500 text-xs">{item.unidad_medida}</span></td>
+                    <td className="py-3 px-4 text-center text-surface-600">________</td>
+                    <td className="py-3 px-4 text-right text-primary-500 font-mono font-semibold">${item.precio_venta.toFixed(2)}</td>
+                    <td className="py-3 px-4 text-center text-surface-600">________</td>
+                    <td className="py-3 px-4 text-right text-surface-600">________</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-surface-700 font-bold text-surface-50">
+                  <td colSpan={4} className="py-4 px-4 text-right text-lg">Total</td>
+                  <td className="py-4 px-4 text-center text-surface-600">________</td>
+                  <td className="py-4 px-4 text-right text-surface-600">________</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <Modal
+        isOpen={showPreview}
+        onClose={() => setShowPreview(false)}
+        title="Vista previa - Menú Venta"
+        size="xl"
+      >
+        <div className="print-area">
+          <div className="mb-6 text-center">
+            <h2 className="text-2xl font-bold text-surface-50">Menú Venta</h2>
+            <p className="text-surface-400 text-sm mt-1">Formulario de registro de ventas — {new Date().toLocaleDateString()}</p>
+          </div>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-surface-700">
+                <th className="text-left py-3 text-surface-400 font-medium">Producto</th>
+                <th className="text-right py-3 text-surface-400 font-medium">Cant. Actual</th>
+                <th className="text-center py-3 text-surface-400 font-medium">Entrante</th>
+                <th className="text-right py-3 text-surface-400 font-medium">Precio Venta</th>
+                <th className="text-center py-3 text-surface-400 font-medium">Cant. Vendida</th>
+                <th className="text-right py-3 text-surface-400 font-medium">Subtotal</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <tr key={item.id} className="border-b border-surface-700/50">
+                  <td className="py-3 text-surface-50">{item.nombre}</td>
+                  <td className="py-3 text-right text-surface-300 font-mono">{item.cantidad} <span className="text-surface-500 text-xs">{item.unidad_medida}</span></td>
+                  <td className="py-3 text-center text-surface-600">________</td>
+                  <td className="py-3 text-right text-primary-500 font-mono font-semibold">${item.precio_venta.toFixed(2)}</td>
+                  <td className="py-3 text-center text-surface-600">________</td>
+                  <td className="py-3 text-right text-surface-600">________</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="border-t-2 border-surface-700 font-bold text-surface-50">
+                <td colSpan={4} className="py-4 text-right text-lg">Total</td>
+                <td className="py-4 text-center text-surface-600">________</td>
+                <td className="py-4 text-right text-surface-600">________</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowPreview(false)}>Cerrar</Button>
+          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+            {printing ? "Preparando..." : "Imprimir"}
+          </Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

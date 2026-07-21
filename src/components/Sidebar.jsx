@@ -1,0 +1,95 @@
+import { NavLink, useNavigate } from "react-router-dom";
+import {
+  LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
+  Warehouse, Settings, UserCog, ShoppingBag, ShieldCheck,
+} from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import { Button, Badge } from "./ui";
+
+const linksGerente = [
+  { to: "/", label: "Dashboard", icon: LayoutDashboard },
+  { to: "/inventario-general", label: "Inventario General", icon: Package },
+  { to: "/entrantes", label: "Entrantes", icon: PackagePlus },
+  { to: "/almacenes", label: "Almacenes", icon: Warehouse },
+  { to: "/inventario-tienda", label: "Inventario Tienda", icon: Store },
+  { to: "/ventas", label: "Ventas", icon: ShoppingCart },
+  { to: "/movimientos", label: "Movimientos", icon: History },
+  { to: "/historial", label: "Historial Ventas", icon: BarChart3 },
+  { to: "/reportes", label: "Reportes", icon: FileText },
+  { to: "/menu-venta", label: "Menú Venta", icon: Printer },
+  { to: "/configuracion", label: "Configuración", icon: Settings },
+];
+
+const linksDependiente = [
+  { to: "/ventas", label: "Ventas", icon: ShoppingCart },
+];
+
+export default function Sidebar() {
+  const { modo, setModo } = useAuth();
+  const navigate = useNavigate();
+  const links = modo === "gerente" ? linksGerente : linksDependiente;
+
+  return (
+    <aside className="w-64 h-screen flex flex-col bg-surface-900/50 border-r border-surface-700">
+      <div className="p-5 border-b border-surface-700">
+        <div className="flex items-center justify-between">
+          <div>
+            <h1 className="text-xl font-bold text-surface-50 tracking-wide">VentaBox</h1>
+            <p className="text-surface-500 text-xs mt-1 font-medium">Sistema de Inventario</p>
+          </div>
+        </div>
+        <div className="mt-3 flex items-center gap-2">
+          <Badge
+            variant={modo === "gerente" ? "primary" : "secondary"}
+            size="sm"
+            className="flex items-center gap-1"
+          >
+            {modo === "gerente" ? (
+              <><UserCog size={12} /> Gerente</>
+            ) : (
+              <><ShoppingBag size={12} /> Dependiente</>
+            )}
+          </Badge>
+        </div>
+      </div>
+      <nav className="flex-1 p-3 space-y-1">
+        {links.map((l) => (
+          <NavLink
+            key={l.to}
+            to={l.to}
+            end={l.to === "/" && modo === "gerente"}
+            className={({ isActive }) =>
+              `flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 ${
+                isActive
+                  ? "bg-primary-500/10 text-primary-500 border-l-3 border-primary-500 pl-3"
+                  : "text-surface-400 hover:bg-surface-800 hover:text-surface-100"
+              }`
+            }
+          >
+            <l.icon size={18} strokeWidth={1.5} className="flex-shrink-0" />
+            <span>{l.label}</span>
+          </NavLink>
+        ))}
+      </nav>
+      <div className="p-4 border-t border-surface-700 space-y-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full justify-center text-xs"
+          icon={modo === "gerente" ? ShoppingBag : ShieldCheck}
+          onClick={() => {
+            if (modo === "gerente") {
+              setModo("dependiente");
+              navigate("/ventas");
+            } else {
+              setModo("gerente");
+            }
+          }}
+        >
+          {modo === "gerente" ? "Modo Dependiente" : "Modo Gerente"}
+        </Button>
+        <p className="text-center text-surface-600 text-xs font-medium">v0.1.0</p>
+      </div>
+    </aside>
+  );
+}

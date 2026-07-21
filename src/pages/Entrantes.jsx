@@ -1,0 +1,200 @@
+import { useState, useEffect, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { PackagePlus, RefreshCw, ArrowDownToLine, Warehouse } from "lucide-react";
+import { useToast } from "@hooks/useToast";
+import {
+  Button, Input, Select, SectionCard,
+} from "../components/ui";
+import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
+
+export default function Entrantes() {
+  const { success, error } = useToast();
+  const [productos, setProductos] = useState([]);
+  const [almacenes, setAlmacenes] = useState([]);
+  const [almacenId, setAlmacenId] = useState("");
+  const [productId, setProductId] = useState("");
+  const [cantidad, setCantidad] = useState("");
+  const [nuevoCosto, setNuevoCosto] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [entrando, setEntrando] = useState(false);
+
+  const cargar = useCallback(async () => {
+    setLoading(true);
+    try {
+      if (almacenId) {
+        const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(almacenId) });
+        setProductos(items.map(i => ({
+          id: i.product_id,
+          nombre: i.nombre,
+          categoria: i.categoria,
+          cantidad_general: i.cantidad,
+          unidad_medida: i.unidad_medida,
+          precio_unitario: i.precio_unitario,
+        })));
+      } else {
+        setProductos(await invoke("listar_productos"));
+      }
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [error, almacenId]);
+
+  useEffect(() => {
+    invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
+  }, []);
+
+  useEffect(() => { cargar(); }, [cargar]);
+
+  const activos = productos;
+
+  async function handleEntrar() {
+    if (!productId || !cantidad) {
+      error("Selecciona un producto e ingresa una cantidad");
+      return;
+    }
+    const cant = parseFloat(cantidad);
+    if (cant <= 0) {
+      error("La cantidad debe ser mayor a 0");
+      return;
+    }
+    setEntrando(true);
+    try {
+      const costo = nuevoCosto ? parseFloat(nuevoCosto) : null;
+      if (almacenId) {
+        const res = await invoke("entrar_a_almacen", {
+          input: { warehouse_id: parseInt(almacenId), product_id: parseInt(productId), cantidad: cant, nuevo_costo: costo },
+        });
+        success(res);
+      } else {
+        const res = await invoke("entrar_producto", {
+          input: { product_id: parseInt(productId), cantidad: cant, nuevo_costo: costo },
+        });
+        success(res);
+      }
+      setCantidad("");
+      setNuevoCosto("");
+      cargar();
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setEntrando(false);
+    }
+  }
+
+  const prodSeleccionado = productos.find((p) => String(p.id) === productId);
+
+  const almacenOptions = [
+    { value: "", label: "Inventario General" },
+    ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
+  ];
+
+  return (
+    <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shrink-0">
+        <div>
+          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
+            <PackagePlus size={22} strokeWidth={1.5} className="text-primary-500" />
+            Entrantes
+          </h2>
+          <p className="text-surface-500 text-sm mt-1">Agrega stock a productos existentes</p>
+        </div>
+        <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
+          Actualizar
+        </Button>
+      </div>
+
+      <div className="flex gap-3 shrink-0">
+        <Select
+          value={almacenId}
+          onChange={(e) => { setAlmacenId(e.target.value); setProductId(""); }}
+          options={almacenOptions}
+          className="w-full sm:w-56"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 min-h-0">
+        <SectionCard title="Registrar Entrada" icon={ArrowDownToLine} className="lg:col-span-1">
+          <div className="space-y-4">
+            <Select
+              label="Producto"
+              value={productId}
+              onChange={(e) => setProductId(e.target.value)}
+              options={activos.map((p) => ({
+                value: String(p.id),
+                label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida}`,
+              }))}
+              placeholder="Seleccionar..."
+            />
+            {prodSeleccionado && (
+              <div className="text-xs text-surface-400 bg-surface-900/50 rounded-xl p-3 border border-surface-700">
+                Stock actual: <span className="text-primary-500 font-mono font-semibold">{prodSeleccionado.cantidad_general} {prodSeleccionado.unidad_medida}</span>
+              </div>
+            )}
+            <Input
+              label="Cantidad a agregar"
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={cantidad}
+              onChange={(e) => setCantidad(e.target.value)}
+              placeholder="0"
+            />
+            <Input
+              label="Nuevo Precio Costo (opcional)"
+              type="number"
+              step="0.01"
+              min="0"
+              value={nuevoCosto}
+              onChange={(e) => setNuevoCosto(e.target.value)}
+              placeholder="Dejar vacío para mantener actual"
+            />
+            <Button
+              onClick={handleEntrar}
+              disabled={!productId || !cantidad || entrando}
+              className="w-full justify-center"
+              icon={ArrowDownToLine}
+              isLoading={entrando}
+            >
+              Registrar Entrada
+            </Button>
+          </div>
+        </SectionCard>
+
+        <SectionCard title={almacenId ? "Productos en el Almacén" : "Productos en Inventario General"} className="lg:col-span-2 flex flex-col flex-1 min-h-0" contentClassName="flex-1 min-h-0 flex flex-col p-6">
+          <div className="overflow-y-auto flex-1 min-h-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <Th>Nombre</Th>
+                  <Th>Categoría</Th>
+                  <Th className="text-right">Stock</Th>
+                  <Th className="text-right">P. Costo</Th>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {productos.length === 0 ? (
+                  <TableRow>
+                    <Td colSpan={4} className="py-8 text-center text-surface-500">
+                      No hay productos registrados
+                    </Td>
+                  </TableRow>
+                ) : (
+                  productos.map((p) => (
+                    <TableRow key={p.id}>
+                      <Td className="font-medium">{p.nombre}</Td>
+                      <Td className="text-surface-500">{p.categoria || "—"}</Td>
+                      <Td className="text-right font-mono text-primary-500">{p.cantidad_general} <span className="text-surface-500 text-xs">{p.unidad_medida}</span></Td>
+                      <Td className="text-right font-mono">${p.precio_unitario.toFixed(2)}</Td>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </SectionCard>
+      </div>
+    </div>
+  );
+}
