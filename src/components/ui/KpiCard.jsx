@@ -8,8 +8,14 @@ const variants = {
   neutral: { border: "border-surface-600", iconBg: "bg-surface-700", iconColor: "text-surface-400" },
 };
 
-export default function KpiCard({ icon: Icon, label, value, variant = "info", disabled = false, trend }) {
+export default function KpiCard({ icon: Icon, label, value, variant = "info", disabled = false, trend, format = "currency" }) {
   const s = variants[variant];
+
+  function formatted() {
+    if (typeof value !== "number") return value;
+    if (format === "number") return value.toLocaleString();
+    return `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
   
   return (
     <div
@@ -28,7 +34,7 @@ export default function KpiCard({ icon: Icon, label, value, variant = "info", di
             </span>
           </div>
           <p className="text-2xl font-bold font-mono text-surface-50 dark:text-surface-100 tabular-nums">
-            {typeof value === "number" ? `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : value}
+            {formatted()}
           </p>
           {trend && (
             <div className={`mt-2 flex items-center gap-1 text-xs font-medium ${trend > 0 ? "text-success-500" : trend < 0 ? "text-danger-500" : "text-surface-500"}`}>

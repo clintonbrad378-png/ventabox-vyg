@@ -82,6 +82,25 @@ function ActivityFeed({ movements }) {
   );
 }
 
+function LowStockList({ items, titulo }) {
+  if (!items?.length) return null;
+  return (
+    <div className="mb-3 last:mb-0">
+      <h4 className="text-xs font-semibold uppercase tracking-wider text-surface-500 mb-2">{titulo}</h4>
+      <div className="space-y-1.5">
+        {items.map((p, i) => (
+          <div key={i} className="flex items-center justify-between py-1.5 px-3 rounded-xl bg-surface-900/30 border border-surface-700/50">
+            <span className="text-sm text-surface-200 truncate">{p.nombre}</span>
+            <span className="text-xs font-mono text-danger-500 shrink-0 ml-3">
+              {p.cantidad} / {p.stock_minimo} {p.unidad_medida}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function CategoryStats({ categories }) {
   if (!categories?.length) {
     return (
@@ -248,6 +267,7 @@ export default function Dashboard() {
               value={valor}
               variant={k.variant}
               disabled={k.disabled}
+              format={isBajoStock ? "number" : "currency"}
             />
           );
         })}
@@ -271,6 +291,20 @@ export default function Dashboard() {
 
       <SectionCard title="Productos por Categoría" icon={Package}>
         <CategoryStats categories={data?.productos_por_categoria} />
+      </SectionCard>
+
+      <SectionCard title="Productos con Stock Bajo" icon={AlertTriangle}>
+        {!data?.bajo_stock_general_lista?.length && !data?.bajo_stock_tienda_lista?.length ? (
+          <div className="text-center py-8">
+            <AlertTriangle className="w-10 h-10 text-surface-600 mx-auto mb-2 opacity-50" />
+            <p className="text-surface-500 text-sm">No hay productos con stock bajo</p>
+          </div>
+        ) : (
+          <>
+            <LowStockList items={data?.bajo_stock_general_lista} titulo="Inventario General" />
+            <LowStockList items={data?.bajo_stock_tienda_lista} titulo="Tienda" />
+          </>
+        )}
       </SectionCard>
 
       <Modal

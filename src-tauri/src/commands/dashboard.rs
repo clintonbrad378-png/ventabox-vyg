@@ -13,12 +13,22 @@ pub struct DashboardData {
     pub productos_por_categoria: Vec<CategoriaCount>,
     pub bajo_stock_general: i64,
     pub bajo_stock_tienda: i64,
+    pub bajo_stock_general_lista: Vec<LowStockProduct>,
+    pub bajo_stock_tienda_lista: Vec<LowStockProduct>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct CategoriaCount {
     pub categoria: String,
     pub cantidad: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LowStockProduct {
+    pub nombre: String,
+    pub cantidad: f64,
+    pub stock_minimo: f64,
+    pub unidad_medida: String,
 }
 
 #[tauri::command]
@@ -104,6 +114,40 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
         |row| row.get(0),
     ).map_err(|e| e.to_string())?;
 
+    let mut stmt_gral = conn.prepare(
+        "SELECT nombre, cantidad_general, COALESCE(stock_minimo,0), unidad_medida
+         FROM products WHERE activo = 1 AND cantidad_general <= COALESCE(stock_minimo,0) AND stock_minimo > 0
+         ORDER BY nombre"
+    ).map_err(|e| e.to_string())?;
+    let bajo_stock_general_lista = stmt_gral.query_map([], |row| {
+        Ok(LowStockProduct {
+            nombre: row.get(0)?,
+            cantidad: row.get(1)?,
+            stock_minimo: row.get(2)?,
+            unidad_medida: row.get(3)?,
+        })
+    }).map_err(|e| e.to_string())?
+    .filter_map(|r| r.ok())
+    .collect();
+
+    let mut stmt_tienda = conn.prepare(
+        "SELECT p.nombre, si.cantidad, si.stock_minimo, COALESCE(si.unidad_medida, p.unidad_medida)
+         FROM store_inventory si
+         JOIN products p ON p.id = si.product_id AND p.activo = 1
+         WHERE si.cantidad <= si.stock_minimo AND si.stock_minimo > 0
+         ORDER BY p.nombre"
+    ).map_err(|e| e.to_string())?;
+    let bajo_stock_tienda_lista = stmt_tienda.query_map([], |row| {
+        Ok(LowStockProduct {
+            nombre: row.get(0)?,
+            cantidad: row.get(1)?,
+            stock_minimo: row.get(2)?,
+            unidad_medida: row.get(3)?,
+        })
+    }).map_err(|e| e.to_string())?
+    .filter_map(|r| r.ok())
+    .collect();
+
     Ok(DashboardData {
         valor_inventario_general,
         valor_inventario_tienda,
@@ -113,6 +157,8 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
         productos_por_categoria,
         bajo_stock_general,
         bajo_stock_tienda,
+        bajo_stock_general_lista,
+        bajo_stock_tienda_lista,
     })
 }
 
