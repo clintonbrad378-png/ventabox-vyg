@@ -1,0 +1,136 @@
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use tauri::State;
+use crate::database::Database;
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct WasteEntry {
+    pub id: i64,
+    pub product_id: i64,
+    pub nombre: String,
+    pub cantidad: f64,
+    pub precio_costo: f64,
+    pub destino: String,
+    pub tipo_origen: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WasteInput {
+    pub product_id: i64,
+    pub cantidad: f64,
+    pub destino: Option<String>,
+    pub tipo_origen: String,
+}
+
+#[tauri::command]
+pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEntry, String> {
+    if input.cantidad <= 0.0 {
+        return Err("La cantidad debe ser mayor a 0".to_string());
+    }
+    if input.tipo_origen != "general" && input.tipo_origen != "tienda" {
+        return Err("El origen debe ser 'general' o 'tienda'".to_string());
+    }
+
+    db.with_transaction(|conn| {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let destino = input.destino.unwrap_or_default();
+
+        let (nombre, precio_costo, um): (String, f64, String) = conn.query_row(
+            "SELECT nombre, precio_unitario, unidad_medida FROM products WHERE id=?1 AND activo=1",
+            rusqlite::params![input.product_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
+
+        if input.tipo_origen == "general" {
+            let cant_gral: f64 = conn.query_row(
+                "SELECT cantidad_general FROM products WHERE id=?1",
+                rusqlite::params![input.product_id],
+                |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+
+            if cant_gral < input.cantidad {
+                return Err(format!("Stock insuficiente en inventario general de '{}': disponible {} {}", nombre, cant_gral, um));
+            }
+
+            conn.execute(
+                "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id=?3",
+                rusqlite::params![input.cantidad, now, input.product_id],
+            ).map_err(|e| e.to_string())?;
+        } else {
+            let cant_tienda: f64 = conn.query_row(
+                "SELECT COALESCE(cantidad, 0) FROM store_inventory WHERE product_id=?1",
+                rusqlite::params![input.product_id],
+                |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+
+            if cant_tienda < input.cantidad {
+                return Err(format!("Stock insuficiente en tienda de '{}': disponible {} {}", nombre, cant_tienda, um));
+            }
+
+            conn.execute(
+                "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
+                rusqlite::params![input.cantidad, now, input.product_id],
+            ).map_err(|e| e.to_string())?;
+
+            conn.execute(
+                "DELETE FROM store_inventory WHERE product_id=?1 AND cantidad <= 0",
+                rusqlite::params![input.product_id],
+            ).map_err(|e| e.to_string())?;
+        }
+
+        conn.execute(
+            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![input.product_id, input.cantidad, precio_costo, destino, input.tipo_origen, now],
+        ).map_err(|e| e.to_string())?;
+
+        let id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('waste', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Merma: {} {} de '{}' con destino '{}' (costo: ${:.2})", input.cantidad, um, nombre, destino, precio_costo),
+                input.product_id, input.cantidad, um, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(WasteEntry {
+            id,
+            product_id: input.product_id,
+            nombre,
+            cantidad: input.cantidad,
+            precio_costo,
+            destino,
+            tipo_origen: input.tipo_origen,
+            created_at: now,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn listar_mermas(db: State<Database>) -> Result<Vec<WasteEntry>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(
+        "SELECT w.id, w.product_id, p.nombre, w.cantidad, w.precio_costo, w.destino, w.tipo_origen, w.created_at
+         FROM waste w
+         JOIN products p ON p.id = w.product_id
+         ORDER BY w.created_at DESC
+         LIMIT 100"
+    ).map_err(|e| e.to_string())?;
+    let items = stmt.query_map([], |row| {
+        Ok(WasteEntry {
+            id: row.get(0)?,
+            product_id: row.get(1)?,
+            nombre: row.get(2)?,
+            cantidad: row.get(3)?,
+            precio_costo: row.get(4)?,
+            destino: row.get(5)?,
+            tipo_origen: row.get(6)?,
+            created_at: row.get(7)?,
+        })
+    }).map_err(|e| e.to_string())?
+    .filter_map(|r| r.ok())
+    .collect();
+    Ok(items)
+}

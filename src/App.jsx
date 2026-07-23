@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import Sidebar from "./components/Sidebar";
 import Dashboard from "./pages/Dashboard";
 import InventarioGeneral from "./pages/InventarioGeneral";
@@ -14,6 +15,7 @@ import Reportes from "./pages/Reportes";
 import MenuVenta from "./pages/MenuVenta";
 import Almacenes from "./pages/Almacenes";
 import Configuracion from "./pages/Configuracion";
+import Merma from "./pages/Merma";
 import ActivacionLicencia from "./pages/ActivacionLicencia";
 import { Button, Input } from "./components/ui";
 import { Lock } from "lucide-react";
@@ -90,6 +92,8 @@ function AppContent() {
   const restricted = modo === "dependiente";
   const redirectTo = restricted ? "/ventas" : null;
 
+  useKeyboardShortcuts({});
+
   return (
     <div className="flex h-screen bg-surface-950 text-surface-50">
       <Sidebar />
@@ -106,6 +110,7 @@ function AppContent() {
               <Route path="/reportes" element={<Reportes />} />
               <Route path="/menu-venta" element={<MenuVenta />} />
               <Route path="/almacenes" element={<Almacenes />} />
+              <Route path="/merma" element={<Merma />} />
               <Route path="/configuracion" element={<Configuracion />} />
             </>
           )}

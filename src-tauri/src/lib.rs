@@ -57,9 +57,13 @@ pub fn run() {
             commands::settings::has_password,
             commands::settings::set_password,
             commands::settings::verify_password,
+            commands::settings::get_enter_key_action,
+            commands::settings::set_enter_key_action,
             commands::pdf::exportar_pdf,
             commands::backup::crear_respaldo,
             commands::backup::restaurar_respaldo,
+            commands::waste::registrar_merma,
+            commands::waste::listar_mermas,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

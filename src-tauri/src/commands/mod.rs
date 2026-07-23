@@ -10,3 +10,4 @@ pub mod warehouses;
 pub mod settings;
 pub mod pdf;
 pub mod backup;
+pub mod waste;

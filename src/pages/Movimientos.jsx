@@ -8,7 +8,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as 
 const tipoLabels = {
   create: "Creación", edit: "Edición", delete: "Eliminación",
   transfer: "Transferencia", sale: "Venta", stock_adjust: "Ajuste Stock",
-  stock_entry: "Entrada", reset: "Reinicio",
+  stock_entry: "Entrada", reset: "Reinicio", waste: "Merma",
 };
 
 const tipoColors = {
@@ -20,6 +20,7 @@ const tipoColors = {
   stock_adjust: "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
   stock_entry: "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20",
   reset: "bg-surface-500/10 text-surface-600 dark:text-surface-400 border-surface-500/20",
+  waste: "bg-warning-500/10 text-warning-600 dark:text-warning-400 border-warning-500/20",
 };
 
 export default function Movimientos() {
@@ -127,13 +128,13 @@ export default function Movimientos() {
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 mb-4">
-        <div className="relative flex-1">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
-          <Input
+        <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full max-w-lg">
+          <Search size={16} className="text-surface-500 flex-shrink-0" />
+          <input
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
             placeholder="Buscar en descripciones..."
-            className="pl-10"
+            className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
           />
         </div>
         <Select
@@ -149,6 +150,7 @@ export default function Movimientos() {
             { value: "stock_adjust", label: "Ajustes Stock" },
             { value: "stock_entry", label: "Entradas" },
             { value: "reset", label: "Reinicios" },
+            { value: "waste", label: "Mermas" },
           ]}
           className="w-full sm:w-56"
         />

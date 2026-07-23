@@ -1,7 +1,7 @@
 import { NavLink, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
-  Warehouse, Settings, UserCog, ShoppingBag, ShieldCheck,
+  Warehouse, Settings, UserCog, ShoppingBag, ShieldCheck, Archive,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Button, Badge } from "./ui";
@@ -16,6 +16,7 @@ const linksGerente = [
   { to: "/movimientos", label: "Movimientos", icon: History },
   { to: "/historial", label: "Historial Ventas", icon: BarChart3 },
   { to: "/reportes", label: "Reportes", icon: FileText },
+  { to: "/merma", label: "Mermas", icon: Archive },
   { to: "/menu-venta", label: "Menú Venta", icon: Printer },
   { to: "/configuracion", label: "Configuración", icon: Settings },
 ];

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { PackagePlus, RefreshCw, ArrowDownToLine, Warehouse } from "lucide-react";
+import { PackagePlus, RefreshCw, ArrowDownToLine, Warehouse, Search } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import {
   Button, Input, Select, SectionCard,
@@ -15,6 +15,7 @@ export default function Entrantes() {
   const [productId, setProductId] = useState("");
   const [cantidad, setCantidad] = useState("");
   const [nuevoCosto, setNuevoCosto] = useState("");
+  const [busqueda, setBusqueda] = useState("");
   const [loading, setLoading] = useState(true);
   const [entrando, setEntrando] = useState(false);
 
@@ -48,6 +49,10 @@ export default function Entrantes() {
   useEffect(() => { cargar(); }, [cargar]);
 
   const activos = productos;
+
+  const filtrados = activos.filter((p) =>
+    p.nombre.toLowerCase().includes(busqueda.toLowerCase())
+  );
 
   async function handleEntrar() {
     if (!productId || !cantidad) {
@@ -117,11 +122,22 @@ export default function Entrantes() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 min-h-0">
         <SectionCard title="Registrar Entrada" icon={ArrowDownToLine} className="lg:col-span-1">
           <div className="space-y-4">
+            <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3">
+              <Search size={16} className="text-surface-500 flex-shrink-0" />
+              <input
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                placeholder="Buscar producto..."
+                className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
+              />
+            </div>
             <Select
               label="Producto"
               value={productId}
               onChange={(e) => setProductId(e.target.value)}
-              options={activos.map((p) => ({
+              options={activos.filter((p) =>
+                p.nombre.toLowerCase().includes(busqueda.toLowerCase())
+              ).map((p) => ({
                 value: String(p.id),
                 label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida}`,
               }))}
@@ -174,14 +190,14 @@ export default function Entrantes() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {productos.length === 0 ? (
+                {filtrados.length === 0 ? (
                   <TableRow>
                     <Td colSpan={4} className="py-8 text-center text-surface-500">
-                      No hay productos registrados
+                      {busqueda ? "Sin resultados para tu búsqueda" : "No hay productos registrados"}
                     </Td>
                   </TableRow>
                 ) : (
-                  productos.map((p) => (
+                  filtrados.map((p) => (
                     <TableRow key={p.id}>
                       <Td className="font-medium">{p.nombre}</Td>
                       <Td className="text-surface-500">{p.categoria || "—"}</Td>

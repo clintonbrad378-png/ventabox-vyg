@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download } from "lucide-react";
+import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { Button, SectionCard, Badge, Modal } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -13,6 +13,8 @@ export default function HistorialVentas() {
   const [loading, setLoading] = useState(true);
   const [expanding, setExpanding] = useState(null);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [showSalePrint, setShowSalePrint] = useState(null);
+  const [showDayPrint, setShowDayPrint] = useState(null);
   const [printing, setPrinting] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [ventasPorDia, setVentasPorDia] = useState({});
@@ -110,6 +112,76 @@ export default function HistorialVentas() {
     }
   }
 
+  async function handleExportSalePdf(venta) {
+    setExportando(true);
+    try {
+      const path = await invoke("exportar_pdf", {
+        input: {
+          title: `Venta #${venta.id}`,
+          subtitle: `${venta.created_at}${venta.dependiente ? ` — Dependiente: ${venta.dependiente}` : ""}`,
+          columns: [
+            { header: "Producto", align: "left", width: 0.35 },
+            { header: "Cant", align: "right", width: 0.15 },
+            { header: "P/Vta", align: "right", width: 0.2 },
+            { header: "Subtotal", align: "right", width: 0.3 },
+          ],
+          rows: (venta.items || []).map(item => [
+            item.nombre,
+            String(item.cantidad),
+            `$${item.precio_unitario.toFixed(2)}`,
+            `$${item.subtotal.toFixed(2)}`,
+          ]),
+          footer: ["", "", "Total", `$${venta.total.toFixed(2)}`],
+        },
+      });
+      success(`PDF guardado en: ${path}`);
+      setShowSalePrint(null);
+    } catch (e) {
+      if (e !== "Export cancelled") error(String(e));
+    } finally {
+      setExportando(false);
+    }
+  }
+
+  async function handleExportDayPdf(dia) {
+    setExportando(true);
+    try {
+      const ventas = await invoke("listar_ventas_del_dia", { fecha: dia.fecha });
+      const rows = [];
+      for (const v of ventas) {
+        for (const item of v.items || []) {
+          rows.push([
+            item.nombre,
+            String(item.cantidad),
+            `$${item.precio_unitario.toFixed(2)}`,
+            `$${item.subtotal.toFixed(2)}`,
+          ]);
+        }
+      }
+
+      const path = await invoke("exportar_pdf", {
+        input: {
+          title: `Ventas del ${dia.fecha}`,
+          subtitle: `${dia.cantidad_transacciones} venta(s) — Total: $${dia.total_ventas.toFixed(2)}`,
+          columns: [
+            { header: "Producto", align: "left", width: 0.35 },
+            { header: "Cant", align: "right", width: 0.15 },
+            { header: "P/Vta", align: "right", width: 0.2 },
+            { header: "Subtotal", align: "right", width: 0.3 },
+          ],
+          rows,
+          footer: ["", "", "Total", `$${dia.total_ventas.toFixed(2)}`],
+        },
+      });
+      success(`PDF guardado en: ${path}`);
+      setShowDayPrint(null);
+    } catch (e) {
+      if (e !== "Export cancelled") error(String(e));
+    } finally {
+      setExportando(false);
+    }
+  }
+
   async function toggleDia(fecha) {
     if (expanding) return;
     if (expandido === fecha) {
@@ -189,6 +261,25 @@ export default function HistorialVentas() {
                   <span className="text-surface-500 text-sm">{d.cantidad_transacciones} venta(s)</span>
                 </div>
                 <div className="flex items-center gap-3">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={Printer}
+                    onClick={async (e) => { e.stopPropagation(); try { const v = await invoke("listar_ventas_del_dia", { fecha: d.fecha }); setVentasPorDia(prev => ({ ...prev, [d.fecha]: v })); setShowDayPrint(d); } catch (e) { error(String(e)); } }}
+                    aria-label="Imprimir día"
+                  >
+                    Imprimir
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={Download}
+                    onClick={(e) => { e.stopPropagation(); handleExportDayPdf(d); }}
+                    aria-label="Exportar día PDF"
+                    isLoading={exportando}
+                  >
+                    PDF
+                  </Button>
                   <span className="text-primary-500 font-bold font-mono text-lg">${d.total_ventas.toFixed(2)}</span>
                   <ChevronDown
                     size={16}
@@ -210,9 +301,30 @@ export default function HistorialVentas() {
                               <span className="text-surface-500 text-xs ml-2">Dependiente: {v.dependiente}</span>
                             )}
                           </div>
-                          <div className="text-right">
-                            <span className="text-surface-500 text-xs block">{v.created_at}</span>
-                            <span className="text-primary-500 font-bold font-mono">${v.total.toFixed(2)}</span>
+                          <div className="flex items-center gap-2">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={Printer}
+                              onClick={() => setShowSalePrint(v)}
+                              aria-label="Imprimir venta"
+                            >
+                              Imprimir
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={Download}
+                              onClick={() => handleExportSalePdf(v)}
+                              aria-label="Exportar venta PDF"
+                              isLoading={exportando}
+                            >
+                              PDF
+                            </Button>
+                            <div className="text-right ml-4">
+                              <span className="text-surface-500 text-xs block">{v.created_at}</span>
+                              <span className="text-primary-500 font-bold font-mono">${v.total.toFixed(2)}</span>
+                            </div>
                           </div>
                         </div>
                         <div className="overflow-x-auto">
@@ -330,6 +442,115 @@ export default function HistorialVentas() {
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
           <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
+            {exportando ? "Generando..." : "Exportar PDF"}
+          </Button>
+          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+            {printing ? "Preparando..." : "Imprimir"}
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={!!showSalePrint}
+        onClose={() => setShowSalePrint(null)}
+        title={`Venta #${showSalePrint?.id || ""}`}
+        size="md"
+      >
+        {showSalePrint && (
+          <div className="print-area-factura">
+            <div className="text-center mb-6">
+              <h2 className="text-xl font-bold text-surface-50">VentaBox Inventario</h2>
+              <p className="text-surface-400 text-sm">{showSalePrint.created_at}</p>
+              <p className="text-primary-500 font-bold mt-1">Venta #{showSalePrint.id}</p>
+              {showSalePrint.dependiente && (
+                <p className="text-surface-500 text-xs">Dependiente: {showSalePrint.dependiente}</p>
+              )}
+            </div>
+            <table className="w-full text-sm mb-4">
+              <thead>
+                <tr className="border-b border-surface-700">
+                  <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Cant</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Precio</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(showSalePrint.items || []).map((item) => (
+                  <tr key={item.id} className="border-b border-surface-700/50">
+                    <td className="py-2 text-surface-50">{item.nombre}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</td>
+                    <td className="py-2 text-right text-primary-500 font-mono">${item.subtotal.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
+                  <td colSpan={3} className="py-3 text-right">Total</td>
+                  <td className="py-3 text-right text-primary-500 font-mono">${showSalePrint.total.toFixed(2)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
+          <Button variant="secondary" onClick={() => setShowSalePrint(null)}>Cerrar</Button>
+          <Button variant="secondary" icon={Download} onClick={() => handleExportSalePdf(showSalePrint)} isLoading={exportando}>
+            {exportando ? "Generando..." : "Exportar PDF"}
+          </Button>
+          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+            {printing ? "Preparando..." : "Imprimir"}
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={!!showDayPrint}
+        onClose={() => setShowDayPrint(null)}
+        title={`Ventas del ${showDayPrint?.fecha || ""}`}
+        size="lg"
+      >
+        {showDayPrint && (
+          <div className="print-area-factura">
+            <div className="text-center mb-6">
+              <h2 className="text-xl font-bold text-surface-50">VentaBox Inventario</h2>
+              <p className="text-surface-400 text-sm">Resumen de ventas — {showDayPrint.fecha}</p>
+              <p className="text-surface-500 text-xs mt-1">{showDayPrint.cantidad_transacciones} venta(s)</p>
+            </div>
+            <table className="w-full text-sm mb-4">
+              <thead>
+                <tr className="border-b border-surface-700">
+                  <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Cant</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Precio</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(ventasPorDia[showDayPrint.fecha] || []).map((v) =>
+                  (v.items || []).map((item) => (
+                    <tr key={item.id} className="border-b border-surface-700/50">
+                      <td className="py-2 text-surface-50">{item.nombre}</td>
+                      <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad}</td>
+                      <td className="py-2 text-right text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</td>
+                      <td className="py-2 text-right text-primary-500 font-mono">${item.subtotal.toFixed(2)}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
+                  <td colSpan={3} className="py-3 text-right">Total</td>
+                  <td className="py-3 text-right text-primary-500 font-mono">${showDayPrint.total_ventas.toFixed(2)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
+          <Button variant="secondary" onClick={() => setShowDayPrint(null)}>Cerrar</Button>
+          <Button variant="secondary" icon={Download} onClick={() => handleExportDayPdf(showDayPrint)} isLoading={exportando}>
             {exportando ? "Generando..." : "Exportar PDF"}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>

@@ -1,12 +1,14 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download } from "lucide-react";
+import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download, Package, List } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import {
-  Button, Input, Select, Modal, SectionCard,
+  Button, Input, Select, Textarea, Modal, SectionCard,
   Badge,
 } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
+
+const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
 
 export default function InventarioTienda() {
   const { success, error } = useToast();
@@ -16,6 +18,7 @@ export default function InventarioTienda() {
   const [busqueda, setBusqueda] = useState("");
   const [filtroCat, setFiltroCat] = useState("");
   const [showTransfer, setShowTransfer] = useState(false);
+  const [showNuevoProducto, setShowNuevoProducto] = useState(false);
   const [showAjuste, setShowAjuste] = useState(null);
   const [origenId, setOrigenId] = useState("");
   const [transfer, setTransfer] = useState({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "" });
@@ -26,6 +29,14 @@ export default function InventarioTienda() {
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [exportando, setExportando] = useState(false);
+  const [showCats, setShowCats] = useState(false);
+  const [categoriasExistentes, setCategoriasExistentes] = useState([]);
+  const [formProducto, setFormProducto] = useState({
+    nombre: "", descripcion: "", categoria: "",
+    precio_unitario: "", cantidad: "", unidad_medida: "Unidades",
+    precio_venta: "", stock_minimo: "",
+  });
+  const dropdownRef = useRef(null);
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -44,6 +55,16 @@ export default function InventarioTienda() {
 
   useEffect(() => { cargar(); }, [cargar]);
 
+  useEffect(() => {
+    function handleClickOutside(e) {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
+        setShowCats(false);
+      }
+    }
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
   const categorias = [...new Set(items.map((i) => i.categoria).filter(Boolean))];
 
   const filtrados = items.filter((i) => {
@@ -61,6 +82,62 @@ export default function InventarioTienda() {
       error(String(e));
     }
     setShowTransfer(true);
+  }
+
+  async function abrirNuevoProducto() {
+    setFormProducto({
+      nombre: "", descripcion: "", categoria: "",
+      precio_unitario: "", cantidad: "", unidad_medida: "Unidades",
+      precio_venta: "", stock_minimo: "",
+    });
+    try {
+      setCategoriasExistentes(await invoke("listar_categorias"));
+    } catch (e) {
+      error(String(e));
+    }
+    setShowNuevoProducto(true);
+  }
+
+  async function crearProductoYTransferir() {
+    const { nombre, descripcion, categoria, precio_unitario, cantidad, unidad_medida, precio_venta, stock_minimo } = formProducto;
+    if (!nombre.trim() || !precio_unitario || !precio_venta || !cantidad) {
+      error("Nombre, precio costo, precio venta y cantidad son obligatorios");
+      return;
+    }
+    const pc = parseFloat(precio_unitario);
+    const cant = parseFloat(cantidad);
+    const pv = parseFloat(precio_venta);
+    if (pc <= 0) { error("El precio costo debe ser mayor a 0"); return; }
+    if (pv <= 0) { error("El precio venta debe ser mayor a 0"); return; }
+    if (cant <= 0) { error("La cantidad debe ser mayor a 0"); return; }
+
+    try {
+      const prod = await invoke("crear_producto", {
+        input: {
+          nombre: nombre.trim(),
+          descripcion: descripcion.trim() || null,
+          categoria: categoria.trim() || null,
+          precio_unitario: pc,
+          cantidad_general: cant,
+          unidad_medida,
+          stock_minimo: stock_minimo ? parseFloat(stock_minimo) : null,
+        },
+      });
+      const sm = stock_minimo ? parseFloat(stock_minimo) : null;
+      await invoke("transferir_a_tienda", {
+        input: {
+          product_id: prod.id,
+          cantidad: cant,
+          precio_venta: pv,
+          stock_minimo: sm,
+        },
+      });
+      success("Producto creado y transferido a tienda correctamente");
+      setShowNuevoProducto(false);
+      cargar();
+    } catch (e) {
+      error(String(e));
+    }
   }
 
   async function cambiarOrigen(id) {
@@ -214,6 +291,9 @@ export default function InventarioTienda() {
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
             Imprimir / PDF
           </Button>
+          <Button variant="outline" icon={Package} onClick={abrirNuevoProducto}>
+            Nuevo Producto
+          </Button>
           <Button onClick={abrirTransferir} icon={Plus}>
             Transferir Producto
           </Button>
@@ -221,13 +301,13 @@ export default function InventarioTienda() {
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
-          <Input
+        <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full max-w-lg">
+          <Search size={16} className="text-surface-500 flex-shrink-0" />
+          <input
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
             placeholder="Buscar por nombre..."
-            className="pl-10"
+            className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
           />
         </div>
         <Select
@@ -316,6 +396,113 @@ export default function InventarioTienda() {
           </div>
         )}
       </div>
+
+      <Modal
+        isOpen={showNuevoProducto}
+        onClose={() => setShowNuevoProducto(false)}
+        title="Nuevo Producto para Tienda"
+        size="lg"
+      >
+        <div className="grid grid-cols-2 gap-4">
+          <Input
+            label="Nombre"
+            value={formProducto.nombre}
+            onChange={(e) => setFormProducto({ ...formProducto, nombre: e.target.value })}
+            placeholder="Ej: Leche Entera 1L"
+            required
+            className="col-span-2"
+          />
+          <Textarea
+            label="Descripción"
+            value={formProducto.descripcion}
+            onChange={(e) => setFormProducto({ ...formProducto, descripcion: e.target.value })}
+            placeholder="Descripción opcional"
+            rows={2}
+            className="col-span-2"
+          />
+          <div ref={dropdownRef} className="relative">
+            <label className="block text-xs font-medium text-surface-300 mb-1">Categoría</label>
+            <div className="flex gap-1">
+              <Input
+                value={formProducto.categoria}
+                onChange={(e) => setFormProducto({ ...formProducto, categoria: e.target.value })}
+                placeholder="Ej: Lácteos"
+                className="flex-1"
+              />
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => { setShowCats(!showCats); }}
+                aria-label="Listar categorías existentes"
+              >
+                <List size={16} strokeWidth={1.5} className="text-primary-500" />
+              </Button>
+            </div>
+            {showCats && categoriasExistentes.length > 0 && (
+              <div className="absolute z-10 mt-1 w-full rounded-xl shadow-xl max-h-48 overflow-y-auto bg-surface-900 border border-surface-700">
+                {categoriasExistentes.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => { setFormProducto({ ...formProducto, categoria: cat }); setShowCats(false); }}
+                    className="w-full text-left px-3 py-2 text-sm text-surface-200 hover:bg-surface-800 transition-colors"
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <Input
+            label="Precio Costo"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={formProducto.precio_unitario}
+            onChange={(e) => setFormProducto({ ...formProducto, precio_unitario: e.target.value })}
+            required
+          />
+          <Input
+            label="Precio Venta"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={formProducto.precio_venta}
+            onChange={(e) => setFormProducto({ ...formProducto, precio_venta: e.target.value })}
+            required
+          />
+          <Input
+            label="Cantidad"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={formProducto.cantidad}
+            onChange={(e) => setFormProducto({ ...formProducto, cantidad: e.target.value })}
+            required
+          />
+          <Input
+            label="Stock Mínimo (opcional)"
+            type="number"
+            step="0.01"
+            min="0"
+            value={formProducto.stock_minimo}
+            onChange={(e) => setFormProducto({ ...formProducto, stock_minimo: e.target.value })}
+            placeholder="0 = sin alerta"
+          />
+          <Select
+            label="Unidad de Medida"
+            value={formProducto.unidad_medida}
+            onChange={(e) => setFormProducto({ ...formProducto, unidad_medida: e.target.value })}
+            options={unidades.map(u => ({ value: u, label: u }))}
+          />
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowNuevoProducto(false)}>Cancelar</Button>
+          <Button onClick={crearProductoYTransferir}>
+            Crear y Transferir a Tienda
+          </Button>
+        </div>
+      </Modal>
 
       <Modal
         isOpen={showPrintPreview}

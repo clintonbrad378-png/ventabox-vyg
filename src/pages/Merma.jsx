@@ -1,0 +1,335 @@
+import { useState, useEffect, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Trash2, RefreshCw, Archive, Printer, Download } from "lucide-react";
+import { useToast } from "@hooks/useToast";
+import { Button, Input, Select, Modal, Badge } from "../components/ui";
+import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
+
+export default function Merma() {
+  const { success, error } = useToast();
+  const [mermas, setMermas] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showModal, setShowModal] = useState(false);
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [exportando, setExportando] = useState(false);
+  const [tipoOrigen, setTipoOrigen] = useState("tienda");
+  const [productosDisponibles, setProductosDisponibles] = useState([]);
+  const [form, setForm] = useState({ product_id: "", cantidad: "", destino: "" });
+  const [registrando, setRegistrando] = useState(false);
+
+  const cargar = useCallback(async () => {
+    setLoading(true);
+    try {
+      setMermas(await invoke("listar_mermas"));
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [error]);
+
+  useEffect(() => { cargar(); }, [cargar]);
+
+  const handlePrint = () => {
+    setPrinting(true);
+    setTimeout(() => {
+      window.print();
+      setPrinting(false);
+    }, 100);
+  };
+
+  async function handleExportPdf() {
+    setExportando(true);
+    try {
+      const path = await invoke("exportar_pdf", {
+        input: {
+          title: "Registro de Mermas",
+          subtitle: new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" }),
+          columns: [
+            { header: "Producto", align: "left", width: 0.2 },
+            { header: "Cantidad", align: "right", width: 0.12 },
+            { header: "P. Costo", align: "right", width: 0.14 },
+            { header: "Total", align: "right", width: 0.14 },
+            { header: "Destino", align: "left", width: 0.16 },
+            { header: "Origen", align: "left", width: 0.1 },
+            { header: "Fecha", align: "left", width: 0.14 },
+          ],
+          rows: mermas.map(m => [
+            m.nombre,
+            String(m.cantidad),
+            `$${m.precio_costo.toFixed(2)}`,
+            `$${(m.cantidad * m.precio_costo).toFixed(2)}`,
+            m.destino || "—",
+            m.tipo_origen === "general" ? "General" : "Tienda",
+            m.created_at,
+          ]),
+          footer: [
+            "Totales",
+            mermas.reduce((s, m) => s + m.cantidad, 0).toFixed(2),
+            "",
+            `$${mermas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}`,
+            "", "", "",
+          ],
+        },
+      });
+      success(`PDF guardado en: ${path}`);
+      setShowPrintPreview(false);
+    } catch (e) {
+      if (e !== "Export cancelled") error(String(e));
+    } finally {
+      setExportando(false);
+    }
+  }
+
+  async function abrirRegistrar() {
+    setForm({ product_id: "", cantidad: "", destino: "" });
+    setTipoOrigen("tienda");
+    await cargarProductos("tienda");
+    setShowModal(true);
+  }
+
+  async function cargarProductos(origen) {
+    try {
+      if (origen === "general") {
+        setProductosDisponibles(await invoke("listar_inventario_general_disponible"));
+      } else {
+        const items = await invoke("listar_inventario_tienda");
+        setProductosDisponibles(items.map(i => ({
+          id: i.product_id,
+          nombre: i.nombre,
+          cantidad_general: i.cantidad,
+          unidad_medida: i.unidad_medida,
+          precio_unitario: i.precio_unitario,
+        })));
+      }
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
+  async function cambiarOrigen(origen) {
+    setTipoOrigen(origen);
+    setForm({ ...form, product_id: "" });
+    await cargarProductos(origen);
+  }
+
+  async function registrar() {
+    if (!form.product_id || !form.cantidad) return;
+    const cant = parseFloat(form.cantidad);
+    if (cant <= 0) { error("La cantidad debe ser mayor a 0"); return; }
+    setRegistrando(true);
+    try {
+      await invoke("registrar_merma", {
+        input: {
+          product_id: parseInt(form.product_id),
+          cantidad: cant,
+          destino: form.destino.trim() || null,
+          tipo_origen: tipoOrigen,
+        },
+      });
+      success("Merma registrada correctamente");
+      setShowModal(false);
+      cargar();
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setRegistrando(false);
+    }
+  }
+
+  const productOptions = productosDisponibles
+    .filter(p => p.cantidad_general > 0)
+    .map(p => ({
+      value: String(p.id),
+      label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida} ($${p.precio_unitario.toFixed(2)})`,
+    }));
+
+  return (
+    <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
+            <Archive size={22} strokeWidth={1.5} className="text-warning-500" />
+            Mermas
+          </h2>
+          <p className="text-surface-500 text-sm mt-1">Registro de productos dados de baja, pérdidas o desperdicios</p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" icon={Printer} onClick={() => setShowPrintPreview(true)} disabled={loading}>
+            Imprimir / PDF
+          </Button>
+          <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
+            Actualizar
+          </Button>
+          <Button onClick={abrirRegistrar} icon={Trash2} variant="danger">
+            Registrar Merma
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex-1 min-h-0">
+        {loading ? (
+          <div className="space-y-3">
+            {[1,2,3].map(i => (
+              <div key={i} className="animate-pulse rounded-2xl border border-surface-700 bg-surface-800/50 p-5 h-16" />
+            ))}
+          </div>
+        ) : mermas.length === 0 ? (
+          <div className="rounded-2xl border border-surface-700 p-12 text-center text-surface-500 bg-surface-800/50">
+            <Archive className="w-14 h-14 mx-auto mb-3 opacity-50" />
+            <p>No hay registros de merma</p>
+            <p className="text-surface-600 text-sm mt-1">Haz clic en "Registrar Merma" para comenzar</p>
+          </div>
+        ) : (
+          <div className="overflow-y-auto h-full">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <Th>Producto</Th>
+                  <Th className="text-right">Cantidad</Th>
+                  <Th className="text-right">P. Costo</Th>
+                  <Th className="text-right">Total</Th>
+                  <Th>Destino</Th>
+                  <Th>Origen</Th>
+                  <Th>Fecha</Th>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {mermas.map((m) => (
+                  <TableRow key={m.id} className="border-b border-surface-700/50 hover:bg-surface-800/30">
+                    <Td className="font-medium">{m.nombre}</Td>
+                    <Td className="text-right font-mono text-danger-500">{m.cantidad}</Td>
+                    <Td className="text-right font-mono text-surface-400">${m.precio_costo.toFixed(2)}</Td>
+                    <Td className="text-right font-mono text-surface-100">${(m.cantidad * m.precio_costo).toFixed(2)}</Td>
+                    <Td className="text-surface-400">{m.destino || "—"}</Td>
+                    <Td>
+                      <Badge variant={m.tipo_origen === "general" ? "primary" : "secondary"} size="sm">
+                        {m.tipo_origen === "general" ? "General" : "Tienda"}
+                      </Badge>
+                    </Td>
+                    <Td className="text-surface-500 text-xs">{m.created_at}</Td>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </div>
+
+      <Modal
+        isOpen={showPrintPreview}
+        onClose={() => setShowPrintPreview(false)}
+        title="Vista previa — Mermas"
+        size="xl"
+      >
+        <div className="print-area">
+          <div className="mb-6 text-center">
+            <h2 className="text-xl font-bold text-surface-50">Registro de Mermas</h2>
+            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" })}</p>
+          </div>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-surface-700">
+                <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
+                <th className="text-right py-2 text-surface-400 font-medium">Cantidad</th>
+                <th className="text-right py-2 text-surface-400 font-medium">P. Costo</th>
+                <th className="text-right py-2 text-surface-400 font-medium">Total</th>
+                <th className="text-left py-2 text-surface-400 font-medium">Destino</th>
+                <th className="text-left py-2 text-surface-400 font-medium">Origen</th>
+                <th className="text-left py-2 text-surface-400 font-medium">Fecha</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mermas.map((m) => (
+                <tr key={m.id} className="border-b border-surface-700/50">
+                  <td className="py-2 text-surface-50">{m.nombre}</td>
+                  <td className="py-2 text-right text-surface-300 font-mono">{m.cantidad}</td>
+                  <td className="py-2 text-right text-surface-300 font-mono">${m.precio_costo.toFixed(2)}</td>
+                  <td className="py-2 text-right text-primary-500 font-mono">${(m.cantidad * m.precio_costo).toFixed(2)}</td>
+                  <td className="py-2 text-surface-500">{m.destino || "—"}</td>
+                  <td className="py-2 text-surface-500">{m.tipo_origen === "general" ? "General" : "Tienda"}</td>
+                  <td className="py-2 text-surface-500 text-xs">{m.created_at}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
+                <td colSpan={2} className="py-3 text-right">Totales</td>
+                <td></td>
+                <td className="py-3 text-right text-primary-500 font-mono">${mermas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}</td>
+                <td colSpan={3}></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
+          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
+            {exportando ? "Generando..." : "Exportar PDF"}
+          </Button>
+          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+            {printing ? "Preparando..." : "Imprimir"}
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={showModal}
+        onClose={() => setShowModal(false)}
+        title="Registrar Merma"
+        size="md"
+      >
+        <div className="space-y-4">
+          <Select
+            label="Origen del producto"
+            value={tipoOrigen}
+            onChange={(e) => cambiarOrigen(e.target.value)}
+            options={[
+              { value: "tienda", label: "Inventario Tienda" },
+              { value: "general", label: "Inventario General" },
+            ]}
+          />
+          <Select
+            label="Producto"
+            value={form.product_id}
+            onChange={(e) => setForm({ ...form, product_id: e.target.value })}
+            options={productOptions}
+            placeholder="Seleccionar..."
+          />
+          <Input
+            label="Cantidad"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={form.cantidad}
+            onChange={(e) => setForm({ ...form, cantidad: e.target.value })}
+            placeholder="0"
+            required
+          />
+          <Input
+            label="Destino (opcional)"
+            value={form.destino}
+            onChange={(e) => setForm({ ...form, destino: e.target.value })}
+            placeholder="Ej: Desperdicio, Caducado, Rotura..."
+          />
+          <p className="text-xs text-surface-500">
+            Solo se contabiliza el <strong>precio de costo</strong> en esta operación.
+          </p>
+        </div>
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
+          <Button variant="secondary" onClick={() => setShowModal(false)}>Cancelar</Button>
+          <Button
+            variant="danger"
+            onClick={registrar}
+            disabled={!form.product_id || !form.cantidad || registrando}
+            isLoading={registrando}
+            icon={Trash2}
+          >
+            Registrar Merma
+          </Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}

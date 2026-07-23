@@ -130,6 +130,16 @@ impl Database {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS waste (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_costo REAL NOT NULL,
+                destino TEXT NOT NULL DEFAULT '',
+                tipo_origen TEXT NOT NULL DEFAULT 'tienda',
+                created_at TEXT NOT NULL
+            );
         ")?;
         Ok(())
     }
@@ -152,6 +162,15 @@ impl Database {
             "ALTER TABLE products ADD COLUMN activo INTEGER DEFAULT 1",
             "ALTER TABLE store_inventory ADD COLUMN origen_almacen TEXT DEFAULT ''",
             "ALTER TABLE products ADD COLUMN stock_minimo REAL NOT NULL DEFAULT 0",
+            "CREATE TABLE IF NOT EXISTS waste (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_costo REAL NOT NULL,
+                destino TEXT NOT NULL DEFAULT '',
+                tipo_origen TEXT NOT NULL DEFAULT 'tienda',
+                created_at TEXT NOT NULL
+            )",
         ];
         for m in &migrations {
             conn.execute(m, []).ok();

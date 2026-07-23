@@ -1,8 +1,11 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard } from "lucide-react";
+import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock } from "lucide-react";
 import { useToast } from "@hooks/useToast";
-import { Button, Input, Select, SectionCard, Badge } from "../components/ui";
+import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
+import { Button, Input, Select, SectionCard, Badge, Modal } from "../components/ui";
+
+const STORAGE_KEY = "ventabox_dependiente_fijo";
 
 export default function Ventas() {
   const { success, error } = useToast();
@@ -11,8 +14,14 @@ export default function Ventas() {
   const [busqueda, setBusqueda] = useState("");
   const [filtroCat, setFiltroCat] = useState("");
   const [dependiente, setDependiente] = useState("");
+  const [dependienteFijo, setDependienteFijo] = useState(false);
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState(false);
+  const [showFactura, setShowFactura] = useState(false);
+  const [ultimaVenta, setUltimaVenta] = useState(null);
+  const [enterAction, setEnterAction] = useState("cobrar");
+  const [printing, setPrinting] = useState(false);
+  const busquedaRef = useRef(null);
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -25,7 +34,38 @@ export default function Ventas() {
     }
   }, [error]);
 
+  useEffect(() => {
+    const fijo = localStorage.getItem(STORAGE_KEY);
+    if (fijo) {
+      setDependiente(fijo);
+      setDependienteFijo(true);
+    }
+    invoke("get_enter_key_action").then(c => setEnterAction(c.action)).catch(() => {});
+  }, []);
+
   useEffect(() => { cargar(); }, [cargar]);
+
+  useKeyboardShortcuts({
+    "f5": () => cargar(),
+    "ctrl+f": () => busquedaRef.current?.focus(),
+  });
+
+  function handleEnterKey(e) {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
+    if (carrito.length > 0 && !processing) {
+      e.preventDefault();
+      if (enterAction === "imprimir_factura") {
+        cobrarYFacturar();
+      } else {
+        cobrar();
+      }
+    }
+  }
+
+  useEffect(() => {
+    document.addEventListener("keydown", handleEnterKey);
+    return () => document.removeEventListener("keydown", handleEnterKey);
+  }, [carrito, processing, enterAction]);
 
   const categorias = [...new Set(inventario.map((i) => i.categoria).filter(Boolean))];
 
@@ -70,22 +110,52 @@ export default function Ventas() {
 
   const total = carrito.reduce((sum, p) => sum + p.precio_unitario * p.cantidad, 0);
 
+  function toggleDependienteFijo() {
+    if (dependienteFijo) {
+      localStorage.removeItem(STORAGE_KEY);
+      setDependienteFijo(false);
+      setDependiente("");
+    } else {
+      if (dependiente.trim()) {
+        localStorage.setItem(STORAGE_KEY, dependiente.trim());
+        setDependienteFijo(true);
+      }
+    }
+  }
+
   async function cobrar() {
     if (carrito.length === 0) return;
     setProcessing(true);
     try {
       const items = carrito.map((p) => ({ product_id: p.product_id, cantidad: p.cantidad }));
-      await invoke("crear_venta", { input: { items, dependiente: dependiente.trim() || null } });
+      const result = await invoke("crear_venta", { input: { items, dependiente: dependiente.trim() || null } });
       success(`Venta registrada. Total: $${total.toFixed(2)}`);
+      setUltimaVenta(result);
       setCarrito([]);
-      setDependiente("");
+      if (!dependienteFijo) setDependiente("");
       cargar();
+      return result;
     } catch (e) {
       error(String(e));
     } finally {
       setProcessing(false);
     }
   }
+
+  async function cobrarYFacturar() {
+    const result = await cobrar();
+    if (result) {
+      setShowFactura(true);
+    }
+  }
+
+  const handlePrint = () => {
+    setPrinting(true);
+    setTimeout(() => {
+      window.print();
+      setPrinting(false);
+    }, 100);
+  };
 
   return (
     <div className="flex gap-6 h-[calc(100vh-120px)] min-h-[600px]">
@@ -104,13 +174,14 @@ export default function Ventas() {
         </div>
 
         <div className="flex gap-3 mb-4 shrink-0">
-          <div className="relative flex-1 max-w-md">
-            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
-            <Input
+        <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full max-w-lg">
+            <Search size={16} className="text-surface-500 flex-shrink-0" />
+            <input
+              ref={busquedaRef}
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
               placeholder="Buscar producto..."
-              className="pl-10"
+              className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
             />
           </div>
           <Select
@@ -163,14 +234,26 @@ export default function Ventas() {
           <ShoppingCart size={18} strokeWidth={1.5} /> Carrito
         </h3>
 
-        <div className="relative mb-4">
-          <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
-          <Input
-            value={dependiente}
-            onChange={(e) => setDependiente(e.target.value)}
-            placeholder="Nombre del dependiente..."
-            className="pl-9"
-          />
+        <div className="relative mb-4 flex items-center gap-2">
+          <div className="relative flex-1">
+            <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
+            <Input
+              value={dependiente}
+              onChange={(e) => setDependiente(e.target.value)}
+              placeholder="Nombre del dependiente..."
+              className="pl-9"
+              disabled={dependienteFijo}
+            />
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={toggleDependienteFijo}
+            className={dependienteFijo ? "text-primary-500" : "text-surface-500"}
+            aria-label={dependienteFijo ? "Desbloquear dependiente" : "Fijar dependiente"}
+          >
+            {dependienteFijo ? <Lock size={14} /> : <Unlock size={14} />}
+          </Button>
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-2 mb-4">
@@ -232,8 +315,69 @@ export default function Ventas() {
           >
             Cobrar
           </Button>
+          <Button
+            onClick={cobrarYFacturar}
+            disabled={carrito.length === 0 || processing}
+            variant="secondary"
+            className="w-full justify-center text-sm py-3"
+            icon={Printer}
+          >
+            Cobrar e Imprimir Factura
+          </Button>
         </div>
       </div>
+
+      <Modal
+        isOpen={showFactura}
+        onClose={() => setShowFactura(false)}
+        title="Comprobante de Venta"
+        size="md"
+      >
+        {ultimaVenta && (
+          <div className="print-area-factura">
+            <div className="text-center mb-6">
+              <h2 className="text-xl font-bold text-surface-50">VentaBox Inventario</h2>
+              <p className="text-surface-400 text-sm">{ultimaVenta.sale.created_at}</p>
+              <p className="text-primary-500 font-bold mt-1">Venta #{ultimaVenta.sale.id}</p>
+              {ultimaVenta.sale.dependiente && (
+                <p className="text-surface-500 text-xs">Dependiente: {ultimaVenta.sale.dependiente}</p>
+              )}
+            </div>
+            <table className="w-full text-sm mb-4">
+              <thead>
+                <tr className="border-b border-surface-700">
+                  <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Cant</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Precio</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">Subtotal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ultimaVenta.items.map((item) => (
+                  <tr key={item.id} className="border-b border-surface-700/50">
+                    <td className="py-2 text-surface-50">{item.nombre}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</td>
+                    <td className="py-2 text-right text-primary-500 font-mono">${item.subtotal.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
+                  <td colSpan={3} className="py-3 text-right">Total</td>
+                  <td className="py-3 text-right text-primary-500 font-mono">${ultimaVenta.sale.total.toFixed(2)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+        <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
+          <Button variant="secondary" onClick={() => setShowFactura(false)}>Cerrar</Button>
+          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+            {printing ? "Preparando..." : "Imprimir"}
+          </Button>
+        </div>
+      </Modal>
     </div>
   );
 }
