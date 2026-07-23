@@ -162,18 +162,35 @@ impl Database {
             "ALTER TABLE products ADD COLUMN activo INTEGER DEFAULT 1",
             "ALTER TABLE store_inventory ADD COLUMN origen_almacen TEXT DEFAULT ''",
             "ALTER TABLE products ADD COLUMN stock_minimo REAL NOT NULL DEFAULT 0",
-            "CREATE TABLE IF NOT EXISTS waste (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                product_id INTEGER NOT NULL REFERENCES products(id),
-                cantidad REAL NOT NULL,
-                precio_costo REAL NOT NULL,
-                destino TEXT NOT NULL DEFAULT '',
-                tipo_origen TEXT NOT NULL DEFAULT 'tienda',
-                created_at TEXT NOT NULL
-            )",
         ];
         for m in &migrations {
             conn.execute(m, []).ok();
+        }
+
+        // Ensure waste table exists (for databases created before waste support)
+        let has_waste: bool = conn
+            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='waste'")
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+            .map(|count| count > 0)
+            .unwrap_or(false);
+        if !has_waste {
+            conn.execute_batch(
+                "CREATE TABLE waste (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_id INTEGER NOT NULL REFERENCES products(id),
+                    cantidad REAL NOT NULL,
+                    precio_costo REAL NOT NULL,
+                    destino TEXT NOT NULL DEFAULT '',
+                    tipo_origen TEXT NOT NULL DEFAULT 'tienda',
+                    created_at TEXT NOT NULL
+                )"
+            ).map_err(|e| {
+                eprintln!("Failed to create waste table: {}", e);
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                    Some(format!("Failed to create waste table: {}", e)),
+                )
+            })?;
         }
 
         // Remove UNIQUE constraint from products.nombre if present
