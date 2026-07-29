@@ -1,29 +1,43 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { PackagePlus, RefreshCw, ArrowDownToLine, Warehouse, Search } from "lucide-react";
+import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import {
   Button, Input, Select, SectionCard,
 } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
+const DESTINO_TIENDA = "__tienda__";
+
 export default function Entrantes() {
   const { success, error } = useToast();
   const [productos, setProductos] = useState([]);
   const [almacenes, setAlmacenes] = useState([]);
-  const [almacenId, setAlmacenId] = useState("");
+  const [destino, setDestino] = useState("");
   const [productId, setProductId] = useState("");
   const [cantidad, setCantidad] = useState("");
+  const [precioVenta, setPrecioVenta] = useState("");
   const [nuevoCosto, setNuevoCosto] = useState("");
   const [busqueda, setBusqueda] = useState("");
   const [loading, setLoading] = useState(true);
   const [entrando, setEntrando] = useState(false);
+  const esTienda = destino === DESTINO_TIENDA;
 
   const cargar = useCallback(async () => {
     setLoading(true);
     try {
-      if (almacenId) {
-        const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(almacenId) });
+      if (destino && destino !== DESTINO_TIENDA) {
+        const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(destino) });
+        setProductos(items.map(i => ({
+          id: i.product_id,
+          nombre: i.nombre,
+          categoria: i.categoria,
+          cantidad_general: i.cantidad,
+          unidad_medida: i.unidad_medida,
+          precio_unitario: i.precio_unitario,
+        })));
+      } else if (esTienda) {
+        const items = await invoke("listar_inventario_tienda");
         setProductos(items.map(i => ({
           id: i.product_id,
           nombre: i.nombre,
@@ -40,7 +54,7 @@ export default function Entrantes() {
     } finally {
       setLoading(false);
     }
-  }, [error, almacenId]);
+  }, [error, destino, esTienda]);
 
   useEffect(() => {
     invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
@@ -48,9 +62,7 @@ export default function Entrantes() {
 
   useEffect(() => { cargar(); }, [cargar]);
 
-  const activos = productos;
-
-  const filtrados = activos.filter((p) =>
+  const filtrados = productos.filter((p) =>
     p.nombre.toLowerCase().includes(busqueda.toLowerCase())
   );
 
@@ -64,12 +76,21 @@ export default function Entrantes() {
       error("La cantidad debe ser mayor a 0");
       return;
     }
+    if (esTienda && !precioVenta) {
+      error("Ingresa el precio de venta para la tienda");
+      return;
+    }
     setEntrando(true);
     try {
       const costo = nuevoCosto ? parseFloat(nuevoCosto) : null;
-      if (almacenId) {
+      if (destino && destino !== DESTINO_TIENDA) {
         const res = await invoke("entrar_a_almacen", {
-          input: { warehouse_id: parseInt(almacenId), product_id: parseInt(productId), cantidad: cant, nuevo_costo: costo },
+          input: { warehouse_id: parseInt(destino), product_id: parseInt(productId), cantidad: cant, nuevo_costo: costo },
+        });
+        success(res);
+      } else if (esTienda) {
+        const res = await invoke("entrar_a_tienda", {
+          input: { product_id: parseInt(productId), cantidad: cant, precio_venta: parseFloat(precioVenta), nuevo_costo: costo },
         });
         success(res);
       } else {
@@ -79,6 +100,7 @@ export default function Entrantes() {
         success(res);
       }
       setCantidad("");
+      setPrecioVenta("");
       setNuevoCosto("");
       cargar();
     } catch (e) {
@@ -90,8 +112,9 @@ export default function Entrantes() {
 
   const prodSeleccionado = productos.find((p) => String(p.id) === productId);
 
-  const almacenOptions = [
+  const destinoOptions = [
     { value: "", label: "Inventario General" },
+    { value: DESTINO_TIENDA, label: "Inventario Tienda" },
     ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
   ];
 
@@ -112,9 +135,9 @@ export default function Entrantes() {
 
       <div className="flex gap-3 shrink-0">
         <Select
-          value={almacenId}
-          onChange={(e) => { setAlmacenId(e.target.value); setProductId(""); }}
-          options={almacenOptions}
+          value={destino}
+          onChange={(e) => { setDestino(e.target.value); setProductId(""); }}
+          options={destinoOptions}
           className="w-full sm:w-56"
         />
       </div>
@@ -135,9 +158,7 @@ export default function Entrantes() {
               label="Producto"
               value={productId}
               onChange={(e) => setProductId(e.target.value)}
-              options={activos.filter((p) =>
-                p.nombre.toLowerCase().includes(busqueda.toLowerCase())
-              ).map((p) => ({
+              options={filtrados.map((p) => ({
                 value: String(p.id),
                 label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida}`,
               }))}
@@ -157,6 +178,18 @@ export default function Entrantes() {
               onChange={(e) => setCantidad(e.target.value)}
               placeholder="0"
             />
+            {esTienda && (
+              <Input
+                label="Precio de Venta"
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={precioVenta}
+                onChange={(e) => setPrecioVenta(e.target.value)}
+                placeholder="0.00"
+                required
+              />
+            )}
             <Input
               label="Nuevo Precio Costo (opcional)"
               type="number"
@@ -178,7 +211,12 @@ export default function Entrantes() {
           </div>
         </SectionCard>
 
-        <SectionCard title={almacenId ? "Productos en el Almacén" : "Productos en Inventario General"} className="lg:col-span-2 flex flex-col flex-1 min-h-0" contentClassName="flex-1 min-h-0 flex flex-col p-6">
+        <SectionCard
+          title={destino && destino !== DESTINO_TIENDA ? "Productos en el Almacén" : esTienda ? "Productos en Inventario Tienda" : "Productos en Inventario General"}
+          icon={esTienda ? Store : PackagePlus}
+          className="lg:col-span-2 flex flex-col flex-1 min-h-0"
+          contentClassName="flex-1 min-h-0 flex flex-col p-6"
+        >
           <div className="overflow-y-auto flex-1 min-h-0">
             <Table>
               <TableHeader>
@@ -198,7 +236,11 @@ export default function Entrantes() {
                   </TableRow>
                 ) : (
                   filtrados.map((p) => (
-                    <TableRow key={p.id}>
+                    <TableRow
+                      key={p.id}
+                      onClick={() => { setProductId(String(p.id)); setBusqueda(""); }}
+                      className="cursor-pointer hover:bg-surface-700/50 transition-colors"
+                    >
                       <Td className="font-medium">{p.nombre}</Td>
                       <Td className="text-surface-500">{p.categoria || "—"}</Td>
                       <Td className="text-right font-mono text-primary-500">{p.cantidad_general} <span className="text-surface-500 text-xs">{p.unidad_medida}</span></Td>

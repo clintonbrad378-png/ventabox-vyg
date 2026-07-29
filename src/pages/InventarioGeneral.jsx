@@ -433,7 +433,11 @@ export default function InventarioGeneral() {
           <Input
             label="Nombre"
             value={form.nombre}
-            onChange={(e) => setForm({ ...form, nombre: e.target.value })}
+            onChange={(e) => {
+              const val = e.target.value;
+              const capitalized = val.charAt(0).toUpperCase() + val.slice(1);
+              setForm({ ...form, nombre: capitalized });
+            }}
             placeholder="Ej: Leche Entera 1L"
             required
             className="col-span-2"

@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { KeyRound, Upload, AlertCircle, CheckCircle2, Fingerprint } from "lucide-react";
+import { KeyRound, Upload, AlertCircle, CheckCircle2, Fingerprint, Copy, QrCode } from "lucide-react";
+import { QRCodeCanvas } from "qrcode.react";
 
 function ActivacionLicencia({ onActivada, errorInicial }) {
   const [fingerprint, setFingerprint] = useState("");
@@ -77,6 +78,34 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
               </p>
             </div>
           </div>
+
+          {fingerprint && (
+            <div className="flex flex-col items-center gap-3 p-4 bg-surface-800/30 rounded-lg border border-surface-700/50">
+              <QrCode className="w-5 h-5 text-surface-400" />
+              <div className="bg-white p-2 rounded-lg">
+                <QRCodeCanvas value={fingerprint} size={160} level="M" />
+              </div>
+              <p className="text-xs text-surface-500 text-center">
+                Escanea este código QR desde tu celular para copiar el identificador
+              </p>
+              <button
+                onClick={() => {
+                  navigator.clipboard.writeText(fingerprint).then(() => {
+                    const btn = document.getElementById("copy-fp-btn");
+                    if (btn) {
+                      btn.textContent = "Copiado!";
+                      setTimeout(() => { btn.textContent = "Copiar identificador"; }, 2000);
+                    }
+                  }).catch(() => {});
+                }}
+                id="copy-fp-btn"
+                className="flex items-center gap-2 px-4 py-2 bg-surface-800 hover:bg-surface-700 text-surface-300 hover:text-surface-100 text-sm font-medium rounded-lg transition-colors border border-surface-600"
+              >
+                <Copy className="w-4 h-4" />
+                Copiar identificador
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="flex items-start gap-3 p-3 bg-danger-500/10 border border-danger-500/20 rounded-lg">

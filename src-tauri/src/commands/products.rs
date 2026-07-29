@@ -28,6 +28,15 @@ pub struct ProductInput {
     pub stock_minimo: Option<f64>,
 }
 
+fn capitalize_first(s: &str) -> String {
+    let trimmed = s.trim();
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+    }
+}
+
 fn validate_product_input(input: &ProductInput) -> Result<(), String> {
     if input.nombre.trim().is_empty() {
         return Err("El nombre del producto es obligatorio".to_string());
@@ -44,12 +53,31 @@ fn validate_product_input(input: &ProductInput) -> Result<(), String> {
     Ok(())
 }
 
+fn check_nombre_duplicado(conn: &rusqlite::Connection, nombre: &str, exclude_id: Option<i64>) -> Result<(), String> {
+    let count: i64 = match exclude_id {
+        Some(id) => conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE LOWER(nombre) = LOWER(?1) AND activo = 1 AND id != ?2",
+            rusqlite::params![nombre, id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?,
+        None => conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE LOWER(nombre) = LOWER(?1) AND activo = 1",
+            rusqlite::params![nombre],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?,
+    };
+    if count > 0 {
+        return Err(format!("Ya existe un producto con el nombre '{}'", nombre));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn listar_productos(db: State<Database>) -> Result<Vec<Product>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
          "SELECT id, nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, COALESCE(stock_minimo,0), created_at, updated_at
-          FROM products WHERE activo = 1 ORDER BY nombre"
+          FROM products WHERE activo = 1 ORDER BY nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let prods = stmt.query_map([], |row| {
         Ok(Product {
@@ -73,16 +101,18 @@ pub fn listar_productos(db: State<Database>) -> Result<Vec<Product>, String> {
 #[tauri::command]
 pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Product, String> {
     validate_product_input(&input)?;
+    let nombre_normalizado = capitalize_first(&input.nombre);
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let desc = input.descripcion.unwrap_or_default();
     let cat = input.categoria.unwrap_or_default();
 
     let sm = input.stock_minimo.unwrap_or(0.0);
     db.with_transaction(|conn| {
+        check_nombre_duplicado(conn, &nombre_normalizado, None)?;
         conn.execute(
             "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, sm, now, now],
+            rusqlite::params![nombre_normalizado, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, sm, now, now],
         ).map_err(|e| e.to_string())?;
 
         let id = conn.last_insert_rowid();
@@ -98,7 +128,7 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
 
         Ok(Product {
             id,
-            nombre: input.nombre,
+            nombre: nombre_normalizado,
             descripcion: desc,
             categoria: cat,
             precio_unitario: input.precio_unitario,
@@ -114,6 +144,7 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
 #[tauri::command]
 pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Result<Product, String> {
     validate_product_input(&input)?;
+    let nombre_normalizado = capitalize_first(&input.nombre);
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let desc = input.descripcion.unwrap_or_default();
     let cat = input.categoria.unwrap_or_default();
@@ -125,23 +156,25 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|_| "Producto no encontrado".to_string())?;
 
+        check_nombre_duplicado(conn, &nombre_normalizado, Some(id))?;
+
         conn.execute(
             "UPDATE products SET nombre=?1, descripcion=?2, categoria=?3, precio_unitario=?4, cantidad_general=?5, unidad_medida=?6, stock_minimo=?7, updated_at=?8 WHERE id=?9",
-            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, sm, now, id],
+            rusqlite::params![nombre_normalizado, desc, cat, input.precio_unitario, input.cantidad_general, input.unidad_medida, sm, now, id],
         ).map_err(|e| e.to_string())?;
 
         conn.execute(
             "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
              VALUES ('edit', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
-                format!("Se editó el producto '{}'", input.nombre),
+                format!("Se editó el producto '{}'", nombre_normalizado),
                 id, input.cantidad_general, input.unidad_medida, now
             ],
         ).map_err(|e| e.to_string())?;
 
         Ok(Product {
             id,
-            nombre: input.nombre,
+            nombre: nombre_normalizado,
             descripcion: desc,
             categoria: cat,
             precio_unitario: input.precio_unitario,
@@ -180,7 +213,7 @@ pub fn eliminar_producto(db: State<Database>, id: i64) -> Result<(), String> {
 pub fn listar_categorias(db: State<Database>) -> Result<Vec<String>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT categoria FROM products WHERE activo = 1 AND categoria != '' ORDER BY categoria"
+        "SELECT DISTINCT categoria FROM products WHERE activo = 1 AND categoria != '' ORDER BY categoria COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let cats = stmt.query_map([], |row| {
         row.get(0)

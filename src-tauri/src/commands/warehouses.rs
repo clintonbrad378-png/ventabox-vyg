@@ -28,7 +28,7 @@ pub struct WarehouseInventoryItem {
 pub fn listar_almacenes(db: State<Database>) -> Result<Vec<Warehouse>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT id, nombre, created_at FROM warehouses ORDER BY nombre"
+        "SELECT id, nombre, created_at FROM warehouses ORDER BY nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map([], |row| {
         Ok(Warehouse {
@@ -87,7 +87,7 @@ pub fn listar_inventario_almacen(db: State<Database>, warehouse_id: i64) -> Resu
          FROM warehouse_inventory wi
          JOIN products p ON p.id = wi.product_id AND p.activo = 1
          WHERE wi.warehouse_id = ?1 AND wi.cantidad > 0
-         ORDER BY p.nombre"
+         ORDER BY p.nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map(rusqlite::params![warehouse_id], |row| {
         Ok(WarehouseInventoryItem {
@@ -275,7 +275,7 @@ pub fn listar_productos_para_almacen(db: State<Database>, _warehouse_id: i64) ->
         "SELECT p.id, p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
          FROM products p
          WHERE p.activo = 1 AND (p.cantidad_general > 0)
-         ORDER BY p.nombre"
+         ORDER BY p.nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map([], |row| {
         Ok(ProductoAlmacenDisponible {

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download, Package, List } from "lucide-react";
+import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download, Package, List, Check } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import {
   Button, Input, Select, Textarea, Modal, SectionCard,
@@ -22,6 +22,7 @@ export default function InventarioTienda() {
   const [showAjuste, setShowAjuste] = useState(null);
   const [origenId, setOrigenId] = useState("");
   const [transfer, setTransfer] = useState({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "" });
+  const [transferBusqueda, setTransferBusqueda] = useState("");
   const [ajusteCant, setAjusteCant] = useState("");
   const [ajustePrecio, setAjustePrecio] = useState("");
   const [ajusteStockMin, setAjusteStockMin] = useState("");
@@ -67,6 +68,10 @@ export default function InventarioTienda() {
 
   const categorias = [...new Set(items.map((i) => i.categoria).filter(Boolean))];
 
+  const productosFiltrados = productosDisponibles.filter((p) =>
+    p.nombre.toLowerCase().includes(transferBusqueda.toLowerCase())
+  );
+
   const filtrados = items.filter((i) => {
     const matchNombre = i.nombre.toLowerCase().includes(busqueda.toLowerCase());
     const matchCat = !filtroCat || i.categoria === filtroCat;
@@ -76,6 +81,7 @@ export default function InventarioTienda() {
   async function abrirTransferir() {
     setOrigenId("");
     setTransfer({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "" });
+    setTransferBusqueda("");
     try {
       setProductosDisponibles(await invoke("listar_inventario_general_disponible"));
     } catch (e) {
@@ -143,6 +149,7 @@ export default function InventarioTienda() {
   async function cambiarOrigen(id) {
     setOrigenId(id);
     setTransfer({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "" });
+    setTransferBusqueda("");
     try {
       if (id) {
         const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(id) });
@@ -407,7 +414,11 @@ export default function InventarioTienda() {
           <Input
             label="Nombre"
             value={formProducto.nombre}
-            onChange={(e) => setFormProducto({ ...formProducto, nombre: e.target.value })}
+            onChange={(e) => {
+              const val = e.target.value;
+              const capitalized = val.charAt(0).toUpperCase() + val.slice(1);
+              setFormProducto({ ...formProducto, nombre: capitalized });
+            }}
             placeholder="Ej: Leche Entera 1L"
             required
             className="col-span-2"
@@ -569,7 +580,7 @@ export default function InventarioTienda() {
         isOpen={showTransfer}
         onClose={() => setShowTransfer(false)}
         title="Transferir a Tienda"
-        size="md"
+        size="lg"
       >
         <div className="space-y-4">
           <Select
@@ -578,16 +589,58 @@ export default function InventarioTienda() {
             onChange={(e) => cambiarOrigen(e.target.value)}
             options={almacenOptions}
           />
-          <Select
-            label="Producto"
-            value={transfer.product_id}
-            onChange={(e) => setTransfer({ ...transfer, product_id: e.target.value })}
-            options={productosDisponibles.map(p => ({
-              value: String(p.id),
-              label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida} (${p.precio_unitario})`
-            }))}
-            placeholder="Seleccionar..."
-          />
+          <div>
+            <label className="block text-xs font-medium text-surface-300 mb-1">Producto</label>
+            <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 mb-2">
+              <Search size={16} className="text-surface-500 flex-shrink-0" />
+              <input
+                value={transferBusqueda}
+                onChange={(e) => setTransferBusqueda(e.target.value)}
+                placeholder="Buscar producto por nombre..."
+                className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
+              />
+            </div>
+            {productosDisponibles.length === 0 ? (
+              <p className="text-center text-surface-500 text-sm py-4 rounded-xl border border-surface-700 bg-surface-800/50">
+                No hay productos disponibles en este origen
+              </p>
+            ) : (
+              <>
+                {transferBusqueda && (
+                  <p className="text-xs text-surface-500 mb-1">
+                    Mostrando {productosFiltrados.length} de {productosDisponibles.length} productos
+                  </p>
+                )}
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-surface-700 bg-surface-800/50">
+                  {productosFiltrados.length === 0 ? (
+                    <p className="text-center text-surface-500 text-sm py-4">Sin resultados</p>
+                  ) : (
+                    productosFiltrados.map((p) => {
+                      const selected = String(p.id) === transfer.product_id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setTransfer({ ...transfer, product_id: String(p.id) })}
+                          className={`w-full text-left px-3 py-2 text-sm transition-colors flex items-center justify-between ${
+                            selected
+                              ? "bg-primary-500/20 text-primary-300"
+                              : "text-surface-200 hover:bg-surface-700/50"
+                          }`}
+                        >
+                          <span className="truncate">{p.nombre}</span>
+                          <span className="text-xs text-surface-500 shrink-0 ml-2">
+                            Stock: {p.cantidad_general} {p.unidad_medida}
+                          </span>
+                          {selected && <Check size={14} className="text-primary-400 ml-1 shrink-0" />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
+          </div>
           <Input
             label="Cantidad"
             type="number"

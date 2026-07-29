@@ -29,6 +29,7 @@ pub fn run() {
             commands::inventory::transferir_a_tienda,
             commands::inventory::ajustar_stock_tienda,
             commands::inventory::entrar_producto,
+            commands::inventory::entrar_a_tienda,
             commands::sales::crear_venta,
             commands::movements::listar_movimientos,
             commands::movements::limpiar_movimientos,

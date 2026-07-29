@@ -17,6 +17,7 @@ export default function Merma() {
   const [productosDisponibles, setProductosDisponibles] = useState([]);
   const [form, setForm] = useState({ product_id: "", cantidad: "", destino: "" });
   const [registrando, setRegistrando] = useState(false);
+  const [filtroDestino, setFiltroDestino] = useState("");
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -55,7 +56,7 @@ export default function Merma() {
             { header: "Origen", align: "left", width: 0.1 },
             { header: "Fecha", align: "left", width: 0.14 },
           ],
-          rows: mermas.map(m => [
+          rows: mermasFiltradas.map(m => [
             m.nombre,
             String(m.cantidad),
             `$${m.precio_costo.toFixed(2)}`,
@@ -66,9 +67,9 @@ export default function Merma() {
           ]),
           footer: [
             "Totales",
-            mermas.reduce((s, m) => s + m.cantidad, 0).toFixed(2),
+            mermasFiltradas.reduce((s, m) => s + m.cantidad, 0).toFixed(2),
             "",
-            `$${mermas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}`,
+            `$${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}`,
             "", "", "",
           ],
         },
@@ -138,6 +139,12 @@ export default function Merma() {
     }
   }
 
+  const destinosUnicos = [...new Set(mermas.map(m => m.destino).filter(Boolean))];
+
+  const mermasFiltradas = filtroDestino
+    ? mermas.filter(m => m.destino === filtroDestino)
+    : mermas;
+
   const productOptions = productosDisponibles
     .filter(p => p.cantidad_general > 0)
     .map(p => ({
@@ -168,6 +175,20 @@ export default function Merma() {
         </div>
       </div>
 
+      {mermas.length > 0 && destinosUnicos.length > 0 && (
+        <div className="flex gap-3 shrink-0">
+          <Select
+            value={filtroDestino}
+            onChange={(e) => setFiltroDestino(e.target.value)}
+            options={[
+              { value: "", label: "Todos los destinos" },
+              ...destinosUnicos.map(d => ({ value: d, label: d })),
+            ]}
+            className="w-full sm:w-56"
+          />
+        </div>
+      )}
+
       <div className="flex-1 min-h-0">
         {loading ? (
           <div className="space-y-3">
@@ -175,10 +196,10 @@ export default function Merma() {
               <div key={i} className="animate-pulse rounded-2xl border border-surface-700 bg-surface-800/50 p-5 h-16" />
             ))}
           </div>
-        ) : mermas.length === 0 ? (
+        ) : mermasFiltradas.length === 0 ? (
           <div className="rounded-2xl border border-surface-700 p-12 text-center text-surface-500 bg-surface-800/50">
             <Archive className="w-14 h-14 mx-auto mb-3 opacity-50" />
-            <p>No hay registros de merma</p>
+            <p>{filtroDestino ? "No hay registros de merma con ese destino" : "No hay registros de merma"}</p>
             <p className="text-surface-600 text-sm mt-1">Haz clic en "Registrar Merma" para comenzar</p>
           </div>
         ) : (
@@ -196,7 +217,7 @@ export default function Merma() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {mermas.map((m) => (
+                {mermasFiltradas.map((m) => (
                   <TableRow key={m.id} className="border-b border-surface-700/50 hover:bg-surface-800/30">
                     <Td className="font-medium">{m.nombre}</Td>
                     <Td className="text-right font-mono text-danger-500">{m.cantidad}</Td>
@@ -241,7 +262,7 @@ export default function Merma() {
               </tr>
             </thead>
             <tbody>
-              {mermas.map((m) => (
+              {mermasFiltradas.map((m) => (
                 <tr key={m.id} className="border-b border-surface-700/50">
                   <td className="py-2 text-surface-50">{m.nombre}</td>
                   <td className="py-2 text-right text-surface-300 font-mono">{m.cantidad}</td>
@@ -257,7 +278,7 @@ export default function Merma() {
               <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
                 <td colSpan={2} className="py-3 text-right">Totales</td>
                 <td></td>
-                <td className="py-3 text-right text-primary-500 font-mono">${mermas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}</td>
+                <td className="py-3 text-right text-primary-500 font-mono">${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}</td>
                 <td colSpan={3}></td>
               </tr>
             </tfoot>
