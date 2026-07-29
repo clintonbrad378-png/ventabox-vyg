@@ -53,7 +53,7 @@ fn validate_product_input(input: &ProductInput) -> Result<(), String> {
     Ok(())
 }
 
-fn check_nombre_duplicado(conn: &rusqlite::Connection, nombre: &str, exclude_id: Option<i64>) -> Result<(), String> {
+pub fn check_nombre_duplicado(conn: &rusqlite::Connection, nombre: &str, exclude_id: Option<i64>) -> Result<(), String> {
     let count: i64 = match exclude_id {
         Some(id) => conn.query_row(
             "SELECT COUNT(*) FROM products WHERE LOWER(nombre) = LOWER(?1) AND activo = 1 AND id != ?2",

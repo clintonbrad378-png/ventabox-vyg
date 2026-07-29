@@ -65,6 +65,7 @@ pub fn run() {
             commands::backup::restaurar_respaldo,
             commands::waste::registrar_merma,
             commands::waste::listar_mermas,
+            commands::import::importar_productos,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

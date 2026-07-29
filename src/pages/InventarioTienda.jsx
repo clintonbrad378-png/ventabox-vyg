@@ -611,7 +611,7 @@ export default function InventarioTienda() {
                     Mostrando {productosFiltrados.length} de {productosDisponibles.length} productos
                   </p>
                 )}
-                <div className="max-h-48 overflow-y-auto rounded-xl border border-surface-700 bg-surface-800/50">
+                <div className="max-h-60 overflow-y-auto rounded-xl border border-surface-700 bg-surface-800/50">
                   {productosFiltrados.length === 0 ? (
                     <p className="text-center text-surface-500 text-sm py-4">Sin resultados</p>
                   ) : (
