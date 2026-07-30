@@ -18,6 +18,7 @@ import Configuracion from "./pages/Configuracion";
 import Merma from "./pages/Merma";
 import ActivacionLicencia from "./pages/ActivacionLicencia";
 import { Button, Input } from "./components/ui";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { Lock } from "lucide-react";
 
 function PasswordGate() {
@@ -99,22 +100,22 @@ function AppContent() {
       <Sidebar />
       <main className="flex-1 overflow-auto p-6">
         <Routes>
-          <Route path="/" element={redirectTo ? <Ventas /> : <Dashboard />} />
+          <Route path="/" element={redirectTo ? <ErrorBoundary><Ventas /></ErrorBoundary> : <ErrorBoundary><Dashboard /></ErrorBoundary>} />
           {!restricted && (
             <>
-              <Route path="/inventario-general" element={<InventarioGeneral />} />
-              <Route path="/entrantes" element={<Entrantes />} />
-              <Route path="/inventario-tienda" element={<InventarioTienda />} />
-              <Route path="/movimientos" element={<Movimientos />} />
-              <Route path="/historial" element={<HistorialVentas />} />
-              <Route path="/reportes" element={<Reportes />} />
-              <Route path="/menu-venta" element={<MenuVenta />} />
-              <Route path="/almacenes" element={<Almacenes />} />
-              <Route path="/merma" element={<Merma />} />
-              <Route path="/configuracion" element={<Configuracion />} />
+              <Route path="/inventario-general" element={<ErrorBoundary><InventarioGeneral /></ErrorBoundary>} />
+              <Route path="/entrantes" element={<ErrorBoundary><Entrantes /></ErrorBoundary>} />
+              <Route path="/inventario-tienda" element={<ErrorBoundary><InventarioTienda /></ErrorBoundary>} />
+              <Route path="/movimientos" element={<ErrorBoundary><Movimientos /></ErrorBoundary>} />
+              <Route path="/historial" element={<ErrorBoundary><HistorialVentas /></ErrorBoundary>} />
+              <Route path="/reportes" element={<ErrorBoundary><Reportes /></ErrorBoundary>} />
+              <Route path="/menu-venta" element={<ErrorBoundary><MenuVenta /></ErrorBoundary>} />
+              <Route path="/almacenes" element={<ErrorBoundary><Almacenes /></ErrorBoundary>} />
+              <Route path="/merma" element={<ErrorBoundary><Merma /></ErrorBoundary>} />
+              <Route path="/configuracion" element={<ErrorBoundary><Configuracion /></ErrorBoundary>} />
             </>
           )}
-          <Route path="/ventas" element={<Ventas />} />
+          <Route path="/ventas" element={<ErrorBoundary><Ventas /></ErrorBoundary>} />
           {restricted && <Route path="*" element={<Navigate to="/ventas" replace />} />}
         </Routes>
       </main>

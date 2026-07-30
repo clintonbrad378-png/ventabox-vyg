@@ -1,9 +1,24 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock } from "lucide-react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock, Check, Banknote, Smartphone } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { Button, Input, Select, SectionCard, Badge, Modal } from "../components/ui";
+
+function calcularPago(total, limite, modo) {
+  if (modo === "efectivo") {
+    return { transferencia: 0, efectivo: total };
+  }
+  if (total <= limite) {
+    return { transferencia: total, efectivo: 0 };
+  }
+  return { transferencia: limite, efectivo: total - limite };
+}
+
+function safeFileSrc(path) {
+  if (!path) return '';
+  try { return convertFileSrc(path); } catch { return ''; }
+}
 
 const STORAGE_KEY = "ventabox_dependiente_fijo";
 
@@ -21,7 +36,16 @@ export default function Ventas() {
   const [ultimaVenta, setUltimaVenta] = useState(null);
   const [enterAction, setEnterAction] = useState("cobrar");
   const [printing, setPrinting] = useState(false);
+  const [modoPago, setModoPago] = useState("efectivo");
+  const [tarjetaCodigo, setTarjetaCodigo] = useState("");
+  const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
+  const [pagoRecibido, setPagoRecibido] = useState(false);
+  const [qrImagePath, setQrImagePath] = useState(null);
+  const [showQrModal, setShowQrModal] = useState(false);
   const busquedaRef = useRef(null);
+
+  const total = carrito.reduce((sum, p) => sum + (p.precio_unitario ?? 0) * (p.cantidad ?? 0), 0);
+  const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago), [total, transferenciaLimite, modoPago]);
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -41,6 +65,9 @@ export default function Ventas() {
       setDependienteFijo(true);
     }
     invoke("get_enter_key_action").then(c => setEnterAction(c.action)).catch(() => {});
+    invoke("get_tarjeta_codigo").then(v => { if (v) setTarjetaCodigo(v); }).catch(() => {});
+    invoke("get_transferencia_limite").then(v => setTransferenciaLimite(v)).catch(() => {});
+    invoke("get_qr_image").then(path => { if (path) setQrImagePath(path); }).catch(() => {});
   }, []);
 
   useEffect(() => { cargar(); }, [cargar]);
@@ -71,7 +98,7 @@ export default function Ventas() {
 
   const filtrados = inventario.filter((i) => {
     if (i.cantidad <= 0) return false;
-    const matchNombre = i.nombre.toLowerCase().includes(busqueda.toLowerCase());
+    const matchNombre = (i.nombre ?? '').toLowerCase().includes(busqueda.toLowerCase());
     const matchCat = !filtroCat || i.categoria === filtroCat;
     return matchNombre && matchCat;
   });
@@ -87,7 +114,7 @@ export default function Ventas() {
       }
       return [...prev, {
         product_id: item.product_id, nombre: item.nombre, cantidad: 1,
-        precio_unitario: item.precio_venta, stock: item.cantidad,
+        precio_unitario: item.precio_venta ?? 0, stock: item.cantidad ?? 0,
       }];
     });
   }
@@ -108,8 +135,6 @@ export default function Ventas() {
     setCarrito((prev) => prev.filter((p) => p.product_id !== id));
   }
 
-  const total = carrito.reduce((sum, p) => sum + p.precio_unitario * p.cantidad, 0);
-
   function toggleDependienteFijo() {
     if (dependienteFijo) {
       localStorage.removeItem(STORAGE_KEY);
@@ -128,10 +153,19 @@ export default function Ventas() {
     setProcessing(true);
     try {
       const items = carrito.map((p) => ({ product_id: p.product_id, cantidad: p.cantidad }));
-      const result = await invoke("crear_venta", { input: { items, dependiente: dependiente.trim() || null } });
-      success(`Venta registrada. Total: $${total.toFixed(2)}`);
+      const result = await invoke("crear_venta", {
+        input: {
+          items,
+          dependiente: dependiente.trim() || null,
+          modo_pago: modoPago,
+          monto_transferencia: pago.transferencia,
+          monto_efectivo: pago.efectivo,
+        }
+      });
+      success(`Venta registrada. Total: $${(total ?? 0).toFixed(2)}`);
       setUltimaVenta(result);
       setCarrito([]);
+      setPagoRecibido(false);
       if (!dependienteFijo) setDependiente("");
       cargar();
       return result;
@@ -158,8 +192,8 @@ export default function Ventas() {
   };
 
   return (
-    <div className="flex gap-6 h-[calc(100vh-120px)] min-h-[600px]">
-      <div className="flex-1 flex flex-col">
+    <div className="flex gap-6" style={{ height: 'calc(100vh - 120px)', minHeight: '600px' }}>
+      <div className="flex-1 flex flex-col min-h-0">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4 shrink-0">
           <div>
             <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
@@ -218,7 +252,7 @@ export default function Ventas() {
                   {item.categoria && <Badge variant="outline" size="sm" className="mt-1">{item.categoria}</Badge>}
                   {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">Stock bajo</Badge>}
                   <div className="flex gap-3 mt-2 text-xs">
-                    <span className="text-primary-500 font-mono font-semibold">${item.precio_venta.toFixed(2)}</span>
+                    <span className="text-primary-500 font-mono font-semibold">${(item.precio_venta ?? 0).toFixed(2)}</span>
                     <span className="text-surface-500">Stock: {item.cantidad} {item.unidad_medida}</span>
                   </div>
                 </button>
@@ -229,7 +263,7 @@ export default function Ventas() {
         </div>
       </div>
 
-      <div className="w-96 flex flex-col rounded-2xl border border-surface-700 bg-surface-800/50 p-5 shadow-xl shadow-primary-500/5">
+      <div className="w-96 flex flex-col min-h-0 rounded-2xl border border-surface-700 bg-surface-800/50 p-5 shadow-xl shadow-primary-500/5">
         <h3 className="text-lg font-bold text-primary-500 mb-4 flex items-center gap-2">
           <ShoppingCart size={18} strokeWidth={1.5} /> Carrito
         </h3>
@@ -256,7 +290,7 @@ export default function Ventas() {
           </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto space-y-2 mb-4">
+        <div className="flex-1 overflow-y-auto space-y-2 mb-4 min-h-0">
           {carrito.length === 0 ? (
             <p className="text-surface-500 text-sm text-center py-8">Carrito vacío</p>
           ) : (
@@ -264,7 +298,7 @@ export default function Ventas() {
               <div key={p.product_id} className="bg-surface-900/50 rounded-xl p-3 flex items-center justify-between border border-surface-700/50">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium truncate">{p.nombre}</p>
-                  <p className="text-primary-500 font-mono text-xs">${(p.precio_unitario * p.cantidad).toFixed(2)}</p>
+                  <p className="text-primary-500 font-mono text-xs">${((p.precio_unitario ?? 0) * (p.cantidad ?? 0)).toFixed(2)}</p>
                 </div>
                 <div className="flex items-center gap-2 ml-3">
                   <Button
@@ -301,28 +335,92 @@ export default function Ventas() {
           )}
         </div>
 
-        <div className="border-t border-surface-700 pt-4 space-y-3">
+        <div className="shrink-0 border-t border-surface-700 pt-4 space-y-3">
+          <div className="flex gap-2">
+            <Button
+              variant={modoPago === "efectivo" ? "primary" : "outline"}
+              size="sm"
+              onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); }}
+              className="flex-1 justify-center"
+              icon={Banknote}
+            >
+              Efectivo
+            </Button>
+            <Button
+              variant={modoPago === "mixto" ? "primary" : "outline"}
+              size="sm"
+              onClick={() => setModoPago("mixto")}
+              disabled={!tarjetaCodigo}
+              className="flex-1 justify-center"
+              icon={Smartphone}
+            >
+              Mixto
+            </Button>
+          </div>
+
+          {modoPago === "mixto" && (
+            <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-3 max-h-[180px] overflow-y-auto">
+              <div className="text-xs text-surface-500 text-center">
+                Máx. transferencia: <span className="text-surface-300 font-semibold">{transferenciaLimite} MN</span>
+              </div>
+              {pago.transferencia > 0 && (
+                <>
+                  <div className="flex justify-center">
+                    {qrImagePath && (
+                      <div className="flex flex-col items-center gap-1 p-2 rounded-lg bg-white cursor-pointer" onClick={() => setShowQrModal(true)}>
+                        <img src={safeFileSrc(qrImagePath)} alt="QR de pago" className="w-[120px] h-[120px] object-contain" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-center">
+                    <p className="text-sm font-bold text-primary-500 font-mono">
+                      Transferir: ${(pago.transferencia ?? 0).toFixed(2)} MN
+                    </p>
+                    <p className="text-xs text-surface-400 mt-0.5">
+                      Código: <span className="font-mono text-surface-300">{tarjetaCodigo}</span>
+                    </p>
+                  </div>
+                </>
+              )}
+              {pago.efectivo > 0 && (
+                <div className="text-center text-sm">
+                  <span className="text-surface-400">Efectivo: </span>
+                  <span className="font-bold text-surface-50 font-mono">${(pago.efectivo ?? 0).toFixed(2)} MN</span>
+                </div>
+              )}
+              <label className="flex items-center gap-2 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={pagoRecibido}
+                  onChange={(e) => setPagoRecibido(e.target.checked)}
+                  className="accent-primary-500 w-4 h-4"
+                />
+                <span className="text-xs text-surface-300">Confirmo que recibí el pago</span>
+              </label>
+            </div>
+          )}
+
           <div className="flex justify-between text-lg">
             <span className="text-surface-300 font-medium">Total</span>
-            <span className="text-primary-500 font-bold font-mono">${total.toFixed(2)}</span>
+            <span className="text-primary-500 font-bold font-mono">${(total ?? 0).toFixed(2)}</span>
           </div>
           <Button
             onClick={cobrar}
-            disabled={carrito.length === 0 || processing}
+            disabled={carrito.length === 0 || processing || (modoPago === "mixto" && !pagoRecibido)}
             className="w-full justify-center text-sm py-3 font-bold"
-            icon={CreditCard}
+            icon={modoPago === "mixto" ? Smartphone : CreditCard}
             isLoading={processing}
           >
-            Cobrar
+            {modoPago === "mixto" ? "Cobrar Mixto" : "Cobrar"}
           </Button>
           <Button
             onClick={cobrarYFacturar}
-            disabled={carrito.length === 0 || processing}
+            disabled={carrito.length === 0 || processing || (modoPago === "mixto" && !pagoRecibido)}
             variant="secondary"
             className="w-full justify-center text-sm py-3"
             icon={Printer}
           >
-            Cobrar e Imprimir Factura
+            {modoPago === "mixto" ? "Cobrar Mixto e Imprimir" : "Cobrar e Imprimir Factura"}
           </Button>
         </div>
       </div>
@@ -342,6 +440,13 @@ export default function Ventas() {
               {ultimaVenta.sale.dependiente && (
                 <p className="text-surface-500 text-xs">Dependiente: {ultimaVenta.sale.dependiente}</p>
               )}
+              {ultimaVenta.sale.modo_pago === "mixto" && (
+                <div className="mt-2 text-xs space-y-0.5">
+                  <p className="text-primary-400">Pago mixto</p>
+                  <p className="text-surface-400">Transferencia: <span className="font-mono text-surface-300">${(ultimaVenta.sale.monto_transferencia ?? 0).toFixed(2)} MN</span></p>
+                  <p className="text-surface-400">Efectivo: <span className="font-mono text-surface-300">${(ultimaVenta.sale.monto_efectivo ?? 0).toFixed(2)} MN</span></p>
+                </div>
+              )}
             </div>
             <table className="w-full text-sm mb-4">
               <thead>
@@ -357,15 +462,15 @@ export default function Ventas() {
                   <tr key={item.id} className="border-b border-surface-700/50">
                     <td className="py-2 text-surface-50">{item.nombre}</td>
                     <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad}</td>
-                    <td className="py-2 text-right text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</td>
-                    <td className="py-2 text-right text-primary-500 font-mono">${item.subtotal.toFixed(2)}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">${(item.precio_unitario ?? 0).toFixed(2)}</td>
+                    <td className="py-2 text-right text-primary-500 font-mono">${(item.subtotal ?? 0).toFixed(2)}</td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
                 <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
                   <td colSpan={3} className="py-3 text-right">Total</td>
-                  <td className="py-3 text-right text-primary-500 font-mono">${ultimaVenta.sale.total.toFixed(2)}</td>
+                  <td className="py-3 text-right text-primary-500 font-mono">${(ultimaVenta.sale.total ?? 0).toFixed(2)}</td>
                 </tr>
               </tfoot>
             </table>
@@ -376,6 +481,22 @@ export default function Ventas() {
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? "Preparando..." : "Imprimir"}
           </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={showQrModal}
+        onClose={() => setShowQrModal(false)}
+        title="Código QR de pago"
+        size="sm"
+      >
+        {qrImagePath && (
+          <div className="flex justify-center p-4">
+            <img src={safeFileSrc(qrImagePath)} alt="QR de pago" className="w-[280px] h-[280px] object-contain" />
+          </div>
+        )}
+        <div className="flex justify-center pt-2 pb-4 text-xs text-surface-400">
+          Código: <span className="font-mono text-surface-300 ml-1">{tarjetaCodigo}</span>
         </div>
       </Modal>
     </div>

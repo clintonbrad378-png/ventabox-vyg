@@ -13,8 +13,19 @@ pub struct ReporteItem {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ReportePago {
+    pub total_ventas: i64,
+    pub ventas_efectivo: i64,
+    pub ventas_mixto: i64,
+    pub total_transferido: f64,
+    pub total_efectivo_cobrado: f64,
+    pub total_recaudado: f64,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ReporteData {
     pub items: Vec<ReporteItem>,
+    pub pago: ReportePago,
     pub total_recaudado: f64,
     pub total_ganancia: f64,
 }
@@ -104,11 +115,74 @@ fn build_report_query(conn: &rusqlite::Connection, params: &ReporteParams) -> Re
     Ok(result)
 }
 
+fn build_pago_query(conn: &rusqlite::Connection, params: &ReporteParams) -> Result<ReportePago, String> {
+    let inicio = fecha_inicio(&params.periodo);
+    let fin = fecha_fin(&params.periodo);
+    let cat = params.categoria.as_ref().filter(|c| !c.is_empty());
+    let wid = params.warehouse_id;
+
+    let mut where_clauses = vec![
+        "s.created_at >= ?1".to_string(),
+        "s.created_at <= ?2".to_string(),
+    ];
+    let mut sql_params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![
+        Box::new(inicio.clone()),
+        Box::new(fin.clone()),
+    ];
+
+    if let Some(c) = cat {
+        where_clauses.push(format!("p.categoria = ?{}", sql_params.len() + 1));
+        sql_params.push(Box::new(c.clone()));
+    }
+
+    if let Some(wh_id) = wid {
+        where_clauses.push(format!(
+            "p.id IN (SELECT product_id FROM store_inventory WHERE origen_almacen = (SELECT nombre FROM warehouses WHERE id = ?{}))",
+            sql_params.len() + 1
+        ));
+        sql_params.push(Box::new(wh_id));
+    }
+
+    let query = format!(
+        "WITH filtered_sales AS (
+            SELECT DISTINCT s.id, s.modo_pago, s.monto_transferencia, s.monto_efectivo, s.total
+            FROM sales s
+            JOIN sale_items si ON si.sale_id = s.id
+            JOIN products p ON p.id = si.product_id
+            WHERE {}
+        )
+        SELECT
+            COUNT(*) as total_ventas,
+            COALESCE(SUM(CASE WHEN modo_pago = 'efectivo' THEN 1 ELSE 0 END), 0) as ventas_efectivo,
+            COALESCE(SUM(CASE WHEN modo_pago = 'mixto' THEN 1 ELSE 0 END), 0) as ventas_mixto,
+            COALESCE(SUM(monto_transferencia), 0) as total_transferido,
+            COALESCE(SUM(monto_efectivo), 0) as total_efectivo_cobrado,
+            COALESCE(SUM(total), 0) as total_recaudado
+        FROM filtered_sales",
+        where_clauses.join(" AND ")
+    );
+
+    let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
+    let params_refs: Vec<&dyn rusqlite::types::ToSql> = sql_params.iter().map(|p| p.as_ref()).collect();
+
+    stmt.query_row(params_refs.as_slice(), |row| {
+        Ok(ReportePago {
+            total_ventas: row.get(0)?,
+            ventas_efectivo: row.get(1)?,
+            ventas_mixto: row.get(2)?,
+            total_transferido: row.get(3)?,
+            total_efectivo_cobrado: row.get(4)?,
+            total_recaudado: row.get(5)?,
+        })
+    }).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn obtener_reporte(db: State<Database>, params: ReporteParams) -> Result<ReporteData, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let items = build_report_query(&conn, &params)?;
+    let pago = build_pago_query(&conn, &params)?;
     let total_recaudado: f64 = items.iter().map(|i| i.total_recaudado).sum();
     let total_ganancia: f64 = items.iter().map(|i| i.ganancia_neta).sum();
-    Ok(ReporteData { items, total_recaudado, total_ganancia })
+    Ok(ReporteData { items, pago, total_recaudado, total_ganancia })
 }

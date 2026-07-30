@@ -16,6 +16,9 @@ pub struct SaleSummary {
     pub total: f64,
     pub dependiente: String,
     pub created_at: String,
+    pub modo_pago: Option<String>,
+    pub monto_transferencia: Option<f64>,
+    pub monto_efectivo: Option<f64>,
     pub items: Vec<SaleItemDetail>,
 }
 
@@ -56,18 +59,26 @@ pub fn listar_resumen_dias(db: State<Database>) -> Result<Vec<DaySummary>, Strin
 pub fn listar_ventas_del_dia(db: State<Database>, fecha: String) -> Result<Vec<SaleSummary>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT id, total, COALESCE(dependiente, ''), created_at FROM sales WHERE DATE(created_at) = ?1 ORDER BY created_at DESC"
+        "SELECT id, total, COALESCE(dependiente, ''), created_at, modo_pago, monto_transferencia, monto_efectivo FROM sales WHERE DATE(created_at) = ?1 ORDER BY created_at DESC"
     ).map_err(|e| e.to_string())?;
 
-    let sales: Vec<(i64, f64, String, String)> = stmt.query_map(
+    struct SaleRow {
+        id: i64, total: f64, dependiente: String, created_at: String,
+        modo_pago: Option<String>, monto_transferencia: Option<f64>, monto_efectivo: Option<f64>,
+    }
+
+    let sales: Vec<SaleRow> = stmt.query_map(
         rusqlite::params![fecha],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok(SaleRow {
+            id: row.get(0)?, total: row.get(1)?, dependiente: row.get(2)?, created_at: row.get(3)?,
+            modo_pago: row.get(4)?, monto_transferencia: row.get(5)?, monto_efectivo: row.get(6)?,
+        }),
     ).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
     .collect();
 
     let mut result = Vec::new();
-    for (id, total, dependiente, created_at) in sales {
+    for SaleRow { id, total, dependiente, created_at, modo_pago, monto_transferencia, monto_efectivo } in sales {
         let mut stmt2 = conn.prepare(
             "SELECT si.id, si.product_id, p.nombre, si.cantidad, si.precio_unitario, si.subtotal,
                     COALESCE(si.precio_costo, 0), COALESCE(si.ganancia, 0)
@@ -91,7 +102,7 @@ pub fn listar_ventas_del_dia(db: State<Database>, fecha: String) -> Result<Vec<S
         .filter_map(|r| r.ok())
         .collect();
 
-        result.push(SaleSummary { id, total, dependiente, created_at, items });
+        result.push(SaleSummary { id, total, dependiente, created_at, modo_pago, monto_transferencia, monto_efectivo, items });
     }
 
     Ok(result)

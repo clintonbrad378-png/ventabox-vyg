@@ -9,6 +9,9 @@ pub struct Sale {
     pub total: f64,
     pub dependiente: String,
     pub created_at: String,
+    pub modo_pago: String,
+    pub monto_transferencia: f64,
+    pub monto_efectivo: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -34,6 +37,9 @@ pub struct CartItem {
 pub struct SaleInput {
     pub items: Vec<CartItem>,
     pub dependiente: Option<String>,
+    pub modo_pago: Option<String>,
+    pub monto_transferencia: Option<f64>,
+    pub monto_efectivo: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,9 +88,13 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
             sale_items_data.push((item.product_id, item.cantidad, precio_venta, subtotal, precio_costo, ganancia, nombre));
         }
 
+        let modo_pago = input.modo_pago.unwrap_or_else(|| "efectivo".to_string());
+        let monto_transferencia = input.monto_transferencia.unwrap_or(0.0);
+        let monto_efectivo = input.monto_efectivo.unwrap_or(total);
+
         conn.execute(
-            "INSERT INTO sales (total, dependiente, created_at) VALUES (?1, ?2, ?3)",
-            rusqlite::params![total, dependiente, now],
+            "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![total, dependiente, modo_pago, monto_transferencia, monto_efectivo, now],
         ).map_err(|e| e.to_string())?;
         let sale_id = conn.last_insert_rowid();
 
@@ -132,7 +142,7 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         }
 
         Ok(SaleResult {
-            sale: Sale { id: sale_id, total, dependiente, created_at: now },
+            sale: Sale { id: sale_id, total, dependiente, created_at: now, modo_pago, monto_transferencia, monto_efectivo },
             items: items_result,
         })
     })

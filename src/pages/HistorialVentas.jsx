@@ -294,13 +294,16 @@ export default function HistorialVentas() {
                   <div className="space-y-3">
                     {ventasDia.map((v) => (
                       <div key={v.id} className="bg-surface-800/50 rounded-xl p-4 border border-surface-700/50">
-                        <div className="flex items-center justify-between mb-2">
-                          <div>
-                            <span className="text-primary-500 font-semibold">Venta #{v.id}</span>
-                            {v.dependiente && (
-                              <span className="text-surface-500 text-xs ml-2">Dependiente: {v.dependiente}</span>
-                            )}
-                          </div>
+                          <div className="flex items-center justify-between mb-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-primary-500 font-semibold">Venta #{v.id}</span>
+                              {v.modo_pago === "mixto" && (
+                                <Badge variant="warning" size="sm" className="text-[10px]">Mixto</Badge>
+                              )}
+                              {v.dependiente && (
+                                <span className="text-surface-500 text-xs ml-1">Dependiente: {v.dependiente}</span>
+                              )}
+                            </div>
                           <div className="flex items-center gap-2">
                             <Button
                               variant="ghost"
@@ -327,6 +330,12 @@ export default function HistorialVentas() {
                             </div>
                           </div>
                         </div>
+                        {v.modo_pago === "mixto" && (
+                          <div className="text-xs text-surface-400 mb-2 flex gap-4">
+                            <span>Transferencia: <span className="font-mono text-surface-300">${(v.monto_transferencia ?? 0).toFixed(2)} MN</span></span>
+                            <span>Efectivo: <span className="font-mono text-surface-300">${(v.monto_efectivo ?? 0).toFixed(2)} MN</span></span>
+                          </div>
+                        )}
                         <div className="overflow-x-auto">
                           <Table>
                             <TableHeader>
@@ -392,10 +401,13 @@ export default function HistorialVentas() {
                   ventas.map((v) => (
                     <div key={v.id} className="mb-4 p-4 border border-surface-700/50 rounded-xl">
                       <div className="flex items-center justify-between mb-2">
-                        <div>
+                        <div className="flex items-center gap-2">
                           <span className="text-primary-500 font-semibold">Venta #{v.id}</span>
+                          {v.modo_pago === "mixto" && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium">Mixto</span>
+                          )}
                           {v.dependiente && (
-                            <span className="text-surface-500 text-xs ml-2">Dependiente: {v.dependiente}</span>
+                            <span className="text-surface-500 text-xs ml-1">Dependiente: {v.dependiente}</span>
                           )}
                         </div>
                         <div className="text-right">
@@ -403,6 +415,12 @@ export default function HistorialVentas() {
                           <span className="text-primary-500 font-bold font-mono">${v.total.toFixed(2)}</span>
                         </div>
                       </div>
+                      {v.modo_pago === "mixto" && (
+                        <div className="text-xs text-surface-400 mb-2 flex gap-4">
+                          <span>Transferencia: <span className="font-mono text-surface-300">${(v.monto_transferencia ?? 0).toFixed(2)} MN</span></span>
+                          <span>Efectivo: <span className="font-mono text-surface-300">${(v.monto_efectivo ?? 0).toFixed(2)} MN</span></span>
+                        </div>
+                      )}
                       <table className="w-full text-sm">
                         <thead>
                           <tr className="border-b border-surface-700">
@@ -464,6 +482,13 @@ export default function HistorialVentas() {
               <p className="text-primary-500 font-bold mt-1">Venta #{showSalePrint.id}</p>
               {showSalePrint.dependiente && (
                 <p className="text-surface-500 text-xs">Dependiente: {showSalePrint.dependiente}</p>
+              )}
+              {showSalePrint.modo_pago === "mixto" && (
+                <div className="mt-2 text-xs space-y-0.5">
+                  <p className="text-warning-400 font-medium">Pago mixto</p>
+                  <p className="text-surface-400">Transferencia: <span className="font-mono text-surface-300">${(showSalePrint.monto_transferencia ?? 0).toFixed(2)} MN</span></p>
+                  <p className="text-surface-400">Efectivo: <span className="font-mono text-surface-300">${(showSalePrint.monto_efectivo ?? 0).toFixed(2)} MN</span></p>
+                </div>
               )}
             </div>
             <table className="w-full text-sm mb-4">

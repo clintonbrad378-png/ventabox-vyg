@@ -12,3 +12,4 @@ pub mod pdf;
 pub mod backup;
 pub mod waste;
 pub mod import;
+pub mod qr_image;

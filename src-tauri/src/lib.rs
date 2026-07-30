@@ -60,12 +60,19 @@ pub fn run() {
             commands::settings::verify_password,
             commands::settings::get_enter_key_action,
             commands::settings::set_enter_key_action,
+            commands::settings::get_tarjeta_codigo,
+            commands::settings::set_tarjeta_codigo,
+            commands::settings::get_transferencia_limite,
+            commands::settings::set_transferencia_limite,
             commands::pdf::exportar_pdf,
             commands::backup::crear_respaldo,
             commands::backup::restaurar_respaldo,
             commands::waste::registrar_merma,
             commands::waste::listar_mermas,
             commands::import::importar_productos,
+            commands::qr_image::save_qr_image,
+            commands::qr_image::get_qr_image,
+            commands::qr_image::delete_qr_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

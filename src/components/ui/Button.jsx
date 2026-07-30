@@ -6,6 +6,7 @@ export const Button = forwardRef(
     size = "md", 
     className = "", 
     isLoading, 
+    icon: Icon,
     leftIcon: LeftIcon, 
     rightIcon: RightIcon, 
     children, 
@@ -29,6 +30,8 @@ export const Button = forwardRef(
       icon: "p-2",
     };
 
+    const IconComponent = Icon || LeftIcon;
+
     return (
       <button
         ref={ref}
@@ -51,7 +54,7 @@ export const Button = forwardRef(
           </svg>
         ) : (
           <>
-            {LeftIcon && <LeftIcon className="w-4 h-4 shrink-0" />}
+            {IconComponent && <IconComponent className="w-4 h-4 shrink-0" />}
             {children}
             {RightIcon && <RightIcon className="w-4 h-4 shrink-0" />}
           </>

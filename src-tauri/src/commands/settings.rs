@@ -3,6 +3,22 @@ use tauri::State;
 use serde::{Deserialize, Serialize};
 use crate::database::Database;
 
+fn get_config_str(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM app_config WHERE key=?1",
+        rusqlite::params![key],
+        |row| row.get(0),
+    ).ok()
+}
+
+fn set_config_str(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO app_config (key, value) VALUES (?1, ?2)",
+        rusqlite::params![key, value],
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn hash_password(password: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(password.as_bytes());
@@ -100,4 +116,35 @@ pub fn set_enter_key_action(db: State<Database>, action: String) -> Result<(), S
         rusqlite::params![action],
     ).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn get_tarjeta_codigo(db: State<Database>) -> Result<Option<String>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    Ok(get_config_str(&conn, "tarjeta_codigo"))
+}
+
+#[tauri::command]
+pub fn set_tarjeta_codigo(db: State<Database>, codigo: String) -> Result<(), String> {
+    if codigo.trim().is_empty() {
+        return Err("El código de tarjeta no puede estar vacío".to_string());
+    }
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    set_config_str(&conn, "tarjeta_codigo", codigo.trim())
+}
+
+#[tauri::command]
+pub fn get_transferencia_limite(db: State<Database>) -> Result<i64, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let val = get_config_str(&conn, "transferencia_limite");
+    Ok(val.and_then(|v| v.parse().ok()).unwrap_or(1500))
+}
+
+#[tauri::command]
+pub fn set_transferencia_limite(db: State<Database>, limite: i64) -> Result<(), String> {
+    if limite < 0 {
+        return Err("El límite no puede ser negativo".to_string());
+    }
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    set_config_str(&conn, "transferencia_limite", &limite.to_string())
 }

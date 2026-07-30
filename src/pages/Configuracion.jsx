@@ -1,10 +1,10 @@
 import { useState, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Settings, Shield, Lock, Unlock, Eye, EyeOff, KeyRound, Download, Upload, Keyboard, FileSpreadsheet, AlertCircle, CheckCircle2 } from "lucide-react";
+import { Settings, Shield, Lock, Unlock, Eye, EyeOff, KeyRound, Download, Upload, Keyboard, FileSpreadsheet, AlertCircle, CheckCircle2, Smartphone, Image, Trash2, QrCode } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useAuth } from "../context/AuthContext";
-import { Button, Input, Select, SectionCard, Badge } from "../components/ui";
+import { Button, Input, Select, SectionCard, Badge, Modal } from "../components/ui";
 
 export default function Configuracion() {
   const { success, error } = useToast();
@@ -23,6 +23,25 @@ export default function Configuracion() {
   const [archivo, setArchivo] = useState(null);
   const [importando, setImportando] = useState(false);
   const [resultado, setResultado] = useState(null);
+
+  const [tarjetaCodigo, setTarjetaCodigo] = useState("");
+  const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
+  const [savingTransfer, setSavingTransfer] = useState(false);
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [pinInput, setPinInput] = useState("");
+  const [qrImagePath, setQrImagePath] = useState(null);
+  const [qrPreviewUrl, setQrPreviewUrl] = useState(null);
+
+  useEffect(() => {
+    invoke("get_tarjeta_codigo").then(v => { if (v) setTarjetaCodigo(v); }).catch(() => {});
+    invoke("get_transferencia_limite").then(v => setTransferenciaLimite(v)).catch(() => {});
+    invoke("get_qr_image").then(path => {
+      if (path) {
+        setQrImagePath(path);
+        setQrPreviewUrl(convertFileSrc(path));
+      }
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     invoke("get_enter_key_action")
@@ -108,6 +127,53 @@ export default function Configuracion() {
       }
     } catch (e) {
       error("Error al seleccionar archivo: " + e);
+    }
+  }
+
+  async function handleUploadQr() {
+    try {
+      const selected = await open({
+        multiple: false,
+        filters: [{ name: "Imágenes", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+      });
+      if (selected) {
+        const savedPath = await invoke("save_qr_image", { sourcePath: selected });
+        setQrImagePath(savedPath);
+        setQrPreviewUrl(convertFileSrc(savedPath));
+        success("Imagen QR guardada correctamente");
+      }
+    } catch (e) {
+      error("Error al subir imagen: " + e);
+    }
+  }
+
+  async function handleDeleteQr() {
+    try {
+      await invoke("delete_qr_image");
+      setQrImagePath(null);
+      setQrPreviewUrl(null);
+      success("Imagen QR eliminada");
+    } catch (e) {
+      error("Error al eliminar imagen: " + e);
+    }
+  }
+
+  async function handlePinConfirm() {
+    if (!pinInput) return;
+    try {
+      const ok = await invoke("verify_password", { password: pinInput });
+      if (!ok) {
+        error("PIN incorrecto");
+        setPinInput("");
+        return;
+      }
+      await invoke("set_tarjeta_codigo", { codigo: tarjetaCodigo.trim() });
+      await invoke("set_transferencia_limite", { limite: transferenciaLimite });
+      success("Configuración de transferencia guardada");
+      setShowPinModal(false);
+      setPinInput("");
+    } catch (e) {
+      error(String(e));
     }
   }
 
@@ -320,6 +386,94 @@ export default function Configuracion() {
           </p>
         </div>
       </SectionCard>
+
+      <SectionCard title="Transferencia Bancaria" icon={Smartphone}>
+        <div className="space-y-4">
+          <p className="text-sm text-surface-400">
+            Configura los datos para cobros por transferencia bancaria (pago mixto).
+          </p>
+          <div className="flex gap-6">
+            <div className="flex-1 space-y-4">
+              <Input
+                label="Número de tarjeta"
+                value={tarjetaCodigo}
+                onChange={(e) => setTarjetaCodigo(e.target.value)}
+                placeholder="Ej: 1234 5678 9012 3456"
+                disabled={auth.modo !== "gerente"}
+              />
+              <Input
+                label="Límite de transferencia (MN)"
+                type="number"
+                value={transferenciaLimite}
+                onChange={(e) => setTransferenciaLimite(Number(e.target.value))}
+                disabled={auth.modo !== "gerente"}
+              />
+              {auth.modo === "gerente" && (
+                <Button
+                  onClick={() => setShowPinModal(true)}
+                  isLoading={savingTransfer}
+                  icon={QrCode}
+                  disabled={!tarjetaCodigo.trim()}
+                >
+                  Guardar configuración
+                </Button>
+              )}
+              {auth.modo !== "gerente" && (
+                <p className="text-xs text-surface-500 flex items-center gap-1">
+                  <Lock size={12} /> Solo el gerente puede modificar estos valores
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col items-center gap-3">
+              {qrPreviewUrl ? (
+                <div className="flex flex-col items-center gap-2 p-3 rounded-xl bg-white">
+                  <img src={qrPreviewUrl} alt="QR de tarjeta" className="w-[140px] h-[140px] object-contain rounded" />
+                  {auth.modo === "gerente" && (
+                    <Button variant="ghost" size="sm" leftIcon={Trash2} onClick={handleDeleteQr} className="text-danger-500 hover:text-danger-400">
+                      Eliminar
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-2 p-4 rounded-xl bg-surface-800/50 border border-surface-700">
+                  <Image size={48} className="text-surface-600" />
+                  <p className="text-xs text-surface-500 text-center">No hay imagen QR cargada</p>
+                </div>
+              )}
+              {auth.modo === "gerente" && (
+                <Button variant="outline" size="sm" leftIcon={Upload} onClick={handleUploadQr}>
+                  {qrPreviewUrl ? "Cambiar imagen QR" : "Subir imagen QR"}
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      </SectionCard>
+
+      <Modal
+        isOpen={showPinModal}
+        onClose={() => { setShowPinModal(false); setPinInput(""); }}
+        title="Confirmar con PIN de gerente"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <Input
+            type="password"
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            placeholder="Ingresa tu PIN de gerente"
+            autoFocus
+          />
+          <div className="flex justify-end gap-3">
+            <Button variant="secondary" onClick={() => { setShowPinModal(false); setPinInput(""); }}>
+              Cancelar
+            </Button>
+            <Button onClick={handlePinConfirm} disabled={!pinInput}>
+              Confirmar
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       <SectionCard title="Importar Productos" icon={FileSpreadsheet}>
         <div className="space-y-4">

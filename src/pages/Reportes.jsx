@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FileText, Calendar, Sun, CalendarDays, Printer, Download, RefreshCw, Warehouse } from "lucide-react";
+import { FileText, Calendar, Sun, CalendarDays, Printer, Download, RefreshCw, Warehouse, Banknote, Smartphone } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { Button, SectionCard, Badge, Modal, Select } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -233,6 +233,48 @@ export default function Reportes() {
                 <p className="text-2xl font-bold text-success-500 mt-1">${data.total_ganancia.toFixed(2)}</p>
               </div>
             </div>
+
+            <div className="mt-6 pt-6 border-t border-surface-700 shrink-0">
+              <h3 className="text-sm font-semibold text-surface-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+                <Smartphone size={16} /> Resumen de Pagos
+              </h3>
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                <div className="bg-surface-800/50 rounded-xl p-4 border border-surface-700">
+                  <p className="text-surface-500 text-xs font-medium uppercase tracking-wider">Ventas</p>
+                  <p className="text-2xl font-bold text-surface-50 mt-1">{data.pago.total_ventas}</p>
+                </div>
+                <div className="bg-surface-800/50 rounded-xl p-4 border border-surface-700">
+                  <p className="text-surface-500 text-xs font-medium uppercase tracking-wider flex items-center gap-1">
+                    <Banknote size={12} /> Solo Efectivo
+                  </p>
+                  <p className="text-2xl font-bold text-surface-50 mt-1">
+                    {data.pago.ventas_efectivo}
+                    <span className="text-sm font-normal text-surface-500 ml-1">
+                      ({data.pago.total_ventas > 0 ? ((data.pago.ventas_efectivo / data.pago.total_ventas) * 100).toFixed(0) : 0}%)
+                    </span>
+                  </p>
+                </div>
+                <div className="bg-surface-800/50 rounded-xl p-4 border border-surface-700">
+                  <p className="text-surface-500 text-xs font-medium uppercase tracking-wider flex items-center gap-1">
+                    <Smartphone size={12} /> Mixto / Transferencia
+                  </p>
+                  <p className="text-2xl font-bold text-surface-50 mt-1">
+                    {data.pago.ventas_mixto}
+                    <span className="text-sm font-normal text-surface-500 ml-1">
+                      ({data.pago.total_ventas > 0 ? ((data.pago.ventas_mixto / data.pago.total_ventas) * 100).toFixed(0) : 0}%)
+                    </span>
+                  </p>
+                </div>
+                <div className="bg-primary-500/5 rounded-xl p-4 border border-primary-500/20">
+                  <p className="text-primary-400 text-xs font-medium uppercase tracking-wider">Total Transferido</p>
+                  <p className="text-xl font-bold text-primary-500 mt-1">${data.pago.total_transferido.toFixed(2)}</p>
+                </div>
+                <div className="bg-warning-500/5 rounded-xl p-4 border border-warning-500/20">
+                  <p className="text-warning-400 text-xs font-medium uppercase tracking-wider">Total Efectivo</p>
+                  <p className="text-xl font-bold text-warning-500 mt-1">${data.pago.total_efectivo_cobrado.toFixed(2)}</p>
+                </div>
+              </div>
+            </div>
           </>
         )}
       </SectionCard>
@@ -277,6 +319,31 @@ export default function Reportes() {
                 </tr>
               </tfoot>
             </table>
+            <div className="mt-6 pt-4 border-t border-surface-700">
+              <h3 className="text-sm font-semibold text-surface-400 uppercase tracking-wider mb-3">Resumen de Pagos</h3>
+              <div className="grid grid-cols-5 gap-4 text-center">
+                <div>
+                  <p className="text-xs text-surface-500 uppercase">Ventas</p>
+                  <p className="text-lg font-bold text-surface-50">{data.pago.total_ventas}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-surface-500 uppercase">Efectivo</p>
+                  <p className="text-lg font-bold text-surface-50">{data.pago.ventas_efectivo} ({data.pago.total_ventas > 0 ? ((data.pago.ventas_efectivo / data.pago.total_ventas) * 100).toFixed(0) : 0}%)</p>
+                </div>
+                <div>
+                  <p className="text-xs text-surface-500 uppercase">Transferencia</p>
+                  <p className="text-lg font-bold text-surface-50">{data.pago.ventas_mixto} ({data.pago.total_ventas > 0 ? ((data.pago.ventas_mixto / data.pago.total_ventas) * 100).toFixed(0) : 0}%)</p>
+                </div>
+                <div>
+                  <p className="text-xs text-surface-500 uppercase">Total Transferido</p>
+                  <p className="text-lg font-bold text-primary-500">${data.pago.total_transferido.toFixed(2)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-surface-500 uppercase">Total Efectivo</p>
+                  <p className="text-lg font-bold text-surface-50">${data.pago.total_efectivo_cobrado.toFixed(2)}</p>
+                </div>
+              </div>
+            </div>
           </div>
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
