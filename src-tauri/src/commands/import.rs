@@ -50,7 +50,8 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
     let rows: Vec<HashMap<String, String>> = match ext.as_str() {
         "csv" => read_csv(&ruta)?,
         "xlsx" | "xls" => read_excel(&ruta)?,
-        _ => return Err("Formato no soportado. Usa archivos .csv, .xlsx o .xls".to_string()),
+        "ods" => read_ods(&ruta)?,
+        _ => return Err("Formato no soportado. Usa archivos .csv, .xlsx, .xls o .ods".to_string()),
     };
 
     if rows.is_empty() {
@@ -62,8 +63,9 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
 
     let has_nombre = col_map.contains_key("nombre");
     let has_precio_u = col_map.contains_key("precio_unitario");
-    if !has_nombre || !has_precio_u {
-        return Err("Columnas obligatorias faltantes: 'nombre' y 'precio_unitario'".to_string());
+    let has_cantidad = col_map.contains_key("cantidad");
+    if !has_nombre || !has_precio_u || !has_cantidad {
+        return Err("Columnas obligatorias faltantes: 'nombre', 'precio_unitario' y 'cantidad'".to_string());
     }
     if destino == "tienda" && !col_map.contains_key("precio_venta") {
         return Err("Para destino 'tienda' se requiere la columna 'precio_venta'".to_string());
@@ -227,6 +229,57 @@ fn read_excel(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {
 
     if headers.is_empty() {
         return Err("El archivo Excel no tiene encabezados".to_string());
+    }
+
+    let mut rows = vec![];
+    for row in iter {
+        let mut map = HashMap::new();
+        for (i, cell) in row.iter().enumerate() {
+            if i < headers.len() {
+                let val = match cell {
+                    calamine::Data::String(s) => s.to_string(),
+                    calamine::Data::Float(f) => f.to_string(),
+                    calamine::Data::Int(i) => i.to_string(),
+                    calamine::Data::DateTime(_) => cell.to_string(),
+                    calamine::Data::Bool(b) => b.to_string(),
+                    calamine::Data::Error(e) => format!("ERROR:{}", e),
+                    _ => String::new(),
+                };
+                map.insert(headers[i].clone(), val);
+            }
+        }
+        if !map.is_empty() {
+            rows.push(map);
+        }
+    }
+    Ok(rows)
+}
+
+fn read_ods(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {
+    use calamine::{open_workbook, Reader, Ods};
+
+    let mut workbook: Ods<_> = open_workbook(ruta)
+        .map_err(|e| format!("Error al abrir ODS: {}", e))?;
+
+    let sheet_name = workbook.sheet_names().first()
+        .ok_or("El archivo ODS no tiene hojas".to_string())?
+        .clone();
+
+    let range = workbook.worksheet_range(&sheet_name)
+        .map_err(|e| format!("Error al leer hoja '{}': {}", sheet_name, e))?;
+
+    let mut iter = range.rows();
+    let header_row = iter.next().ok_or("El archivo ODS está vacío".to_string())?;
+
+    let headers: Vec<String> = header_row.iter()
+        .map(|cell| match cell {
+            calamine::Data::String(s) => s.to_string(),
+            other => other.to_string(),
+        })
+        .collect();
+
+    if headers.is_empty() {
+        return Err("El archivo ODS no tiene encabezados".to_string());
     }
 
     let mut rows = vec![];

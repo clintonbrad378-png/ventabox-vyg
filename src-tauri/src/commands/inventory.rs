@@ -368,3 +368,65 @@ pub fn entrar_producto(db: State<Database>, input: EntryInput) -> Result<String,
         Ok(format!("Entraron {} {} de '{}' al inventario general", input.cantidad, um, nombre))
     })
 }
+
+#[tauri::command]
+pub fn descontinuar_sin_stock_tienda(db: State<Database>) -> Result<i64, String> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| {
+        let products: Vec<(i64, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT si.product_id, p.nombre FROM store_inventory si
+                 JOIN products p ON p.id = si.product_id
+                 WHERE si.cantidad <= 0"
+            ).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            }).map_err(|e| e.to_string())?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+
+        let count = products.len() as i64;
+        if count == 0 { return Ok(0); }
+
+        conn.execute(
+            "DELETE FROM store_inventory WHERE cantidad <= 0",
+            [],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, created_at)
+             VALUES ('bulk_delete', ?1, ?2)",
+            rusqlite::params![format!("Limpieza: {} producto(s) sin stock eliminados de tienda", count), now],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(count)
+    })
+}
+
+#[tauri::command]
+pub fn eliminar_de_tienda(db: State<Database>, product_id: i64) -> Result<(), String> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| {
+        let nombre: String = conn.query_row(
+            "SELECT nombre FROM products WHERE id=?1",
+            rusqlite::params![product_id],
+            |row| row.get(0),
+        ).map_err(|_| "Producto no encontrado".to_string())?;
+
+        conn.execute(
+            "DELETE FROM store_inventory WHERE product_id=?1",
+            rusqlite::params![product_id],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, created_at)
+             VALUES ('delete', ?1, ?2, ?3)",
+            rusqlite::params![
+                format!("Se eliminó '{}' del inventario tienda", nombre),
+                product_id, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(())
+    })
+}

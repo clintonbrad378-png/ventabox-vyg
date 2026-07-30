@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search } from "lucide-react";
+import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search, Trash2 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import {
   Button, Input, Select, SectionCard,
@@ -22,6 +22,7 @@ export default function Entrantes() {
   const [loading, setLoading] = useState(true);
   const [entrando, setEntrando] = useState(false);
   const esTienda = destino === DESTINO_TIENDA;
+  const esDestinoEspecifico = destino !== "";
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -110,6 +111,22 @@ export default function Entrantes() {
     }
   }
 
+  async function descontinuar(id) {
+    const label = esTienda ? "inventario tienda" : "almacén";
+    if (!confirm(`¿Eliminar este producto de ${label}? El historial se conserva.`)) return;
+    try {
+      if (esTienda) {
+        await invoke("eliminar_de_tienda", { productId: id });
+      } else {
+        await invoke("eliminar_producto_de_almacen", { productId: id, warehouseId: parseInt(destino) });
+      }
+      success(`Producto eliminado de ${label}`);
+      cargar();
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
   const prodSeleccionado = productos.find((p) => String(p.id) === productId);
 
   const destinoOptions = [
@@ -128,9 +145,35 @@ export default function Entrantes() {
           </h2>
           <p className="text-surface-500 text-sm mt-1">Agrega stock a productos existentes</p>
         </div>
-        <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-          Actualizar
-        </Button>
+        <div className="flex gap-2">
+          {esDestinoEspecifico && (
+            <Button
+              variant="outline"
+              icon={Trash2}
+              onClick={async () => {
+                const label = esTienda ? "de la tienda" : "del almacén";
+                if (!confirm(`¿Eliminar todos los productos con stock 0 ${label}?`)) return;
+                try {
+                  const count = esTienda
+                    ? await invoke("descontinuar_sin_stock_tienda")
+                    : await invoke("descontinuar_sin_stock_almacen", { warehouseId: parseInt(destino) });
+                  if (count > 0) {
+                    success(`${count} producto(s) eliminado(s) ${label}`);
+                    cargar();
+                  } else {
+                    success("No hay productos sin stock");
+                  }
+                } catch (e) { error(String(e)); }
+              }}
+              className="text-danger-500 border-danger-500/30 hover:bg-danger-500/10"
+            >
+              Limpiar sin stock
+            </Button>
+          )}
+          <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
+            Actualizar
+          </Button>
+        </div>
       </div>
 
       <div className="flex gap-3 shrink-0">
@@ -225,12 +268,13 @@ export default function Entrantes() {
                   <Th>Categoría</Th>
                   <Th className="text-right">Stock</Th>
                   <Th className="text-right">P. Costo</Th>
+                  {esDestinoEspecifico && <Th className="text-right">Acción</Th>}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtrados.length === 0 ? (
+                  {filtrados.length === 0 ? (
                   <TableRow>
-                    <Td colSpan={4} className="py-8 text-center text-surface-500">
+                    <Td colSpan={esDestinoEspecifico ? 5 : 4} className="py-8 text-center text-surface-500">
                       {busqueda ? "Sin resultados para tu búsqueda" : "No hay productos registrados"}
                     </Td>
                   </TableRow>
@@ -245,6 +289,17 @@ export default function Entrantes() {
                       <Td className="text-surface-500">{p.categoria || "—"}</Td>
                       <Td className="text-right font-mono text-primary-500">{p.cantidad_general} <span className="text-surface-500 text-xs">{p.unidad_medida}</span></Td>
                       <Td className="text-right font-mono">${p.precio_unitario.toFixed(2)}</Td>
+                      {esDestinoEspecifico && (
+                        <Td className="text-right">
+                          <button
+                            onClick={(e) => { e.stopPropagation(); descontinuar(p.id); }}
+                            className="text-danger-500 hover:text-danger-400 transition-colors p-1"
+                            title="Descontinuar producto"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </Td>
+                      )}
                     </TableRow>
                   ))
                 )}

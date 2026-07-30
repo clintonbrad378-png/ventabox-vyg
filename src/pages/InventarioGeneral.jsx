@@ -199,8 +199,8 @@ export default function InventarioGeneral() {
 
   async function eliminar(id) {
     const msg = almacenId
-      ? "¿Eliminar este producto del almacén? Se desactivará del sistema."
-      : "¿Eliminar este producto? Se desactivará del sistema pero el historial se conserva.";
+      ? "¿Descontinuar este producto del almacén? Se desactivará del sistema."
+      : "¿Descontinuar este producto? Se desactivará del sistema pero el historial se conserva.";
     if (!confirm(msg)) return;
     try {
       if (almacenId) {
@@ -351,10 +351,10 @@ export default function InventarioGeneral() {
                             size="sm"
                             icon={Trash2}
                             onClick={() => eliminar(p.id)}
-                            aria-label="Eliminar producto"
+                            aria-label="Descontinuar producto"
                             className="text-danger-500 hover:text-danger-400"
                           >
-                            Eliminar
+                            Descontinuar
                           </Button>
                         </div>
                       </Td>

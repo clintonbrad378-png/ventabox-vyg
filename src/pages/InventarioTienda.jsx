@@ -622,17 +622,18 @@ export default function InventarioTienda() {
                           key={p.id}
                           type="button"
                           onClick={() => setTransfer({ ...transfer, product_id: String(p.id) })}
-                          className={`w-full text-left px-3 py-2 text-sm transition-colors flex items-center justify-between ${
+                          className={`w-full text-left px-3 py-2 text-sm transition-colors flex items-center justify-between gap-2 ${
                             selected
                               ? "bg-primary-500/20 text-primary-300"
                               : "text-surface-200 hover:bg-surface-700/50"
                           }`}
                         >
                           <span className="truncate">{p.nombre}</span>
-                          <span className="text-xs text-surface-500 shrink-0 ml-2">
-                            Stock: {p.cantidad_general} {p.unidad_medida}
+                          <span className="flex items-center gap-3 shrink-0 text-xs">
+                            <span className="text-surface-500">Costo: ${Number(p.precio_unitario).toFixed(2)}</span>
+                            <span className="text-surface-500">Stock: {p.cantidad_general} {p.unidad_medida}</span>
                           </span>
-                          {selected && <Check size={14} className="text-primary-400 ml-1 shrink-0" />}
+                          {selected && <Check size={14} className="text-primary-400 shrink-0" />}
                         </button>
                       );
                     })

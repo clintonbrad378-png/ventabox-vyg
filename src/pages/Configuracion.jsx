@@ -118,7 +118,7 @@ export default function Configuracion() {
       const selected = await open({
         multiple: false,
         filters: [
-          { name: "Archivos de productos", extensions: ["csv", "xlsx", "xls"] },
+          { name: "Archivos de productos", extensions: ["csv", "xlsx", "xls", "ods"] },
         ],
       });
       if (selected) {

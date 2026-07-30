@@ -400,3 +400,33 @@ pub fn eliminar_producto_de_almacen(db: State<Database>, product_id: i64, wareho
         Ok(())
     })
 }
+
+#[tauri::command]
+pub fn descontinuar_sin_stock_almacen(db: State<Database>, warehouse_id: i64) -> Result<i64, String> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM warehouse_inventory WHERE warehouse_id=?1 AND cantidad <= 0",
+            rusqlite::params![warehouse_id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+
+        if count == 0 { return Ok(0); }
+
+        conn.execute(
+            "DELETE FROM warehouse_inventory WHERE warehouse_id=?1 AND cantidad <= 0",
+            rusqlite::params![warehouse_id],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, created_at)
+             VALUES ('bulk_delete', ?1, ?2)",
+            rusqlite::params![
+                format!("Limpieza: {} producto(s) sin stock eliminados del almacén {}", count, warehouse_id),
+                now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(count)
+    })
+}
