@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { AuthProvider, useAuth } from "./context/AuthContext";
@@ -20,6 +20,7 @@ import ActivacionLicencia from "./pages/ActivacionLicencia";
 import { Button, Input } from "./components/ui";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { Lock } from "lucide-react";
+import { toggleFullscreen } from "./hooks/useKeyboardShortcuts";
 
 function PasswordGate() {
   const { verificarPassword, passwordEnabled, loading } = useAuth();
@@ -127,16 +128,33 @@ function App() {
   const [licenciaValida, setLicenciaValida] = useState(null);
   const [errorLicencia, setErrorLicencia] = useState(null);
 
+  const verificarLicencia = useCallback(async () => {
+    try {
+      const estado = await invoke("obtener_estado_licencia");
+      setLicenciaValida(estado.activa);
+      if (estado.activa) setErrorLicencia(null);
+    } catch (e) {
+      console.error("Error al verificar licencia:", e);
+      setLicenciaValida(false);
+      setErrorLicencia("Error al verificar licencia: " + e);
+    }
+  }, []);
+
   useEffect(() => {
-    invoke("obtener_estado_licencia")
-      .then((estado) => {
-        setLicenciaValida(estado.activa);
-      })
-      .catch((e) => {
-        console.error("Error al verificar licencia:", e);
-        setLicenciaValida(false);
-        setErrorLicencia("Error al verificar licencia: " + e);
-      });
+    verificarLicencia();
+    const intervalo = setInterval(verificarLicencia, 60 * 60 * 1000);
+    return () => clearInterval(intervalo);
+  }, [verificarLicencia]);
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === "F11") {
+        e.preventDefault();
+        toggleFullscreen();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, []);
 
   if (licenciaValida === null) {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search, Trash2 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
@@ -8,6 +8,11 @@ import {
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 const DESTINO_TIENDA = "__tienda__";
+
+function parseWarehouseId(destino) {
+  const n = Number(destino);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 
 export default function Entrantes() {
   const { success, error } = useToast();
@@ -21,39 +26,50 @@ export default function Entrantes() {
   const [busqueda, setBusqueda] = useState("");
   const [loading, setLoading] = useState(true);
   const [entrando, setEntrando] = useState(false);
+  const cargarToken = useRef(0);
   const esTienda = destino === DESTINO_TIENDA;
   const esDestinoEspecifico = destino !== "";
 
   const cargar = useCallback(async () => {
+    const token = ++cargarToken.current;
     setLoading(true);
     try {
+      let items;
       if (destino && destino !== DESTINO_TIENDA) {
-        const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(destino) });
-        setProductos(items.map(i => ({
+        items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(destino) });
+        items = items.map(i => ({
           id: i.product_id,
           nombre: i.nombre,
           categoria: i.categoria,
           cantidad_general: i.cantidad,
           unidad_medida: i.unidad_medida,
           precio_unitario: i.precio_unitario,
-        })));
+        }));
       } else if (esTienda) {
-        const items = await invoke("listar_inventario_tienda");
-        setProductos(items.map(i => ({
+        items = await invoke("listar_inventario_tienda");
+        items = items.map(i => ({
           id: i.product_id,
           nombre: i.nombre,
           categoria: i.categoria,
           cantidad_general: i.cantidad,
           unidad_medida: i.unidad_medida,
           precio_unitario: i.precio_unitario,
-        })));
+          precio_venta: i.precio_venta,
+        }));
       } else {
-        setProductos(await invoke("listar_productos"));
+        items = await invoke("listar_productos");
+      }
+      if (token === cargarToken.current) {
+        setProductos(items);
       }
     } catch (e) {
-      error(String(e));
+      if (token === cargarToken.current) {
+        error(String(e));
+      }
     } finally {
-      setLoading(false);
+      if (token === cargarToken.current) {
+        setLoading(false);
+      }
     }
   }, [error, destino, esTienda]);
 
@@ -72,6 +88,11 @@ export default function Entrantes() {
       error("Selecciona un producto e ingresa una cantidad");
       return;
     }
+    const prod = productos.find((p) => String(p.id) === productId);
+    if (!prod) {
+      error("El producto seleccionado ya no está disponible. Vuelve a seleccionarlo.");
+      return;
+    }
     const cant = parseFloat(cantidad);
     if (cant <= 0) {
       error("La cantidad debe ser mayor a 0");
@@ -85,25 +106,30 @@ export default function Entrantes() {
     try {
       const costo = nuevoCosto ? parseFloat(nuevoCosto) : null;
       if (destino && destino !== DESTINO_TIENDA) {
+        const warehouseId = parseWarehouseId(destino);
+        if (!warehouseId) {
+          error("Destino de almacén inválido");
+          return;
+        }
         const res = await invoke("entrar_a_almacen", {
-          input: { warehouse_id: parseInt(destino), product_id: parseInt(productId), cantidad: cant, nuevo_costo: costo },
+          input: { warehouse_id: warehouseId, product_id: prod.id, cantidad: cant, nuevo_costo: costo },
         });
         success(res);
       } else if (esTienda) {
         const res = await invoke("entrar_a_tienda", {
-          input: { product_id: parseInt(productId), cantidad: cant, precio_venta: parseFloat(precioVenta), nuevo_costo: costo },
+          input: { product_id: prod.id, cantidad: cant, precio_venta: parseFloat(precioVenta), nuevo_costo: costo },
         });
         success(res);
       } else {
         const res = await invoke("entrar_producto", {
-          input: { product_id: parseInt(productId), cantidad: cant, nuevo_costo: costo },
+          input: { product_id: prod.id, cantidad: cant, nuevo_costo: costo },
         });
         success(res);
       }
       setCantidad("");
       setPrecioVenta("");
       setNuevoCosto("");
-      cargar();
+      await cargar();
     } catch (e) {
       error(String(e));
     } finally {
@@ -118,7 +144,12 @@ export default function Entrantes() {
       if (esTienda) {
         await invoke("eliminar_de_tienda", { productId: id });
       } else {
-        await invoke("eliminar_producto_de_almacen", { productId: id, warehouseId: parseInt(destino) });
+        const warehouseId = parseWarehouseId(destino);
+        if (!warehouseId) {
+          error("Destino de almacén inválido");
+          return;
+        }
+        await invoke("eliminar_producto_de_almacen", { productId: id, warehouseId });
       }
       success(`Producto eliminado de ${label}`);
       cargar();
@@ -154,9 +185,17 @@ export default function Entrantes() {
                 const label = esTienda ? "de la tienda" : "del almacén";
                 if (!confirm(`¿Eliminar todos los productos con stock 0 ${label}?`)) return;
                 try {
-                  const count = esTienda
-                    ? await invoke("descontinuar_sin_stock_tienda")
-                    : await invoke("descontinuar_sin_stock_almacen", { warehouseId: parseInt(destino) });
+                  let count;
+                  if (esTienda) {
+                    count = await invoke("descontinuar_sin_stock_tienda");
+                  } else {
+                    const warehouseId = parseWarehouseId(destino);
+                    if (!warehouseId) {
+                      error("Destino de almacén inválido");
+                      return;
+                    }
+                    count = await invoke("descontinuar_sin_stock_almacen", { warehouseId });
+                  }
                   if (count > 0) {
                     success(`${count} producto(s) eliminado(s) ${label}`);
                     cargar();
@@ -200,7 +239,7 @@ export default function Entrantes() {
             <Select
               label="Producto"
               value={productId}
-              onChange={(e) => setProductId(e.target.value)}
+              onChange={(e) => { setProductId(e.target.value); setBusqueda(""); }}
               options={filtrados.map((p) => ({
                 value: String(p.id),
                 label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida}`,
@@ -268,13 +307,14 @@ export default function Entrantes() {
                   <Th>Categoría</Th>
                   <Th className="text-right">Stock</Th>
                   <Th className="text-right">P. Costo</Th>
+                  {esTienda && <Th className="text-right">P. Venta</Th>}
                   {esDestinoEspecifico && <Th className="text-right">Acción</Th>}
                 </TableRow>
               </TableHeader>
               <TableBody>
                   {filtrados.length === 0 ? (
                   <TableRow>
-                    <Td colSpan={esDestinoEspecifico ? 5 : 4} className="py-8 text-center text-surface-500">
+                    <Td colSpan={4 + (esTienda ? 1 : 0) + (esDestinoEspecifico ? 1 : 0)} className="py-8 text-center text-surface-500">
                       {busqueda ? "Sin resultados para tu búsqueda" : "No hay productos registrados"}
                     </Td>
                   </TableRow>
@@ -289,6 +329,11 @@ export default function Entrantes() {
                       <Td className="text-surface-500">{p.categoria || "—"}</Td>
                       <Td className="text-right font-mono text-primary-500">{p.cantidad_general} <span className="text-surface-500 text-xs">{p.unidad_medida}</span></Td>
                       <Td className="text-right font-mono">${p.precio_unitario.toFixed(2)}</Td>
+                      {esTienda && (
+                        <Td className="text-right font-mono text-primary-500">
+                          ${p.precio_venta != null ? p.precio_venta.toFixed(2) : "—"}
+                        </Td>
+                      )}
                       {esDestinoEspecifico && (
                         <Td className="text-right">
                           <button

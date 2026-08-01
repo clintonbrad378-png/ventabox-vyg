@@ -2,6 +2,24 @@ use rusqlite::{Connection, Result};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+const EXPECTED_TABLES: [&str; 9] = [
+    "products",
+    "store_inventory",
+    "movements",
+    "sales",
+    "sale_items",
+    "day_closures",
+    "warehouses",
+    "warehouse_inventory",
+    "app_config",
+];
+
+enum DatabaseHealth {
+    Ok,
+    Fresh,
+    Corrupt(String),
+}
+
 pub struct Database {
     pub conn: Mutex<Connection>,
 }
@@ -19,33 +37,81 @@ impl Database {
     }
 
     fn open_or_recreate(db_path: &std::path::Path) -> Result<Connection> {
-        match Connection::open(db_path) {
-            Ok(conn) => {
-                conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
-                let ok = conn
-                    .prepare("SELECT COUNT(*) FROM products")
-                    .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-                    .is_ok();
-                if ok {
-                    return Ok(conn);
-                }
-                eprintln!("Database corrupt, recreating...");
-                drop(conn);
-                std::fs::remove_file(db_path).ok();
-                std::fs::remove_file(db_path.with_extension("db-wal")).ok();
-                std::fs::remove_file(db_path.with_extension("db-shm")).ok();
-                let conn = Connection::open(db_path)?;
-                conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
-                Ok(conn)
+        let conn = match Connection::open(db_path) {
+            Ok(conn) => conn,
+            Err(e) => {
+                eprintln!("No se pudo abrir la base de datos ({}), recreando con respaldo...", e);
+                Self::backup_and_recreate(db_path)?;
+                Connection::open(db_path)?
             }
-            Err(_) => {
-                eprintln!("Cannot open database, recreating...");
-                std::fs::remove_file(db_path).ok();
+        };
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+
+        match Self::check_database(&conn) {
+            DatabaseHealth::Ok | DatabaseHealth::Fresh => Ok(conn),
+            DatabaseHealth::Corrupt(reason) => {
+                eprintln!("Base de datos corrupta ({}), recreando con respaldo...", reason);
+                drop(conn);
+                Self::backup_and_recreate(db_path)?;
                 let conn = Connection::open(db_path)?;
                 conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
                 Ok(conn)
             }
         }
+    }
+
+    fn backup_and_recreate(db_path: &std::path::Path) -> Result<()> {
+        let backup = std::path::PathBuf::from(format!("{}.corrupt.bak", db_path.display()));
+        if std::fs::rename(db_path, &backup).is_err() {
+            std::fs::remove_file(db_path).ok();
+        }
+        std::fs::remove_file(db_path.with_extension("db-wal")).ok();
+        std::fs::remove_file(db_path.with_extension("db-shm")).ok();
+        eprintln!("Base de datos corrupta respaldada en: {}", backup.display());
+
+        let conn = Connection::open(db_path).map_err(|e| {
+            eprintln!("No se pudo recrear la base de datos: {}", e);
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                Some(format!("No se pudo recrear la base de datos: {}", e)),
+            )
+        })?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        Ok(())
+    }
+
+    fn check_database(conn: &Connection) -> DatabaseHealth {
+        let quick_check: String = conn
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))
+            .unwrap_or_else(|_| "error".to_string());
+        if quick_check != "ok" {
+            return DatabaseHealth::Corrupt(format!("quick_check: {}", quick_check));
+        }
+
+        let table_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if table_count == 0 {
+            return DatabaseHealth::Fresh;
+        }
+
+        for table in EXPECTED_TABLES {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    rusqlite::params![table],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if exists == 0 {
+                return DatabaseHealth::Corrupt(format!("falta la tabla '{}'", table));
+            }
+        }
+        DatabaseHealth::Ok
     }
 
     fn initialize(&self) -> Result<()> {
@@ -167,7 +233,9 @@ impl Database {
             "ALTER TABLE sales ADD COLUMN monto_efectivo REAL DEFAULT 0",
         ];
         for m in &migrations {
-            conn.execute(m, []).ok();
+            if let Err(e) = conn.execute(m, []) {
+                eprintln!("Migración omitida ({}): {}", m, e);
+            }
         }
 
         // Ensure waste table exists (for databases created before waste support)
@@ -223,15 +291,50 @@ impl Database {
             ).ok();
             conn.execute_batch("PRAGMA foreign_keys=ON").ok();
         }
+
+        // Deduplicate warehouse_inventory and enforce UNIQUE(warehouse_id, product_id)
+        let has_index: i64 = conn
+            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_warehouse_inventory_uniq'")
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+            .unwrap_or(0);
+        if has_index == 0 {
+            if let Err(e) = conn.execute_batch(
+                "UPDATE warehouse_inventory
+                 SET cantidad = (
+                     SELECT SUM(w2.cantidad) FROM warehouse_inventory w2
+                     WHERE w2.warehouse_id = warehouse_inventory.warehouse_id
+                       AND w2.product_id = warehouse_inventory.product_id
+                 )
+                 WHERE id IN (
+                     SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
+                 );
+                 DELETE FROM warehouse_inventory
+                 WHERE id NOT IN (
+                     SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
+                 );
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_inventory_uniq
+                 ON warehouse_inventory (warehouse_id, product_id);"
+            ) {
+                eprintln!("Migración warehouse_inventory UNIQUE falló: {}", e);
+            }
+        }
         Ok(())
     }
 
+    /// Ejecuta `f` dentro de una transacción IMMEDIATE.
+    ///
+    /// El Mutex se mantiene bloqueado mientras el closure corre, por lo que
+    /// `f` DEBE operar únicamente sobre el `&Connection` recibido y nunca
+    /// llamar métodos de `Database` ni intentar lockear el Mutex de nuevo
+    /// (el Mutex no es reentrante: produciría un deadlock).
     pub fn with_transaction<F, T>(&self, f: F) -> std::result::Result<T, String>
     where
         F: FnOnce(&Connection) -> std::result::Result<T, String>,
     {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         let result = f(&tx);
         match result {
             Ok(val) => {
