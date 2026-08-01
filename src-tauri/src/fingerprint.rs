@@ -6,15 +6,15 @@ pub fn get_fingerprint() -> Result<String, String> {
 
     #[cfg(target_os = "windows")]
     {
-        if let Some(id) = try_vol_serial() {
-            return Ok(id);
-        }
-        errores.push("vol C: no devolvió un serial válido".to_string());
-
         if let Some(id) = try_wmic_uuid() {
             return Ok(id);
         }
         errores.push("wmic csproduct uuid falló".to_string());
+
+        if let Some(id) = try_vol_serial() {
+            return Ok(id);
+        }
+        errores.push("vol C: no devolvió un serial válido".to_string());
 
         if let Some(id) = try_disk_serial() {
             return Ok(id);
@@ -24,10 +24,22 @@ pub fn get_fingerprint() -> Result<String, String> {
 
     #[cfg(target_os = "linux")]
     {
+        let mut partes: Vec<String> = Vec::new();
         if let Some(id) = try_file("/etc/machine-id") {
-            return Ok(id);
+            partes.push(id);
+        } else {
+            errores.push("/etc/machine-id no disponible".to_string());
         }
-        errores.push("/etc/machine-id no disponible".to_string());
+
+        if let Some(uuid) = try_file("/sys/class/dmi/id/product_uuid") {
+            partes.push(uuid);
+        } else {
+            errores.push("product_uuid (DMI) no disponible".to_string());
+        }
+
+        if !partes.is_empty() {
+            return Ok(fingerprint_combinado(&partes.join("|")));
+        }
 
         if let Some(id) = try_file("/proc/sys/kernel/random/boot_id") {
             return Ok(id);
@@ -161,6 +173,14 @@ fn try_disk_serial() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(target_os = "linux")]
+fn fingerprint_combinado(entrada: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(entrada.as_bytes());
+    format!("{:x}", hasher.finalize())
 }
 
 #[cfg(target_os = "linux")]

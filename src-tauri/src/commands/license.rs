@@ -1,10 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
+use crate::database::Database;
 use crate::fingerprint::get_fingerprint;
-use crate::license::{validar_licencia, LicenseError};
+use crate::license::{default_licencia_path, error_to_string, validar_licencia};
 use tauri::AppHandle;
 use tauri::Manager;
+use tauri::State;
 
 #[derive(serde::Serialize)]
 pub struct LicenseState {
@@ -20,21 +22,13 @@ pub fn obtener_fingerprint() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn obtener_estado_licencia(app: AppHandle) -> LicenseState {
-    match get_licencia_path(&app) {
-        Ok(path) => match validar_licencia(path.to_str().unwrap_or("")) {
-            Ok(data) => LicenseState {
-                activa: true,
-                cliente: Some(data.cliente),
-                expira: Some(data.expira),
-                error: None,
-            },
-            Err(e) => LicenseState {
-                activa: false,
-                cliente: None,
-                expira: None,
-                error: Some(error_to_string(e)),
-            },
+pub fn obtener_estado_licencia(db: State<Database>) -> LicenseState {
+    match db.licencia.validar() {
+        Ok(data) => LicenseState {
+            activa: true,
+            cliente: Some(data.cliente),
+            expira: Some(data.expira),
+            error: None,
         },
         Err(e) => LicenseState {
             activa: false,
@@ -46,7 +40,7 @@ pub fn obtener_estado_licencia(app: AppHandle) -> LicenseState {
 }
 
 #[tauri::command]
-pub fn activar_licencia(app: AppHandle, ruta: String) -> Result<LicenseState, String> {
+pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Result<LicenseState, String> {
     match validar_licencia(&ruta) {
         Ok(data) => {
             let destino = get_licencia_path(&app)
@@ -57,6 +51,8 @@ pub fn activar_licencia(app: AppHandle, ruta: String) -> Result<LicenseState, St
             }
             fs::copy(&ruta, &destino)
                 .map_err(|e| format!("No se pudo copiar la licencia: {}", e))?;
+
+            db.licencia.invalidar();
 
             Ok(LicenseState {
                 activa: true,
@@ -77,17 +73,5 @@ pub fn activar_licencia(app: AppHandle, ruta: String) -> Result<LicenseState, St
 fn get_licencia_path(app: &AppHandle) -> Result<PathBuf, String> {
     let app_dir = app.path().app_data_dir()
         .map_err(|e| format!("No se pudo obtener el directorio de datos: {}", e))?;
-    Ok(app_dir.join("licencia.lic"))
-}
-
-fn error_to_string(e: LicenseError) -> String {
-    match e {
-        LicenseError::ArchivoNoEncontrado => "No se encontró archivo de licencia".into(),
-        LicenseError::FormatoInvalido => "El archivo de licencia tiene un formato inválido".into(),
-        LicenseError::FirmaInvalida => "La firma de la licencia no es válida".into(),
-        LicenseError::FingerprintNoCoincide => "Esta licencia no corresponde a este equipo".into(),
-        LicenseError::Expirada => "La licencia ha expirado".into(),
-        LicenseError::ClavePublicaInvalida => "Error interno: clave pública inválida".into(),
-        LicenseError::FingerprintNoObtenido => "No se pudo obtener el identificador del equipo".into(),
-    }
+    Ok(default_licencia_path(&app_dir))
 }

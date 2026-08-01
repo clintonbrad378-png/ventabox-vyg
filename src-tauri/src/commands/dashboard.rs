@@ -164,6 +164,7 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
 
 #[tauri::command]
 pub fn cerrar_dia(db: State<Database>) -> Result<(), String> {
+    db.licencia.validar()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let hoy = Local::now().format("%Y-%m-%d").to_string();
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -178,6 +179,7 @@ pub fn cerrar_dia(db: State<Database>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
+    db.licencia.validar()?;
     db.with_transaction(|conn| {
         let hoy = Local::now().format("%Y-%m-%d").to_string();
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();

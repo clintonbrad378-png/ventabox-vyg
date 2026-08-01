@@ -8,6 +8,7 @@ use crate::database::Database;
 
 #[tauri::command]
 pub async fn crear_respaldo(app: tauri::AppHandle, db: State<'_, Database>) -> Result<String, String> {
+    db.licencia.validar()?;
     let (tx, rx) = oneshot::channel();
     let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
     let filename = format!("respaldo_{}.db", timestamp);
@@ -39,6 +40,7 @@ pub async fn crear_respaldo(app: tauri::AppHandle, db: State<'_, Database>) -> R
 
 #[tauri::command]
 pub async fn restaurar_respaldo(app: tauri::AppHandle, db: State<'_, Database>) -> Result<String, String> {
+    db.licencia.validar()?;
     let (tx, rx) = oneshot::channel();
 
     app.dialog()

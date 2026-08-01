@@ -38,6 +38,7 @@ pub fn listar_movimientos(db: State<Database>) -> Result<Vec<Movement>, String> 
 
 #[tauri::command]
 pub fn limpiar_movimientos(db: State<Database>) -> Result<String, String> {
+    db.licencia.validar()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let deleted = conn.execute("DELETE FROM movements", []).map_err(|e| e.to_string())?;
     Ok(format!("Historial de movimientos limpiado ({} registros eliminados)", deleted))

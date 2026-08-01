@@ -145,6 +145,7 @@ pub fn listar_ventas_hoy(db: State<Database>) -> Result<Vec<TodaySaleItem>, Stri
 
 #[tauri::command]
 pub fn limpiar_historial_ventas(db: State<Database>) -> Result<String, String> {
+    db.licencia.validar()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let deleted = conn.execute("DELETE FROM sale_items", []).map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM sales", []).map_err(|e| e.to_string())?;

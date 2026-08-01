@@ -38,6 +38,7 @@ pub fn get_password_enabled(db: State<Database>) -> Result<bool, String> {
 
 #[tauri::command]
 pub fn set_password_enabled(db: State<Database>, enabled: bool) -> Result<(), String> {
+    db.licencia.validar()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT OR REPLACE INTO app_config (key, value) VALUES ('password_enabled', ?1)",
@@ -59,6 +60,7 @@ pub fn has_password(db: State<Database>) -> Result<bool, String> {
 
 #[tauri::command]
 pub fn set_password(db: State<Database>, password: String) -> Result<(), String> {
+    db.licencia.validar()?;
     if password.len() < 4 {
         return Err("La contraseña debe tener al menos 4 caracteres".to_string());
     }
@@ -107,6 +109,7 @@ pub fn get_enter_key_action(db: State<Database>) -> Result<EnterKeyConfig, Strin
 
 #[tauri::command]
 pub fn set_enter_key_action(db: State<Database>, action: String) -> Result<(), String> {
+    db.licencia.validar()?;
     if action != "cobrar" && action != "imprimir_factura" {
         return Err("Acción inválida. Debe ser 'cobrar' o 'imprimir_factura'".to_string());
     }
@@ -126,6 +129,7 @@ pub fn get_tarjeta_codigo(db: State<Database>) -> Result<Option<String>, String>
 
 #[tauri::command]
 pub fn set_tarjeta_codigo(db: State<Database>, codigo: String) -> Result<(), String> {
+    db.licencia.validar()?;
     if codigo.trim().is_empty() {
         return Err("El código de tarjeta no puede estar vacío".to_string());
     }
@@ -142,6 +146,7 @@ pub fn get_transferencia_limite(db: State<Database>) -> Result<i64, String> {
 
 #[tauri::command]
 pub fn set_transferencia_limite(db: State<Database>, limite: i64) -> Result<(), String> {
+    db.licencia.validar()?;
     if limite < 0 {
         return Err("El límite no puede ser negativo".to_string());
     }

@@ -15,6 +15,7 @@ fn get_qr_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub fn save_qr_image(app: AppHandle, db: State<Database>, source_path: String) -> Result<String, String> {
+    db.licencia.validar()?;
     let source = PathBuf::from(&source_path);
     if !source.exists() {
         return Err("El archivo seleccionado no existe".to_string());
@@ -65,6 +66,7 @@ pub fn get_qr_image(app: AppHandle) -> Result<Option<String>, String> {
 
 #[tauri::command]
 pub fn delete_qr_image(app: AppHandle, db: State<Database>) -> Result<(), String> {
+    db.licencia.validar()?;
     let qr_dir = get_qr_dir(&app)?;
     let entries = fs::read_dir(&qr_dir).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {

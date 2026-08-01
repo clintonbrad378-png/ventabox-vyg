@@ -100,6 +100,7 @@ pub fn listar_productos(db: State<Database>) -> Result<Vec<Product>, String> {
 
 #[tauri::command]
 pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Product, String> {
+    db.licencia.validar()?;
     validate_product_input(&input)?;
     let nombre_normalizado = capitalize_first(&input.nombre);
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -143,6 +144,7 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
 
 #[tauri::command]
 pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Result<Product, String> {
+    db.licencia.validar()?;
     validate_product_input(&input)?;
     let nombre_normalizado = capitalize_first(&input.nombre);
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -189,6 +191,7 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
 
 #[tauri::command]
 pub fn eliminar_producto(db: State<Database>, id: i64) -> Result<(), String> {
+    db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
@@ -211,6 +214,7 @@ pub fn eliminar_producto(db: State<Database>, id: i64) -> Result<(), String> {
 
 #[tauri::command]
 pub fn descontinuar_sin_stock(db: State<Database>) -> Result<i64, String> {
+    db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let count: i64 = conn.query_row(

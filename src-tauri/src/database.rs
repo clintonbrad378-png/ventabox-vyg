@@ -2,6 +2,8 @@ use rusqlite::{Connection, Result};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use crate::license::LicenseGuard;
+
 const EXPECTED_TABLES: [&str; 9] = [
     "products",
     "store_inventory",
@@ -22,6 +24,7 @@ enum DatabaseHealth {
 
 pub struct Database {
     pub conn: Mutex<Connection>,
+    pub licencia: LicenseGuard,
 }
 
 impl Database {
@@ -30,7 +33,10 @@ impl Database {
         let db_path = app_dir.join("ventaboxinventary.db");
 
         let conn = Self::open_or_recreate(&db_path)?;
-        let db = Database { conn: Mutex::new(conn) };
+        let db = Database {
+            conn: Mutex::new(conn),
+            licencia: LicenseGuard::new(&app_dir),
+        };
         db.initialize()?;
         db.migrate()?;
         Ok(db)

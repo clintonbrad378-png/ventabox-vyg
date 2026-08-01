@@ -50,6 +50,7 @@ pub struct SaleResult {
 
 #[tauri::command]
 pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, String> {
+    db.licencia.validar()?;
     if input.items.is_empty() {
         return Err("El carrito está vacío".to_string());
     }

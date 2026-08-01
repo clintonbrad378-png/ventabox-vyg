@@ -25,6 +25,7 @@ pub struct WasteInput {
 
 #[tauri::command]
 pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEntry, String> {
+    db.licencia.validar()?;
     if input.cantidad <= 0.0 {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }

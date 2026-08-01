@@ -37,6 +37,7 @@ fn normalize_column(name: &str) -> String {
 
 #[tauri::command]
 pub fn importar_productos(db: State<Database>, ruta: String, destino: String) -> Result<ImportResult, String> {
+    db.licencia.validar()?;
     if destino != "general" && destino != "tienda" {
         return Err("El destino debe ser 'general' o 'tienda'".to_string());
     }

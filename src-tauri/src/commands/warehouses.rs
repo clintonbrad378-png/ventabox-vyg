@@ -44,6 +44,7 @@ pub fn listar_almacenes(db: State<Database>) -> Result<Vec<Warehouse>, String> {
 
 #[tauri::command]
 pub fn crear_almacen(db: State<Database>, nombre: String) -> Result<Warehouse, String> {
+    db.licencia.validar()?;
     if nombre.trim().is_empty() {
         return Err("El nombre del almacén es obligatorio".to_string());
     }
@@ -69,6 +70,7 @@ pub fn crear_almacen(db: State<Database>, nombre: String) -> Result<Warehouse, S
 
 #[tauri::command]
 pub fn eliminar_almacen(db: State<Database>, id: i64) -> Result<(), String> {
+    db.licencia.validar()?;
     db.with_transaction(|conn| {
         conn.execute("DELETE FROM warehouse_inventory WHERE warehouse_id=?1", rusqlite::params![id])
             .map_err(|e| e.to_string())?;
@@ -118,6 +120,7 @@ pub struct WarehouseTransferInput {
 
 #[tauri::command]
 pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInput) -> Result<String, String> {
+    db.licencia.validar()?;
     if input.cantidad <= 0.0 {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
@@ -201,6 +204,7 @@ pub struct WarehouseEntryInput {
 
 #[tauri::command]
 pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Result<String, String> {
+    db.licencia.validar()?;
     if input.cantidad <= 0.0 {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
@@ -304,6 +308,7 @@ pub struct WarehouseProductResult {
 
 #[tauri::command]
 pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: ProductInput) -> Result<WarehouseProductResult, String> {
+    db.licencia.validar()?;
     if input.nombre.trim().is_empty() {
         return Err("El nombre del producto es obligatorio".to_string());
     }
@@ -365,6 +370,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
 
 #[tauri::command]
 pub fn eliminar_producto_de_almacen(db: State<Database>, product_id: i64, warehouse_id: i64) -> Result<(), String> {
+    db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
@@ -403,6 +409,7 @@ pub fn eliminar_producto_de_almacen(db: State<Database>, product_id: i64, wareho
 
 #[tauri::command]
 pub fn descontinuar_sin_stock_almacen(db: State<Database>, warehouse_id: i64) -> Result<i64, String> {
+    db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
         let count: i64 = conn.query_row(
