@@ -121,10 +121,10 @@ pub struct WarehouseTransferInput {
 #[tauri::command]
 pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInput) -> Result<String, String> {
     db.licencia.validar()?;
-    if input.cantidad <= 0.0 {
+    if !(input.cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
-    if input.precio_venta <= 0.0 {
+    if !(input.precio_venta > 0.0) {
         return Err("El precio de venta debe ser mayor a 0".to_string());
     }
 
@@ -211,7 +211,7 @@ pub struct WarehouseEntryInput {
 #[tauri::command]
 pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Result<String, String> {
     db.licencia.validar()?;
-    if input.cantidad <= 0.0 {
+    if !(input.cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
 
@@ -318,10 +318,10 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
     if input.nombre.trim().is_empty() {
         return Err("El nombre del producto es obligatorio".to_string());
     }
-    if input.precio_unitario <= 0.0 {
+    if !(input.precio_unitario > 0.0) {
         return Err("El precio debe ser mayor a 0".to_string());
     }
-    if input.cantidad_general < 0.0 {
+    if !(input.cantidad_general >= 0.0) {
         return Err("La cantidad no puede ser negativa".to_string());
     }
     if input.unidad_medida.trim().is_empty() {

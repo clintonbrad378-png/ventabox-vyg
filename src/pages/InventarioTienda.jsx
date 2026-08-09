@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download, Package, List, Check } from "lucide-react";
+import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import {
   Button, Input, Select, Textarea, Modal, SectionCard,
@@ -110,12 +111,12 @@ export default function InventarioTienda() {
       error("Nombre, precio costo, precio venta y cantidad son obligatorios");
       return;
     }
-    const pc = parseFloat(precio_unitario);
-    const cant = parseFloat(cantidad);
-    const pv = parseFloat(precio_venta);
-    if (pc <= 0) { error("El precio costo debe ser mayor a 0"); return; }
-    if (pv <= 0) { error("El precio venta debe ser mayor a 0"); return; }
-    if (cant <= 0) { error("La cantidad debe ser mayor a 0"); return; }
+    const pc = parseNum(precio_unitario);
+    const cant = parseNum(cantidad);
+    const pv = parseNum(precio_venta);
+    if (!(pc > 0)) { error("El precio costo debe ser mayor a 0"); return; }
+    if (!(pv > 0)) { error("El precio venta debe ser mayor a 0"); return; }
+    if (!(cant > 0)) { error("La cantidad debe ser mayor a 0"); return; }
 
     try {
       const prod = await invoke("crear_producto", {
@@ -126,10 +127,10 @@ export default function InventarioTienda() {
           precio_unitario: pc,
           cantidad_general: cant,
           unidad_medida,
-          stock_minimo: stock_minimo ? parseFloat(stock_minimo) : null,
+          stock_minimo: stock_minimo ? parseNum(stock_minimo) : null,
         },
       });
-      const sm = stock_minimo ? parseFloat(stock_minimo) : null;
+      const sm = stock_minimo ? parseNum(stock_minimo) : null;
       await invoke("transferir_a_tienda", {
         input: {
           product_id: prod.id,
@@ -172,24 +173,24 @@ export default function InventarioTienda() {
     if (!transfer.product_id || !transfer.cantidad || !transfer.precio_venta) return;
     try {
       if (origenId) {
-        const sm = transfer.stock_minimo ? parseFloat(transfer.stock_minimo) : null;
+        const sm = transfer.stock_minimo ? parseNum(transfer.stock_minimo) : null;
         await invoke("transferir_desde_almacen", {
           input: {
             warehouse_id: parseInt(origenId),
             product_id: parseInt(transfer.product_id),
-            cantidad: parseFloat(transfer.cantidad),
-            precio_venta: parseFloat(transfer.precio_venta),
+            cantidad: parseNum(transfer.cantidad),
+            precio_venta: parseNum(transfer.precio_venta),
             stock_minimo: sm,
           },
         });
         success("Producto transferido desde el almacén");
       } else {
-        const sm = transfer.stock_minimo ? parseFloat(transfer.stock_minimo) : null;
+        const sm = transfer.stock_minimo ? parseNum(transfer.stock_minimo) : null;
         await invoke("transferir_a_tienda", {
           input: {
             product_id: parseInt(transfer.product_id),
-            cantidad: parseFloat(transfer.cantidad),
-            precio_venta: parseFloat(transfer.precio_venta),
+            cantidad: parseNum(transfer.cantidad),
+            precio_venta: parseNum(transfer.precio_venta),
             stock_minimo: sm,
           },
         });
@@ -267,10 +268,15 @@ export default function InventarioTienda() {
   }
 
   async function guardarAjuste() {
+    const nuevaCant = parseNum(ajusteCant);
+    if (!(nuevaCant >= 0)) {
+      error("Ingresa una cantidad válida (puede ser 0 o decimal)");
+      return;
+    }
     try {
-      const pv = ajustePrecio.trim() ? parseFloat(ajustePrecio) : undefined;
-      const sm = ajusteStockMin.trim() ? parseFloat(ajusteStockMin) : null;
-      await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: parseFloat(ajusteCant), precioVenta: pv, stockMinimo: sm });
+      const pv = ajustePrecio.trim() ? parseNum(ajustePrecio) : undefined;
+      const sm = ajusteStockMin.trim() ? parseNum(ajusteStockMin) : null;
+      await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: nuevaCant, precioVenta: pv, stockMinimo: sm });
       success("Stock ajustado correctamente");
       setShowAjuste(null);
       cargar();

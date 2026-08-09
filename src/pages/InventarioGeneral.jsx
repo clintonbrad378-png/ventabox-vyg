@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Plus, Pencil, Search, List, Trash2, RefreshCw, Package, Printer, Download } from "lucide-react";
+import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import {
   Button, Input, Select, Textarea, Modal, SectionCard,
@@ -112,10 +113,10 @@ export default function InventarioGeneral() {
       error("Nombre y precio son obligatorios");
       return;
     }
-    const precio = parseFloat(form.precio_unitario);
-    const cantidad = parseFloat(form.cantidad_general) || 0;
-    if (precio <= 0) { error("El precio debe ser mayor a 0"); return; }
-    if (cantidad < 0) { error("La cantidad no puede ser negativa"); return; }
+    const precio = parseNum(form.precio_unitario);
+    const cantidad = parseNum(form.cantidad_general) || 0;
+    if (!(precio > 0)) { error("El precio debe ser mayor a 0"); return; }
+    if (!(cantidad >= 0)) { error("La cantidad no puede ser negativa"); return; }
 
     const input = {
       nombre: form.nombre.trim(),
@@ -124,7 +125,7 @@ export default function InventarioGeneral() {
       precio_unitario: precio,
       cantidad_general: cantidad,
       unidad_medida: form.unidad_medida,
-      stock_minimo: form.stock_minimo ? parseFloat(form.stock_minimo) : null,
+      stock_minimo: form.stock_minimo ? parseNum(form.stock_minimo) : null,
     };
 
     try {

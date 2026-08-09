@@ -4,6 +4,7 @@ import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Prin
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { Button, Input, Select, SectionCard, Badge, Modal } from "../components/ui";
+import { parseNum, redondear } from "../utils/numbers";
 
 function calcularPago(total, limite, modo) {
   if (modo === "efectivo") {
@@ -44,6 +45,7 @@ export default function Ventas() {
   const [showQrModal, setShowQrModal] = useState(false);
   const busquedaRef = useRef(null);
   const processingRef = useRef(false);
+  const [cantDraft, setCantDraft] = useState({});
 
   const total = carrito.reduce((sum, p) => sum + (p.precio_unitario ?? 0) * (p.cantidad ?? 0), 0);
   const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago), [total, transferenciaLimite, modoPago]);
@@ -110,25 +112,51 @@ export default function Ventas() {
       if (existe) {
         if (existe.cantidad >= item.cantidad) return prev;
         return prev.map((p) =>
-          p.product_id === item.product_id ? { ...p, cantidad: p.cantidad + 1 } : p
+          p.product_id === item.product_id ? { ...p, cantidad: redondear(p.cantidad + 1) } : p
         );
       }
       return [...prev, {
         product_id: item.product_id, nombre: item.nombre, cantidad: 1,
         precio_unitario: item.precio_venta ?? 0, stock: item.cantidad ?? 0,
+        unidad_medida: item.unidad_medida ?? "",
       }];
     });
   }
 
   function cambiarCant(id, delta) {
+    setCantDraft((prev) => {
+      const { [id]: _drop, ...resto } = prev;
+      return resto;
+    });
     setCarrito((prev) =>
       prev.map((p) => {
         if (p.product_id !== id) return p;
-        const nueva = p.cantidad + delta;
+        const nueva = redondear(p.cantidad + delta);
         if (nueva <= 0) return null;
         if (nueva > p.stock) return p;
         return { ...p, cantidad: nueva };
       }).filter(Boolean)
+    );
+  }
+
+  function fijarCantidad(id) {
+    const draft = cantDraft[id];
+    setCantDraft((prev) => {
+      const { [id]: _drop, ...resto } = prev;
+      return resto;
+    });
+    if (draft === undefined || draft === "") return;
+    const n = redondear(parseNum(draft));
+    if (!(n > 0)) return;
+    const prod = carrito.find((p) => p.product_id === id);
+    if (prod && n > prod.stock) {
+      error(`Stock insuficiente de '${prod.nombre}': disponible ${prod.stock} ${prod.unidad_medida || ""}`);
+      return;
+    }
+    setCarrito((prev) =>
+      prev.map((p) =>
+        p.product_id === id ? { ...p, cantidad: n } : p
+      )
     );
   }
 
@@ -317,7 +345,21 @@ export default function Ventas() {
                   >
                     <Minus size={10} strokeWidth={1.5} />
                   </Button>
-                  <span className="font-mono text-sm w-6 text-center">{p.cantidad}</span>
+                  <input
+                    value={cantDraft[p.product_id] !== undefined ? cantDraft[p.product_id] : p.cantidad}
+                    onChange={(e) => setCantDraft((prev) => ({ ...prev, [p.product_id]: e.target.value }))}
+                    onBlur={() => fijarCantidad(p.product_id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        fijarCantidad(p.product_id);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    inputMode="decimal"
+                    className="font-mono text-sm w-16 text-center bg-surface-800/60 border border-surface-600 rounded-lg py-0.5 px-1 text-surface-50 focus:border-primary-500 focus:outline-none"
+                    aria-label="Cantidad"
+                  />
                   <Button
                     variant="ghost"
                     size="icon"

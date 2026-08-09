@@ -98,10 +98,10 @@ pub fn listar_inventario_tienda(db: State<Database>) -> Result<Vec<StoreItem>, S
 #[tauri::command]
 pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<StoreItem, String> {
     db.licencia.validar()?;
-    if input.cantidad <= 0.0 {
+    if !(input.cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
-    if input.precio_venta <= 0.0 {
+    if !(input.precio_venta > 0.0) {
         return Err("El precio de venta debe ser mayor a 0".to_string());
     }
 
@@ -183,11 +183,11 @@ pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<
 #[tauri::command]
 pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_venta: Option<f64>, stock_minimo: Option<f64>) -> Result<StoreItem, String> {
     db.licencia.validar()?;
-    if cantidad < 0.0 {
+    if !(cantidad >= 0.0) {
         return Err("La cantidad no puede ser negativa".to_string());
     }
     if let Some(pv) = precio_venta {
-        if pv <= 0.0 {
+        if !(pv > 0.0) {
             return Err("El precio de venta debe ser mayor a 0".to_string());
         }
     }
@@ -278,10 +278,10 @@ pub struct StoreEntryInput {
 #[tauri::command]
 pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<String, String> {
     db.licencia.validar()?;
-    if input.cantidad <= 0.0 {
+    if !(input.cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
-    if input.precio_venta <= 0.0 {
+    if !(input.precio_venta > 0.0) {
         return Err("El precio de venta debe ser mayor a 0".to_string());
     }
 
@@ -342,7 +342,7 @@ pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<St
 #[tauri::command]
 pub fn entrar_producto(db: State<Database>, input: EntryInput) -> Result<String, String> {
     db.licencia.validar()?;
-    if input.cantidad <= 0.0 {
+    if !(input.cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
 

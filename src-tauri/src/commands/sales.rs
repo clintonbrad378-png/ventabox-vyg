@@ -63,7 +63,7 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         let mut sale_items_data: Vec<(i64, f64, f64, f64, f64, f64, String)> = Vec::new();
 
         for item in &input.items {
-            if item.cantidad <= 0.0 {
+            if !(item.cantidad > 0.0) {
                 return Err("La cantidad debe ser mayor a 0".to_string());
             }
 
@@ -93,10 +93,10 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         let monto_transferencia = input.monto_transferencia.unwrap_or(0.0);
         let monto_efectivo = input.monto_efectivo.unwrap_or(total);
 
-        if monto_transferencia < 0.0 {
+        if !(monto_transferencia >= 0.0) {
             return Err("El monto de transferencia no puede ser negativo".to_string());
         }
-        if monto_efectivo < 0.0 {
+        if !(monto_efectivo >= 0.0) {
             return Err("El monto en efectivo no puede ser negativo".to_string());
         }
 

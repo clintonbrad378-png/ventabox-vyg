@@ -89,7 +89,7 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
             continue;
         }
 
-        let precio: f64 = match precio_raw.parse() {
+        let precio: f64 = match precio_raw.trim().replace(',', ".").parse() {
             Ok(v) if v > 0.0 => v,
             _ => { errors.push(format!("Fila {}: precio_unitario inválido '{}'", fila, precio_raw)); continue; }
         };
@@ -115,12 +115,12 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
 
         let cantidad: f64 = col_map.get("cantidad")
             .and_then(|k| row.get(*k))
-            .and_then(|s| s.trim().parse().ok())
+            .and_then(|s| s.trim().replace(',', ".").parse().ok())
             .unwrap_or(0.0);
 
         let stock_minimo: f64 = col_map.get("stock_minimo")
             .and_then(|k| row.get(*k))
-            .and_then(|s| s.trim().parse().ok())
+            .and_then(|s| s.trim().replace(',', ".").parse().ok())
             .unwrap_or(0.0);
 
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -141,7 +141,7 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
         if destino == "tienda" {
             let precio_venta_header = col_map.get("precio_venta").unwrap();
             let pv_raw = row.get(*precio_venta_header).map(|s| s.trim()).unwrap_or("");
-            let precio_venta: f64 = match pv_raw.parse() {
+            let precio_venta: f64 = match pv_raw.trim().replace(',', ".").parse() {
                 Ok(v) if v > 0.0 => v,
                 _ => { errors.push(format!("Fila {}: precio_venta inválido '{}'", fila, pv_raw)); continue; }
             };

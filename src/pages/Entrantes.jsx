@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search, Trash2 } from "lucide-react";
+import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import {
   Button, Input, Select, SectionCard,
@@ -93,8 +94,8 @@ export default function Entrantes() {
       error("El producto seleccionado ya no está disponible. Vuelve a seleccionarlo.");
       return;
     }
-    const cant = parseFloat(cantidad);
-    if (cant <= 0) {
+    const cant = parseNum(cantidad);
+    if (!(cant > 0)) {
       error("La cantidad debe ser mayor a 0");
       return;
     }
@@ -104,7 +105,7 @@ export default function Entrantes() {
     }
     setEntrando(true);
     try {
-      const costo = nuevoCosto ? parseFloat(nuevoCosto) : null;
+      const costo = nuevoCosto ? parseNum(nuevoCosto) : null;
       if (destino && destino !== DESTINO_TIENDA) {
         const warehouseId = parseWarehouseId(destino);
         if (!warehouseId) {
@@ -117,7 +118,7 @@ export default function Entrantes() {
         success(res);
       } else if (esTienda) {
         const res = await invoke("entrar_a_tienda", {
-          input: { product_id: prod.id, cantidad: cant, precio_venta: parseFloat(precioVenta), nuevo_costo: costo },
+          input: { product_id: prod.id, cantidad: cant, precio_venta: parseNum(precioVenta), nuevo_costo: costo },
         });
         success(res);
       } else {

@@ -41,10 +41,10 @@ fn validate_product_input(input: &ProductInput) -> Result<(), String> {
     if input.nombre.trim().is_empty() {
         return Err("El nombre del producto es obligatorio".to_string());
     }
-    if input.precio_unitario <= 0.0 {
+    if !(input.precio_unitario > 0.0) {
         return Err("El precio debe ser mayor a 0".to_string());
     }
-    if input.cantidad_general < 0.0 {
+    if !(input.cantidad_general >= 0.0) {
         return Err("La cantidad no puede ser negativa".to_string());
     }
     if input.unidad_medida.trim().is_empty() {

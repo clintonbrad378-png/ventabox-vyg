@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Trash2, RefreshCw, Archive, Printer, Download } from "lucide-react";
+import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { Button, Input, Select, Modal, Badge } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -118,8 +119,8 @@ export default function Merma() {
 
   async function registrar() {
     if (!form.product_id || !form.cantidad || registrandoRef.current) return;
-    const cant = parseFloat(form.cantidad);
-    if (cant <= 0) { error("La cantidad debe ser mayor a 0"); return; }
+    const cant = parseNum(form.cantidad);
+    if (!(cant > 0)) { error("La cantidad debe ser mayor a 0"); return; }
     registrandoRef.current = true;
     setRegistrando(true);
     try {
