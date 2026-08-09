@@ -45,13 +45,52 @@ impl Database {
 
     /// Si existía la base de datos con el nombre anterior (`ventaboxinventary.db`),
     /// la copia a `ventaboxinventory.db` para no perder datos de instalaciones viejas.
+    ///
+    /// Busca en dos ubicaciones: el directorio actual (desarrollos locales) y el
+    /// directorio del identifier anterior (`com.jrr.ventaboxinventary`, instalaciones
+    /// existentes). Al migrar también copia los archivos WAL/SHM asociados y, si la
+    /// base venía del directorio anterior, la licencia activa para no invalidarla.
     fn migrar_db_legacy(app_dir: &std::path::Path, db_path: &std::path::Path) {
         if db_path.exists() {
             return;
         }
-        let legacy = app_dir.join("ventaboxinventary.db");
-        if legacy.exists() {
-            std::fs::copy(&legacy, db_path).ok();
+
+        let legacy_dir = std::path::PathBuf::from("com.jrr.ventaboxinventary");
+        let legacy_mismo_dir = app_dir.join("ventaboxinventary.db");
+        let legacy_anterior_dir = app_dir.parent().map(|p| p.join(&legacy_dir).join("ventaboxinventary.db"));
+
+        let src = if legacy_mismo_dir.exists() {
+            Some(legacy_mismo_dir)
+        } else {
+            legacy_anterior_dir.filter(|p| p.exists())
+        };
+        let Some(src) = src else {
+            return;
+        };
+
+        if let Err(e) = std::fs::copy(&src, db_path) {
+            eprintln!("No se pudo migrar la base de datos anterior: {}", e);
+            return;
+        }
+
+        for ext in ["-wal", "-shm"] {
+            let s = std::path::PathBuf::from(format!("{}{}", src.display(), ext));
+            if s.exists() {
+                let d = std::path::PathBuf::from(format!("{}{}", db_path.display(), ext));
+                std::fs::copy(&s, &d).ok();
+            }
+        }
+
+        let viene_del_dir_anterior = app_dir.parent().map(|p| p.join(&legacy_dir)) == src.parent().map(|p| p.to_path_buf());
+        if viene_del_dir_anterior {
+            if let Some(old_dir) = src.parent() {
+                for nombre in ["licencia.lic", ".license_state"] {
+                    let destino = app_dir.join(nombre);
+                    if !destino.exists() {
+                        std::fs::copy(old_dir.join(nombre), &destino).ok();
+                    }
+                }
+            }
         }
     }
 
@@ -369,5 +408,66 @@ impl Database {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_dir(nombre: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vb_mig_{}_{}", nombre, std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn migra_db_legacy_del_mismo_directorio() {
+        let dir = temp_dir("mismo");
+        let legacy = dir.join("ventaboxinventary.db");
+        fs::write(&legacy, b"datos viejos").unwrap();
+        fs::write(format!("{}-wal", legacy.display()), b"wal").unwrap();
+
+        let nuevo = dir.join("ventaboxinventory.db");
+        Database::migrar_db_legacy(&dir, &nuevo);
+
+        assert_eq!(fs::read(&nuevo).unwrap(), b"datos viejos");
+        assert_eq!(fs::read(format!("{}-wal", nuevo.display())).unwrap(), b"wal");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migra_db_legacy_del_directorio_del_identifier_anterior() {
+        let raiz = temp_dir("anterior");
+        let antiguo = raiz.join("com.jrr.ventaboxinventary");
+        fs::create_dir_all(&antiguo).unwrap();
+        fs::write(antiguo.join("ventaboxinventary.db"), b"db antigua").unwrap();
+        fs::write(antiguo.join("licencia.lic"), b"licencia valida").unwrap();
+        fs::write(antiguo.join(".license_state"), b"estado").unwrap();
+
+        let nuevo_dir = raiz.join("com.jrr.ventaboxinventory");
+        fs::create_dir_all(&nuevo_dir).unwrap();
+        let nuevo = nuevo_dir.join("ventaboxinventory.db");
+        Database::migrar_db_legacy(&nuevo_dir, &nuevo);
+
+        assert_eq!(fs::read(&nuevo).unwrap(), b"db antigua");
+        assert_eq!(fs::read(nuevo_dir.join("licencia.lic")).unwrap(), b"licencia valida");
+        assert_eq!(fs::read(nuevo_dir.join(".license_state")).unwrap(), b"estado");
+        fs::remove_dir_all(&raiz).ok();
+    }
+
+    #[test]
+    fn no_migra_si_ya_existe_la_db_nueva() {
+        let dir = temp_dir("existente");
+        fs::write(dir.join("ventaboxinventory.db"), b"nueva").unwrap();
+        fs::write(dir.join("ventaboxinventary.db"), b"vieja").unwrap();
+
+        let nuevo = dir.join("ventaboxinventory.db");
+        Database::migrar_db_legacy(&dir, &nuevo);
+
+        assert_eq!(fs::read(&nuevo).unwrap(), b"nueva");
+        fs::remove_dir_all(&dir).ok();
     }
 }
