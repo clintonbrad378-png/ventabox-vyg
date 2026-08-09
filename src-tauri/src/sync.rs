@@ -340,6 +340,16 @@ fn borrar_historial_local(
     Ok((items, sales, movements, waste, closures))
 }
 
+/// Extrae el total EXACTO de filas afectadas del header `Content-Range` de
+/// PostgREST (formato `"0-999/1234"`, el total va después de la última `/`).
+/// Si el header falta o es ilegible devuelve 0.
+fn total_desde_content_range(content_range: Option<&str>) -> usize {
+    content_range
+        .and_then(|h| h.rsplit('/').next())
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
 fn now_epoch() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -517,20 +527,28 @@ impl SupabaseApi {
     }
 
     /// Borra todas las filas de una tabla en la nube que cumplen `filtro` y
-    /// devuelve cuántas eran.
+    /// devuelve cuántas eran. El conteo es EXACTO: se pide `count=exact` y se
+    /// lee el total real del header `Content-Range` (formato `"0-999/1234"`),
+    /// no las filas devueltas (que PostgREST limita a 1000 por petición).
     fn delete_all(&self, tabla: &str, filtro: &str) -> Result<usize, String> {
         let url = format!("{}/rest/v1/{}{}", self.base, tabla, filtro);
         let resp = Self::agent()
             .delete(&url)
             .set("apikey", &self.service_key)
             .set("Authorization", &format!("Bearer {}", self.service_key))
-            .set("Prefer", "return=representation")
+            .set("Prefer", "return=representation,count=exact")
             .call()
             .map_err(|e| format!("HTTP {}", e))?;
         let status = resp.status();
         if !(200..300).contains(&status) {
             return Err(format!("status {}", status));
         }
+
+        let total = total_desde_content_range(resp.header("Content-Range"));
+        if total > 0 {
+            return Ok(total);
+        }
+        // Fallback: si el header no viene, se cuenta lo devuelto (aprox. si hubiera >1000).
         let body = resp.into_string().unwrap_or_default();
         let n = serde_json::from_str::<Vec<Value>>(&body)
             .map(|rows| rows.len())
@@ -671,5 +689,15 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
             .unwrap();
         assert_eq!(restantes, 0);
+    }
+
+    #[test]
+    fn total_desde_content_range_extrae_el_total_exacto() {
+        assert_eq!(total_desde_content_range(Some("0-999/1234")), 1234);
+        assert_eq!(total_desde_content_range(Some("0-0/0")), 0);
+        assert_eq!(total_desde_content_range(Some("0-999/999999")), 999999);
+        assert_eq!(total_desde_content_range(Some("*/0")), 0);
+        assert_eq!(total_desde_content_range(None), 0);
+        assert_eq!(total_desde_content_range(Some("sin-formato")), 0);
     }
 }
