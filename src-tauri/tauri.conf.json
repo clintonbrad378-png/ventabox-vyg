@@ -39,6 +39,23 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "windows": {}
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SpanishInternational"],
+        "displayLanguageSelector": false,
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "startMenuFolder": "VentaBox Inventario",
+        "launchMode": "backgroundTask",
+        "shortcut": true,
+        "uninstallDisplayName": "VentaBox Inventario"
+      }
+    }
   }
 }

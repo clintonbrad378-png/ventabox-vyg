@@ -2,11 +2,6 @@ name: Build Windows
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Versión a compilar (ej: v0.1.0)'
-        required: true
-        default: 'v0.1.0'
 
 jobs:
   build-windows:
@@ -35,13 +30,14 @@ jobs:
       - name: Instalar dependencias frontend
         run: npm install
 
-      - name: Compilar app Tauri
+      - name: Compilar app Tauri v2 y publicar release
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.event.inputs.version }}
-          releaseName: 'VentaBox ${{ github.event.inputs.version }}'
-          releaseBody: 'Build generado manualmente desde GitHub Actions.'
+          tagName: 'v__VERSION__'
+          releaseName: 'VentaBox v__VERSION__'
+          releaseBody: 'Build generado manualmente desde GitHub Actions (NSIS, v1.0+).'
           releaseDraft: true
           prerelease: false
+          uploadWorkflowArtifacts: true
