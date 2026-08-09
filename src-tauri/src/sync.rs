@@ -109,7 +109,7 @@ pub fn new_manager(app_dir: PathBuf, db: &Database) -> SyncManager {
         inner: Arc::new(SyncInner {
             config: Mutex::new(cfg),
             status: Mutex::new(SyncStatus::default()),
-            db_path: app_dir.join("ventaboxinventary.db"),
+            db_path: app_dir.join("ventaboxinventory.db"),
             syncing: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             last_run_epoch: AtomicI64::new(0),

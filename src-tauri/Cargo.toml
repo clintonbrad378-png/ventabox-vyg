@@ -1,12 +1,12 @@
 [package]
-name = "ventaboxinventary"
+name = "ventaboxinventory"
 version = "1.0.0"
 description = "Sistema de ventas e inventario"
 authors = ["JR Programs"]
 edition = "2021"
 
 [lib]
-name = "ventaboxinventary_lib"
+name = "ventaboxinventory_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [profile.release]

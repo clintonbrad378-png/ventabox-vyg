@@ -30,7 +30,8 @@ pub struct Database {
 impl Database {
     pub fn new(app_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&app_dir).ok();
-        let db_path = app_dir.join("ventaboxinventary.db");
+        let db_path = app_dir.join("ventaboxinventory.db");
+        Self::migrar_db_legacy(&app_dir, &db_path);
 
         let conn = Self::open_or_recreate(&db_path)?;
         let db = Database {
@@ -40,6 +41,18 @@ impl Database {
         db.initialize()?;
         db.migrate()?;
         Ok(db)
+    }
+
+    /// Si existía la base de datos con el nombre anterior (`ventaboxinventary.db`),
+    /// la copia a `ventaboxinventory.db` para no perder datos de instalaciones viejas.
+    fn migrar_db_legacy(app_dir: &std::path::Path, db_path: &std::path::Path) {
+        if db_path.exists() {
+            return;
+        }
+        let legacy = app_dir.join("ventaboxinventary.db");
+        if legacy.exists() {
+            std::fs::copy(&legacy, db_path).ok();
+        }
     }
 
     fn open_or_recreate(db_path: &std::path::Path) -> Result<Connection> {

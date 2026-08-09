@@ -132,7 +132,7 @@ VentaBox-test-main/
 
 ## 3. ESQUEMA DE BASE DE DATOS (SQLite)
 
-La base de datos se almacena como `ventaboxinventary.db` en el directorio de datos de la aplicación Tauri.
+La base de datos se almacena como `ventaboxinventory.db` en el directorio de datos de la aplicación Tauri.
 
 ### Tabla: `products` — Catálogo maestro de productos
 
