@@ -213,6 +213,7 @@ export default function Dashboard() {
     { key: "bajo_stock_tienda", label: "Stock Bajo (Tienda)", icon: AlertTriangle, variant: "danger" },
     { key: "vendido_hoy", label: "Vendido Hoy", icon: DollarSign, variant: "success", disabled: data?.dia_cerrado },
     { key: "ganancias_hoy", label: "Ganancias de Hoy", icon: TrendingUp, variant: "success", disabled: data?.dia_cerrado },
+    
   ];
 
   return (

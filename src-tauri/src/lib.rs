@@ -3,8 +3,10 @@ mod commands;
 mod fingerprint;
 mod license;
 mod pdf;
+mod sync;
 
 use database::Database;
+use sync::{new_manager, spawn_scheduler};
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -14,8 +16,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app_dir = app.path().app_data_dir().expect("failed to get app data dir");
-            let db = Database::new(app_dir).expect("failed to initialize database");
+            let db = Database::new(app_dir.clone()).expect("failed to initialize database");
+            let sync_manager = new_manager(app_dir, &db);
+            spawn_scheduler(sync_manager.clone());
             app.manage(db);
+            app.manage(sync_manager);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -77,6 +82,15 @@ pub fn run() {
             commands::qr_image::save_qr_image,
             commands::qr_image::get_qr_image,
             commands::qr_image::delete_qr_image,
+            commands::sync::sync_status,
+            commands::sync::sync_configure,
+            commands::sync::sync_set_enabled,
+            commands::sync::sync_set_interval,
+            commands::sync::sync_now,
+            commands::sync::sync_limpiar_historial,
+            commands::sync::remote_set_pin,
+            commands::sync::get_panel_url,
+            commands::sync::set_panel_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

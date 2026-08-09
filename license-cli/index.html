@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Generador de Licencia</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      margin: 20px;
+    }
+    button {
+      margin: 5px 0;
+    }
+    pre {
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <h1>Generador de Licencia</h1>
+  <form id="claveForm">
+    <label for="generarClaves">Generar Claves</label>
+    <button type="button" onclick="generateKeys()">Generar</button>
+  </form>
+  <form id="licenciaForm">
+    <label for="cliente">Cliente:</label>
+    <input type="text" id="cliente" required>
+    <label for="fingerprint">Fingerprint:</label>
+    <input type="text" id="fingerprint" required>
+    <label for="dias">Días de Validez:</label>
+    <input type="number" id="dias" value="365">
+    <label for="salida">Archivo de Salida:</label>
+    <input type="text" id="salida" value="licencia.json">
+    <button type="button" onclick="generateLicense()">Generar</button>
+  </form>
+  <pre id="output"></pre>
+
+  <script>
+    const scriptPath = '/data/local/tmp/index.mjs';
+    const scriptUrl = `file://${scriptPath}`;
+
+    async function generateKeys() {
+      try {
+        const response = await fetch(scriptUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            command: 'generar-claves',
+          }),
+        });
+        const data = await response.json();
+        document.getElementById('output').innerText = JSON.stringify(data, null, 2);
+      } catch (error) {
+        console.error('Error generando claves:', error);
+      }
+    }
+
+    async function generateLicense() {
+      try {
+        const cliente = document.getElementById('cliente').value;
+        const fingerprint = document.getElementById('fingerprint').value;
+        const dias = document.getElementById('dias').value;
+        const salida = document.getElementById('salida').value || 'licencia.json';
+
+        const hoy = new Date();
+        const expira = new Date(hoy);
+        expira.setDate(expira.getDate() + dias);
+
+        const data = {
+          cliente,
+          fingerprint,
+          emitida: hoy.toISOString().split('T')[0],
+          expira: expira.toISOString().split('T')[0],
+          features: ['inventario', 'reportes'],
+        };
+
+        const signature = crypto.sign(null, Buffer.from(JSON.stringify(data)), privateKey);
+
+        const licencia = { data, signature: signature.toString('base64') };
+
+        fs.writeFileSync(salida, JSON.stringify(licencia, null, 2));
+        document.getElementById('output').innerText = `Licencia generada en ${salida}`;
+      } catch (error) {
+        console.error('Error generando licencia:', error);
+      }
+    }
+
+    const privateKey = await getPrivateKey();
+
+    async function getPrivateKey() {
+      try {
+        const privateB64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsText('private_key.txt');
+        });
+        const seed = Buffer.from(privateB64, 'base64');
+        const pkcs8 = Buffer.concat([
+          Buffer.from('302e020100300506032b657004220420', 'hex'),
+          seed,
+        ]);
+        return crypto.createPrivateKey({ key: pkcs8, format: 'der', type: 'pkcs8' });
+      } catch (error) {
+        console.error('Error cargando clave privada:', error);
+        throw error;
+      }
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+project_id = "blgdawgldvokfnfhmeqe"
+
+# El panel web valida la sesión con PIN dentro de la función,
+# así que el gate de JWT de la plataforma debe estar desactivado.
+# (El dashboard lo vuelve a activar al redesplegar; este archivo lo previene.)
+[functions.consulta]
+verify_jwt = false
