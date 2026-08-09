@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Globe, Lock, Unlock, Eye, EyeOff, Cloud, RefreshCw, CheckCircle2, AlertCircle, Trash2, KeyRound, QrCode } from "lucide-react";
+import { Globe, Lock, Eye, EyeOff, Cloud, RefreshCw, CheckCircle2, AlertCircle, Trash2, KeyRound, QrCode } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { useToast } from "@hooks/useToast";
 import { useAuth } from "../../context/AuthContext";
