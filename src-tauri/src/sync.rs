@@ -91,8 +91,8 @@ pub fn write_config(conn: &Connection, key: &str, value: &str) -> Result<(), Str
 }
 
 pub fn load_config(db: &Database) -> SyncConfig {
-    let lock = || db.conn.lock().map_err(|e| e.to_string());
-    let get = |key: &str| lock().ok().and_then(|c| read_config(&c, key));
+    let conn = db.conn.lock().map_err(|e| e.to_string());
+    let get = |key: &str| conn.as_ref().ok().and_then(|c| read_config(c, key));
     SyncConfig {
         url: get(CONFIG_KEY_URL).unwrap_or_default(),
         service_key: get(CONFIG_KEY_SERVICE).unwrap_or_default(),

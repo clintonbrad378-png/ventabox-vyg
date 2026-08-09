@@ -171,16 +171,17 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
 #[tauri::command]
 pub fn cerrar_dia(db: State<Database>) -> Result<(), String> {
     db.licencia.validar()?;
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let hoy = Local::now().format("%Y-%m-%d").to_string();
-    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| {
+        let hoy = Local::now().format("%Y-%m-%d").to_string();
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-    conn.execute(
-        "INSERT OR IGNORE INTO day_closures (fecha, created_at) VALUES (?1, ?2)",
-        rusqlite::params![hoy, now],
-    ).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO day_closures (fecha, created_at) VALUES (?1, ?2)",
+            rusqlite::params![hoy, now],
+        ).map_err(|e| e.to_string())?;
 
-    Ok(())
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -216,10 +217,30 @@ pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
             };
 
             for (product_id, cantidad) in &items {
-                conn.execute(
+                let updated = conn.execute(
                     "UPDATE store_inventory SET cantidad = cantidad + ?1, updated_at = ?2 WHERE product_id = ?3",
                     rusqlite::params![cantidad, now, product_id],
                 ).map_err(|e| e.to_string())?;
+
+                if updated == 0 {
+                    let inserted = conn.execute(
+                        "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                         SELECT ?1, ?2, 0, p.precio_unitario, p.unidad_medida, ?3, ''
+                         FROM products p WHERE p.id = ?1",
+                        rusqlite::params![product_id, cantidad, now],
+                    ).map_err(|e| e.to_string())?;
+
+                    if inserted == 0 {
+                        let desc = format!(
+                            "No se pudo restaurar stock del producto #{} al resetear ventas (ya no existe en el inventario)",
+                            product_id
+                        );
+                        conn.execute(
+                            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, created_at) VALUES ('warning', ?1, ?2, ?3, ?4)",
+                            rusqlite::params![desc, product_id, cantidad, now],
+                        ).map_err(|e| e.to_string())?;
+                    }
+                }
             }
 
             conn.execute(

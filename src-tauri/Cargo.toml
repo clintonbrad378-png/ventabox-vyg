@@ -2,7 +2,7 @@
 name = "ventaboxinventary"
 version = "1.0.0"
 description = "Sistema de ventas e inventario"
-authors = ["you"]
+authors = ["JR Programs"]
 edition = "2021"
 
 [lib]

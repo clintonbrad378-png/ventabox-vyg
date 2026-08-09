@@ -40,9 +40,8 @@ pub struct GeneralInventoryItem {
 pub fn listar_inventario_general_disponible(db: State<Database>) -> Result<Vec<GeneralInventoryItem>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT p.id, COALESCE(si.id, 0), p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
+        "SELECT p.id, p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
          FROM products p
-         LEFT JOIN store_inventory si ON si.product_id = p.id
          WHERE p.activo = 1 AND p.cantidad_general > 0
          ORDER BY p.nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
@@ -50,10 +49,10 @@ pub fn listar_inventario_general_disponible(db: State<Database>) -> Result<Vec<G
         Ok(GeneralInventoryItem {
             id: row.get(0)?,
             product_id: row.get(0)?,
-            nombre: row.get(2)?,
-            cantidad_general: row.get(3)?,
-            unidad_medida: row.get(4)?,
-            precio_unitario: row.get(5)?,
+            nombre: row.get(1)?,
+            cantidad_general: row.get(2)?,
+            unidad_medida: row.get(3)?,
+            precio_unitario: row.get(4)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
