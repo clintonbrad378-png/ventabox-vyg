@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText } from "lucide-react";
 import { useToast } from "@hooks/useToast";
@@ -18,6 +18,7 @@ export default function HistorialVentas() {
   const [printing, setPrinting] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [ventasPorDia, setVentasPorDia] = useState({});
+  const cargaToken = useRef(0);
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -41,6 +42,7 @@ export default function HistorialVentas() {
   };
 
   async function printPreview() {
+    const token = ++cargaToken.current;
     setShowPrintPreview(true);
     try {
       const entries = await Promise.all(
@@ -49,9 +51,12 @@ export default function HistorialVentas() {
           return [d.fecha, ventas];
         })
       );
+      if (token !== cargaToken.current) return;
       setVentasPorDia(Object.fromEntries(entries));
     } catch (e) {
+      if (token !== cargaToken.current) return;
       error(String(e));
+      setShowPrintPreview(false);
     }
   }
 
@@ -265,7 +270,7 @@ export default function HistorialVentas() {
                     variant="ghost"
                     size="sm"
                     icon={Printer}
-                    onClick={async (e) => { e.stopPropagation(); try { const v = await invoke("listar_ventas_del_dia", { fecha: d.fecha }); setVentasPorDia(prev => ({ ...prev, [d.fecha]: v })); setShowDayPrint(d); } catch (e) { error(String(e)); } }}
+                    onClick={async (e) => { e.stopPropagation(); const token = ++cargaToken.current; try { const v = await invoke("listar_ventas_del_dia", { fecha: d.fecha }); if (token === cargaToken.current) { setVentasPorDia(prev => ({ ...prev, [d.fecha]: v })); setShowDayPrint(d); } } catch (e) { error(String(e)); } }}
                     aria-label="Imprimir día"
                   >
                     Imprimir

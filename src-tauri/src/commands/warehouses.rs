@@ -169,9 +169,15 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
 
         if let Some((inv_id, cant_actual)) = existing {
             conn.execute(
-                "UPDATE store_inventory SET cantidad=?1, updated_at=?2, origen_almacen=?3 WHERE id=?4",
-                rusqlite::params![cant_actual + input.cantidad, now, nombre_almacen, inv_id],
+                "UPDATE store_inventory SET cantidad=?1, precio_venta=?2, updated_at=?3, origen_almacen=?4 WHERE id=?5",
+                rusqlite::params![cant_actual + input.cantidad, input.precio_venta, now, nombre_almacen, inv_id],
             ).map_err(|e| e.to_string())?;
+            if let Some(sm) = input.stock_minimo {
+                conn.execute(
+                    "UPDATE store_inventory SET stock_minimo=?1, updated_at=?2 WHERE id=?3",
+                    rusqlite::params![sm, now, inv_id],
+                ).map_err(|e| e.to_string())?;
+            }
         } else {
             conn.execute(
                 "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, updated_at, origen_almacen)

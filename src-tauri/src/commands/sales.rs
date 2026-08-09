@@ -93,6 +93,13 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         let monto_transferencia = input.monto_transferencia.unwrap_or(0.0);
         let monto_efectivo = input.monto_efectivo.unwrap_or(total);
 
+        if monto_transferencia < 0.0 {
+            return Err("El monto de transferencia no puede ser negativo".to_string());
+        }
+        if monto_efectivo < 0.0 {
+            return Err("El monto en efectivo no puede ser negativo".to_string());
+        }
+
         conn.execute(
             "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![total, dependiente, modo_pago, monto_transferencia, monto_efectivo, now],

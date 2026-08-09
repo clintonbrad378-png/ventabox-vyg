@@ -103,7 +103,10 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
     .collect();
 
     let bajo_stock_general: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM products WHERE activo = 1 AND cantidad_general <= COALESCE(stock_minimo,0) AND stock_minimo > 0",
+        "SELECT COUNT(*) FROM products p
+         WHERE p.activo = 1 AND p.stock_minimo > 0
+           AND p.cantidad_general <= COALESCE(p.stock_minimo,0)
+           AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.product_id = p.id AND si.cantidad > 0)",
         [],
         |row| row.get(0),
     ).map_err(|e| e.to_string())?;
@@ -115,9 +118,12 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
     ).map_err(|e| e.to_string())?;
 
     let mut stmt_gral = conn.prepare(
-        "SELECT nombre, cantidad_general, COALESCE(stock_minimo,0), unidad_medida
-         FROM products WHERE activo = 1 AND cantidad_general <= COALESCE(stock_minimo,0) AND stock_minimo > 0
-         ORDER BY nombre"
+        "SELECT p.nombre, p.cantidad_general, COALESCE(p.stock_minimo,0), p.unidad_medida
+         FROM products p
+         WHERE p.activo = 1 AND p.stock_minimo > 0
+           AND p.cantidad_general <= COALESCE(p.stock_minimo,0)
+           AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.product_id = p.id AND si.cantidad > 0)
+         ORDER BY p.nombre"
     ).map_err(|e| e.to_string())?;
     let bajo_stock_general_lista = stmt_gral.query_map([], |row| {
         Ok(LowStockProduct {
@@ -214,11 +220,6 @@ pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
                     "UPDATE store_inventory SET cantidad = cantidad + ?1, updated_at = ?2 WHERE product_id = ?3",
                     rusqlite::params![cantidad, now, product_id],
                 ).map_err(|e| e.to_string())?;
-
-                conn.execute(
-                    "UPDATE products SET cantidad_general = cantidad_general + ?1, updated_at = ?2 WHERE id = ?3",
-                    rusqlite::params![cantidad, now, product_id],
-                ).map_err(|e| e.to_string())?;
             }
 
             conn.execute(
@@ -247,6 +248,6 @@ pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
             rusqlite::params![format!("Se resetearon {} ventas del día {}", ventas_ids.len(), hoy), now],
         ).map_err(|e| e.to_string())?;
 
-        Ok(format!("Se resetearon {} ventas y se restauró el inventario general y de tienda", ventas_ids.len()))
+        Ok(format!("Se resetearon {} ventas y se restauró el inventario de tienda", ventas_ids.len()))
     })
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FileText, Calendar, Sun, CalendarDays, Printer, Download, RefreshCw, Warehouse, Banknote, Smartphone } from "lucide-react";
 import { useToast } from "@hooks/useToast";
@@ -23,19 +23,22 @@ export default function Reportes() {
   const [printing, setPrinting] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const cargarToken = useRef(0);
 
   const cargar = useCallback(async (p, cat, whId) => {
+    const token = ++cargarToken.current;
     setLoading(true);
     try {
       setPeriodo(p);
       const params = { periodo: p };
       if (cat) params.categoria = cat;
       if (whId) params.warehouse_id = parseInt(whId);
-      setData(await invoke("obtener_reporte", { params }));
+      const result = await invoke("obtener_reporte", { params });
+      if (token === cargarToken.current) setData(result);
     } catch (e) {
-      error(String(e));
+      if (token === cargarToken.current) error(String(e));
     } finally {
-      setLoading(false);
+      if (token === cargarToken.current) setLoading(false);
     }
   }, [error]);
 
@@ -108,7 +111,7 @@ export default function Reportes() {
           <Button variant="outline" icon={Download} onClick={printPreview} disabled={loading} className="hidden sm:inline-flex">
             Imprimir / PDF
           </Button>
-          <Button variant="outline" icon={RefreshCw} onClick={() => cargar(periodo)} disabled={loading} className="sm:hidden">
+          <Button variant="outline" icon={RefreshCw} onClick={() => cargar(periodo, categoria, warehouseId)} disabled={loading} className="sm:hidden">
             Actualizar
           </Button>
         </div>

@@ -272,6 +272,7 @@ pub struct StoreEntryInput {
     pub cantidad: f64,
     pub precio_venta: f64,
     pub nuevo_costo: Option<f64>,
+    pub stock_minimo: Option<f64>,
 }
 
 #[tauri::command]
@@ -311,6 +312,12 @@ pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<St
                 "UPDATE store_inventory SET cantidad=?1, precio_venta=?2, updated_at=?3 WHERE id=?4",
                 rusqlite::params![cant_actual + input.cantidad, input.precio_venta, now, inv_id],
             ).map_err(|e| e.to_string())?;
+            if let Some(sm) = input.stock_minimo {
+                conn.execute(
+                    "UPDATE store_inventory SET stock_minimo=?1, updated_at=?2 WHERE id=?3",
+                    rusqlite::params![sm, now, inv_id],
+                ).map_err(|e| e.to_string())?;
+            }
         } else {
             conn.execute(
                 "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, updated_at, origen_almacen)

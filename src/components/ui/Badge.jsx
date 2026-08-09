@@ -6,6 +6,7 @@ const variants = {
   success: "bg-success-100/30 dark:bg-success-900/30 text-success-600 dark:text-success-400 border-success-200 dark:border-success-800",
   danger: "bg-danger-100/30 dark:bg-danger-900/30 text-danger-600 dark:text-danger-400 border-danger-200 dark:border-danger-800",
   warning: "bg-warning-100/30 dark:bg-warning-900/30 text-warning-600 dark:text-warning-400 border-warning-200 dark:border-warning-800",
+  secondary: "bg-surface-700/40 text-surface-300 border-surface-600",
   outline: "bg-transparent text-surface-300 border-surface-600",
 };
 

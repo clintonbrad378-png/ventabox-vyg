@@ -52,6 +52,7 @@ impl Database {
             }
         };
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
 
         match Self::check_database(&conn) {
             DatabaseHealth::Ok | DatabaseHealth::Fresh => Ok(conn),
@@ -61,6 +62,7 @@ impl Database {
                 Self::backup_and_recreate(db_path)?;
                 let conn = Connection::open(db_path)?;
                 conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+                let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
                 Ok(conn)
             }
         }
@@ -83,6 +85,7 @@ impl Database {
             )
         })?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
         Ok(())
     }
 
@@ -216,7 +219,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate(&self) -> Result<()> {
+    pub(crate) fn migrate(&self) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
             Some("Mutex poisoned".into())
@@ -287,11 +290,12 @@ impl Database {
                     precio_unitario REAL NOT NULL,
                     cantidad_general REAL NOT NULL DEFAULT 0,
                     unidad_medida TEXT NOT NULL DEFAULT 'Unidades',
+                    stock_minimo REAL NOT NULL DEFAULT 0,
                     activo INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
-                INSERT INTO products_new SELECT id, nombre, descripcion, COALESCE(categoria,''), precio_unitario, COALESCE(cantidad_general,0), COALESCE(unidad_medida,'Unidades'), COALESCE(activo,1), created_at, updated_at FROM products;
+                INSERT INTO products_new SELECT id, nombre, descripcion, COALESCE(categoria,''), precio_unitario, COALESCE(cantidad_general,0), COALESCE(unidad_medida,'Unidades'), COALESCE(stock_minimo,0), COALESCE(activo,1), created_at, updated_at FROM products;
                 DROP TABLE products;
                 ALTER TABLE products_new RENAME TO products;"
             ).ok();

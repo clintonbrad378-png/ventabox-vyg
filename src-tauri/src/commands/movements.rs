@@ -9,6 +9,7 @@ pub struct Movement {
     pub descripcion: String,
     pub product_id: Option<i64>,
     pub cantidad: Option<f64>,
+    pub unidad_medida: Option<String>,
     pub referencia_id: Option<i64>,
     pub created_at: String,
 }
@@ -17,7 +18,7 @@ pub struct Movement {
 pub fn listar_movimientos(db: State<Database>) -> Result<Vec<Movement>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT id, tipo, descripcion, product_id, cantidad, referencia_id, created_at
+        "SELECT id, tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at
          FROM movements ORDER BY created_at DESC LIMIT 500"
     ).map_err(|e| e.to_string())?;
     let movs = stmt.query_map([], |row| {
@@ -27,8 +28,9 @@ pub fn listar_movimientos(db: State<Database>) -> Result<Vec<Movement>, String> 
             descripcion: row.get(2)?,
             product_id: row.get(3)?,
             cantidad: row.get(4)?,
-            referencia_id: row.get(5)?,
-            created_at: row.get(6)?,
+            unidad_medida: row.get(5)?,
+            referencia_id: row.get(6)?,
+            created_at: row.get(7)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())

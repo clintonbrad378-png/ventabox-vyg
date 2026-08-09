@@ -125,6 +125,11 @@ function AppContent() {
 }
 
 function App() {
+  // La app depende de Tauri (comandos del sistema, licencia, base de datos
+  // local). Si se abre en un navegador sin Tauri, se muestra un aviso claro
+  // en lugar de una pantalla colgada.
+  const esTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
   const [licenciaValida, setLicenciaValida] = useState(null);
   const [errorLicencia, setErrorLicencia] = useState(null);
 
@@ -156,6 +161,20 @@ function App() {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  if (!esTauri) {
+    return (
+      <div className="flex items-center justify-center h-screen bg-surface-950 p-6">
+        <div className="max-w-md w-full text-center">
+          <h1 className="text-2xl font-bold text-surface-50 mb-3">VentaBox Inventario</h1>
+          <p className="text-surface-500 text-sm">
+            Esta aplicación se ejecuta en el escritorio y no es compatible con un navegador.
+            Ábrela desde su ejecutable (o con <code className="text-surface-300">npm run tauri dev</code>).
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (licenciaValida === null) {
     return (

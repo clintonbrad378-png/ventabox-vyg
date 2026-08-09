@@ -26,9 +26,10 @@ export function ConfirmDialog({
   return (
     <Modal 
       isOpen={isOpen} 
-      onClose={onClose} 
+      onClose={() => { if (!isLoading) onClose(); }} 
       title={title} 
       size="sm"
+      closeOnOverlayClick={!isLoading}
       className={border}
     >
       <div className="space-y-4">

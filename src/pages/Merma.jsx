@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Trash2, RefreshCw, Archive, Printer, Download } from "lucide-react";
 import { useToast } from "@hooks/useToast";
@@ -18,6 +18,7 @@ export default function Merma() {
   const [form, setForm] = useState({ product_id: "", cantidad: "", destino: "" });
   const [registrando, setRegistrando] = useState(false);
   const [filtroDestino, setFiltroDestino] = useState("");
+  const registrandoRef = useRef(false);
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -116,9 +117,10 @@ export default function Merma() {
   }
 
   async function registrar() {
-    if (!form.product_id || !form.cantidad) return;
+    if (!form.product_id || !form.cantidad || registrandoRef.current) return;
     const cant = parseFloat(form.cantidad);
     if (cant <= 0) { error("La cantidad debe ser mayor a 0"); return; }
+    registrandoRef.current = true;
     setRegistrando(true);
     try {
       await invoke("registrar_merma", {
@@ -135,6 +137,7 @@ export default function Merma() {
     } catch (e) {
       error(String(e));
     } finally {
+      registrandoRef.current = false;
       setRegistrando(false);
     }
   }

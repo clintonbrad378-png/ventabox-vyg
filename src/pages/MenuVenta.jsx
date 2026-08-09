@@ -30,8 +30,6 @@ export default function MenuVenta() {
     }, 100);
   };
 
-  const total = items.reduce((sum, i) => sum + i.precio_venta, 0);
-
   function printPreview() {
     setShowPreview(true);
   }

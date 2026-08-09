@@ -43,6 +43,7 @@ export default function Ventas() {
   const [qrImagePath, setQrImagePath] = useState(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const busquedaRef = useRef(null);
+  const processingRef = useRef(false);
 
   const total = carrito.reduce((sum, p) => sum + (p.precio_unitario ?? 0) * (p.cantidad ?? 0), 0);
   const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago), [total, transferenciaLimite, modoPago]);
@@ -149,7 +150,12 @@ export default function Ventas() {
   }
 
   async function cobrar() {
-    if (carrito.length === 0) return;
+    if (carrito.length === 0 || processingRef.current) return;
+    if (modoPago === "mixto" && !pagoRecibido) {
+      error("Confirma que recibiste el pago antes de cobrar");
+      return;
+    }
+    processingRef.current = true;
     setProcessing(true);
     try {
       const items = carrito.map((p) => ({ product_id: p.product_id, cantidad: p.cantidad }));
@@ -172,6 +178,7 @@ export default function Ventas() {
     } catch (e) {
       error(String(e));
     } finally {
+      processingRef.current = false;
       setProcessing(false);
     }
   }

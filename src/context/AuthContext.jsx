@@ -42,10 +42,10 @@ export function AuthProvider({ children }) {
     setModo(nuevoModo);
     if (nuevoModo === "dependiente") {
       setAutenticado(true);
-    } else if (nuevoModo === "gerente" && passwordEnabled) {
+    } else if (nuevoModo === "gerente" && passwordEnabled && tienePassword) {
       setAutenticado(false);
     }
-  }, [passwordEnabled]);
+  }, [passwordEnabled, tienePassword]);
 
   return (
     <AuthContext.Provider value={{
