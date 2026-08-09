@@ -51,10 +51,7 @@
         "compression": "lzma",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
-        "startMenuFolder": "VentaBox Inventario",
-        "launchMode": "backgroundTask",
-        "shortcut": true,
-        "uninstallDisplayName": "VentaBox Inventario"
+        "startMenuFolder": "VentaBox Inventario"
       }
     }
   }
