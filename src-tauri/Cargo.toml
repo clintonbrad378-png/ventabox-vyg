@@ -1,6 +1,6 @@
 [package]
 name = "ventaboxinventary"
-version = "0.1.0"
+version = "1.0.0"
 description = "Sistema de ventas e inventario"
 authors = ["you"]
 edition = "2021"
