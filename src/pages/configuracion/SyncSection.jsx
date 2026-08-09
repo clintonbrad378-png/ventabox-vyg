@@ -7,7 +7,10 @@ import { useAuth } from "../../context/AuthContext";
 import { Button, Input, Select, SectionCard, Modal } from "../../components/ui";
 
 function hoyYmd() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const día = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${m}-${día}`;
 }
 
 function hoyYm() {
@@ -336,7 +339,7 @@ export default function SyncSection({ refreshKey }) {
                 variant="danger"
                 icon={Trash2}
                 onClick={() => setConfirmarLimpieza(true)}
-                disabled={limpiandoHistorial}
+disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
               >
                 Limpiar historial
               </Button>
@@ -484,7 +487,7 @@ export default function SyncSection({ refreshKey }) {
               icon={Trash2}
               onClick={handleLimpiarHistorial}
               isLoading={limpiandoHistorial}
-              disabled={limpiandoHistorial}
+              disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
             >
               Sí, limpiar historial
             </Button>

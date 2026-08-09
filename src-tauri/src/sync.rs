@@ -539,24 +539,36 @@ impl SupabaseApi {
     }
 
     /// Trae los ids de las filas que cumplen `query` (empieza con `?`, p.ej.
-    /// `?select=id&created_at=gte.2026-08-01`).
+    /// `?select=id&created_at=gte.2026-08-01`). Pagina de 1000 en 1000 porque
+    /// PostgREST limita las respuestas a `max-rows` (1000 por defecto): sin
+    /// paginar, un rango con más de 1000 ventas perdería los ids restantes.
     fn select_ids(&self, tabla: &str, query: &str) -> Result<Vec<i64>, String> {
-        let url = format!("{}/rest/v1/{}{}", self.base, tabla, query);
-        let resp = Self::agent()
-            .get(&url)
-            .set("apikey", &self.service_key)
-            .set("Authorization", &format!("Bearer {}", self.service_key))
-            .call()
-            .map_err(|e| format!("HTTP {}", e))?;
-        if !(200..300).contains(&resp.status()) {
-            return Err(format!("status {}", resp.status()));
+        let mut ids = Vec::new();
+        let mut offset = 0usize;
+        loop {
+            let url = format!("{}/rest/v1/{}{}", self.base, tabla, query);
+            let resp = Self::agent()
+                .get(&url)
+                .set("apikey", &self.service_key)
+                .set("Authorization", &format!("Bearer {}", self.service_key))
+                .set("Range", &format!("{}-{}", offset, offset + 999))
+                .call()
+                .map_err(|e| format!("HTTP {}", e))?;
+            if !(200..300).contains(&resp.status()) {
+                return Err(format!("status {}", resp.status()));
+            }
+            let body = resp.into_string().unwrap_or_default();
+            let rows: Vec<Value> = serde_json::from_str(&body).unwrap_or_default();
+            if rows.is_empty() {
+                break;
+            }
+            ids.extend(rows.iter().filter_map(|r| r.get("id").and_then(|v| v.as_i64())));
+            offset += rows.len();
+            if rows.len() < 1000 {
+                break;
+            }
         }
-        let body = resp.into_string().unwrap_or_default();
-        let rows: Vec<Value> = serde_json::from_str(&body).unwrap_or_default();
-        Ok(rows
-            .iter()
-            .filter_map(|r| r.get("id").and_then(|v| v.as_i64()))
-            .collect())
+        Ok(ids)
     }
 
     fn push_sync_marker(&self, now: &str) -> Result<(), String> {
