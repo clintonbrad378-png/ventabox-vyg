@@ -184,16 +184,19 @@ pub async fn sync_now(manager: State<'_, SyncManager>) -> Result<SyncStatus, Str
         .map_err(|e| e.to_string())
 }
 
-/// Borra el historial (ventas, mermas, movimientos, cierres de día) en la nube
-/// y en la app. La nube se limpia primero; si algo falla no se toca la local.
+/// Borra el historial (ventas, mermas, movimientos, cierres de día) del rango
+/// `[desde, hasta)` (fechas `YYYY-MM-DD`) en la nube y en la app. La nube se
+/// limpia primero; si algo falla no se toca la local.
 #[tauri::command]
 pub async fn sync_limpiar_historial(
     db: State<'_, Database>,
     manager: State<'_, SyncManager>,
+    desde: String,
+    hasta: String,
 ) -> Result<String, String> {
     db.licencia.validar()?;
     let m = manager.inner().clone();
-    spawn_blocking(move || m.limpiar_historial())
+    spawn_blocking(move || m.limpiar_historial(&desde, &hasta))
         .await
         .map_err(|e| format!("Error interno: {}", e))?
 }

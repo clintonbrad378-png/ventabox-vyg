@@ -6,6 +6,33 @@ import { useToast } from "@hooks/useToast";
 import { useAuth } from "../../context/AuthContext";
 import { Button, Input, Select, SectionCard, Modal } from "../../components/ui";
 
+function hoyYmd() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function hoyYm() {
+  return hoyYmd().slice(0, 7);
+}
+
+function addDias(ymd, n) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
+}
+
+function rangoLimpieza(periodo, dia, mes) {
+  if (periodo === "dia") {
+    if (!dia) return null;
+    return { desde: dia, hasta: addDias(dia, 1), etiqueta: `del día ${dia}` };
+  }
+  if (periodo === "mes") {
+    if (!mes) return null;
+    const [y, m] = mes.split("-").map(Number);
+    const hasta = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+    return { desde: `${mes}-01`, hasta, etiqueta: `del mes ${mes}` };
+  }
+  return { desde: "1900-01-01", hasta: "9999-12-31", etiqueta: "de todo el historial" };
+}
+
 export default function SyncSection({ refreshKey }) {
   const { success, error } = useToast();
   const auth = useAuth();
@@ -23,6 +50,9 @@ export default function SyncSection({ refreshKey }) {
   const [savingPanelUrl, setSavingPanelUrl] = useState(false);
   const [confirmarLimpieza, setConfirmarLimpieza] = useState(false);
   const [limpiandoHistorial, setLimpiandoHistorial] = useState(false);
+  const [periodo, setPeriodo] = useState("todo");
+  const [fechaDia, setFechaDia] = useState(hoyYmd());
+  const [fechaMes, setFechaMes] = useState(hoyYm());
 
   useEffect(() => {
     invoke("get_panel_url").then(u => { if (u) setPanelUrl(u); }).catch(() => {});
@@ -117,9 +147,14 @@ export default function SyncSection({ refreshKey }) {
   }
 
   async function handleLimpiarHistorial() {
+    const rango = rangoLimpieza(periodo, fechaDia, fechaMes);
+    if (!rango) {
+      error("Selecciona una fecha para el borrado");
+      return;
+    }
     setLimpiandoHistorial(true);
     try {
-      const res = await invoke("sync_limpiar_historial");
+      const res = await invoke("sync_limpiar_historial", { desde: rango.desde, hasta: rango.hasta });
       setConfirmarLimpieza(false);
       success(res);
       await loadSync();
@@ -253,25 +288,60 @@ export default function SyncSection({ refreshKey }) {
                 ]}
               />
             </div>
-            <Button
-              variant="outline"
-              icon={RefreshCw}
-              onClick={handleSyncNow}
-              isLoading={syncingNow}
-              disabled={syncingNow}
-            >
-              Sincronizar ahora
-            </Button>
-            <Button
-              variant="danger"
-              icon={Trash2}
-              onClick={() => setConfirmarLimpieza(true)}
-              disabled={limpiandoHistorial}
-            >
-              Limpiar historial
-            </Button>
-          </div>
-        )}
+              <Button
+                variant="outline"
+                icon={RefreshCw}
+                onClick={handleSyncNow}
+                isLoading={syncingNow}
+                disabled={syncingNow}
+              >
+                Sincronizar ahora
+              </Button>
+            </div>
+          )}
+
+          {syncState?.configured && (
+            <div className="flex flex-wrap items-end gap-3 rounded-xl bg-surface-900/50 border border-danger-500/20 p-4">
+              <div className="flex-1 min-w-[160px]">
+                <Select
+                  label="Borrar historial de"
+                  value={periodo}
+                  onChange={(e) => setPeriodo(e.target.value)}
+                  options={[
+                    { value: "dia", label: "Un día" },
+                    { value: "mes", label: "Un mes" },
+                    { value: "todo", label: "Todo el historial" },
+                  ]}
+                />
+              </div>
+              {periodo === "dia" && (
+                <Input
+                  label="Día"
+                  type="date"
+                  value={fechaDia}
+                  onChange={(e) => setFechaDia(e.target.value)}
+                  className="flex-1 min-w-[160px]"
+                />
+              )}
+              {periodo === "mes" && (
+                <Input
+                  label="Mes"
+                  type="month"
+                  value={fechaMes}
+                  onChange={(e) => setFechaMes(e.target.value)}
+                  className="flex-1 min-w-[160px]"
+                />
+              )}
+              <Button
+                variant="danger"
+                icon={Trash2}
+                onClick={() => setConfirmarLimpieza(true)}
+                disabled={limpiandoHistorial}
+              >
+                Limpiar historial
+              </Button>
+            </div>
+          )}
 
         {syncState?.configured && (
           <div className={`rounded-xl p-3 text-sm border ${
@@ -397,8 +467,8 @@ export default function SyncSection({ refreshKey }) {
       >
         <div className="space-y-4">
           <p className="text-sm text-surface-300">
-            Se borrarán <strong>en la nube (Supabase) y en la app</strong>: ventas,
-            movimientos, mermas y cierres de día. Los productos y los inventarios
+            Se borrarán <strong>en la nube (Supabase) y en la app</strong> {rangoLimpieza(periodo, fechaDia, fechaMes)?.etiqueta || "del periodo seleccionado"}:
+            ventas, movimientos, mermas y cierres de día. Los productos y los inventarios
             de tienda y almacén <strong>se conservan</strong>.
           </p>
           <p className="text-sm text-surface-400">

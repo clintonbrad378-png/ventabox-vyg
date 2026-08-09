@@ -255,52 +255,89 @@ impl SyncManager {
         Ok(out)
     }
 
-    /// Borra el historial (ventas, mermas, movimientos y cierres de día) en la nube
-    /// y en la BD local. La nube se limpia PRIMERO: solo si todas las tablas se
-    /// borraron bien se toca la local, así la siguiente sincronización no vuelve
-    /// a subir el historial. Productos e inventarios no se tocan.
-    pub fn limpiar_historial(&self) -> Result<String, String> {
+    /// Borra el historial (ventas, mermas, movimientos y cierres de día) en el
+    /// rango `[desde, hasta)` (fechas `YYYY-MM-DD`) en la nube y en la BD local.
+    /// La nube se limpia PRIMERO: solo si todas las tablas se borraron bien se
+    /// toca la local, así la siguiente sincronización no vuelve a subir el
+    /// historial. Productos e inventarios no se tocan.
+    pub fn limpiar_historial(&self, desde: &str, hasta: &str) -> Result<String, String> {
+        if hasta <= desde {
+            return Err("El rango de fechas no es válido".to_string());
+        }
         let cfg = self.config();
         if cfg.url.trim().is_empty() || cfg.service_key.trim().is_empty() {
             return Err("Supabase no está configurado".to_string());
         }
         let api = SupabaseApi::new(&cfg.url, &cfg.service_key);
 
+        let filtro_fecha = format!("?created_at=gte.{}&created_at=lt.{}", desde, hasta);
+
+        // Los detalles de venta se borran primero (por sale_id del rango),
+        // antes de borrar las ventas en sí.
         let mut nube_total = 0usize;
-        let mut errores: Vec<String> = Vec::new();
-        for (tabla, filtro) in [
-            ("sale_items", "?id=gte.0"),
-            ("sales", "?id=gte.0"),
-            ("movements", "?id=gte.0"),
-            ("waste", "?id=gte.0"),
-            ("day_closures", "?fecha=gte.1900-01-01"),
-        ] {
-            match api.delete_all(tabla, filtro) {
-                Ok(n) => nube_total += n,
-                Err(e) => errores.push(format!("{}: {}", tabla, e)),
-            }
+        let sale_ids = api.select_ids("sales", &format!("?select=id{}", &filtro_fecha[1..]))?;
+        for chunk in sale_ids.chunks(500) {
+            let inlist = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            nube_total += api.delete_all("sale_items", &format!("?sale_id=in.({})", inlist))?;
         }
-        if !errores.is_empty() {
-            return Err(format!(
-                "No se limpió la base local. Errores en la nube: {}",
-                errores.join("; ")
-            ));
-        }
+        nube_total += api.delete_all("sales", &filtro_fecha)?;
+        nube_total += api.delete_all("movements", &filtro_fecha)?;
+        nube_total += api.delete_all("waste", &filtro_fecha)?;
+        nube_total += api.delete_all(
+            "day_closures",
+            &format!("?fecha=gte.{}&fecha=lt.{}", desde, hasta),
+        )?;
 
         let conn = Connection::open(&self.inner.db_path).map_err(|e| e.to_string())?;
         let _ = conn.busy_timeout(Duration::from_secs(10));
-        let _sale_items =
-            conn.execute("DELETE FROM sale_items", []).map_err(|e| e.to_string())?;
-        let sales = conn.execute("DELETE FROM sales", []).map_err(|e| e.to_string())?;
-        let movements = conn.execute("DELETE FROM movements", []).map_err(|e| e.to_string())?;
-        let waste = conn.execute("DELETE FROM waste", []).map_err(|e| e.to_string())?;
-        let closures = conn.execute("DELETE FROM day_closures", []).map_err(|e| e.to_string())?;
+        let (items, sales, movements, waste, closures) =
+            borrar_historial_local(&conn, desde, hasta)?;
 
         Ok(format!(
-            "Historial limpiado: {} registros en la nube y en la app ({} ventas, {} movimientos, {} mermas, {} cierres de día)",
-            nube_total, sales, movements, waste, closures
+            "Historial limpiado: {} registros en la nube y {} en la app ({} ventas, {} movimientos, {} mermas, {} cierres de día)",
+            nube_total, items + sales + movements + waste + closures, sales, movements, waste, closures
         ))
     }
+}
+
+/// Borra el historial local en el rango `[desde, hasta)` y devuelve cuántas
+/// filas se quitaron de `sale_items`, `sales`, `movements`, `waste` y
+/// `day_closures` (en ese orden).
+fn borrar_historial_local(
+    conn: &Connection,
+    desde: &str,
+    hasta: &str,
+) -> Result<(usize, usize, usize, usize, usize), String> {
+    fn del(conn: &Connection, sql: &str, desde: &str, hasta: &str) -> Result<usize, String> {
+        conn.execute(sql, params![desde, hasta]).map_err(|e| e.to_string())
+    }
+
+    let items = del(
+        conn,
+        "DELETE FROM sale_items WHERE sale_id IN (SELECT id FROM sales WHERE created_at >= ?1 AND created_at < ?2)",
+        desde, hasta,
+    )?;
+    let sales = del(
+        conn,
+        "DELETE FROM sales WHERE created_at >= ?1 AND created_at < ?2",
+        desde, hasta,
+    )?;
+    let movements = del(
+        conn,
+        "DELETE FROM movements WHERE created_at >= ?1 AND created_at < ?2",
+        desde, hasta,
+    )?;
+    let waste = del(
+        conn,
+        "DELETE FROM waste WHERE created_at >= ?1 AND created_at < ?2",
+        desde, hasta,
+    )?;
+    let closures = del(
+        conn,
+        "DELETE FROM day_closures WHERE fecha >= ?1 AND fecha < ?2",
+        desde, hasta,
+    )?;
+    Ok((items, sales, movements, waste, closures))
 }
 
 fn now_epoch() -> i64 {
@@ -479,7 +516,8 @@ impl SupabaseApi {
         Ok(())
     }
 
-    /// Borra todas las filas de una tabla en la nube y devuelve cuántas eran.
+    /// Borra todas las filas de una tabla en la nube que cumplen `filtro` y
+    /// devuelve cuántas eran.
     fn delete_all(&self, tabla: &str, filtro: &str) -> Result<usize, String> {
         let url = format!("{}/rest/v1/{}{}", self.base, tabla, filtro);
         let resp = Self::agent()
@@ -498,6 +536,27 @@ impl SupabaseApi {
             .map(|rows| rows.len())
             .unwrap_or(0);
         Ok(n)
+    }
+
+    /// Trae los ids de las filas que cumplen `query` (empieza con `?`, p.ej.
+    /// `?select=id&created_at=gte.2026-08-01`).
+    fn select_ids(&self, tabla: &str, query: &str) -> Result<Vec<i64>, String> {
+        let url = format!("{}/rest/v1/{}{}", self.base, tabla, query);
+        let resp = Self::agent()
+            .get(&url)
+            .set("apikey", &self.service_key)
+            .set("Authorization", &format!("Bearer {}", self.service_key))
+            .call()
+            .map_err(|e| format!("HTTP {}", e))?;
+        if !(200..300).contains(&resp.status()) {
+            return Err(format!("status {}", resp.status()));
+        }
+        let body = resp.into_string().unwrap_or_default();
+        let rows: Vec<Value> = serde_json::from_str(&body).unwrap_or_default();
+        Ok(rows
+            .iter()
+            .filter_map(|r| r.get("id").and_then(|v| v.as_i64()))
+            .collect())
     }
 
     fn push_sync_marker(&self, now: &str) -> Result<(), String> {
@@ -554,5 +613,51 @@ mod tests {
         assert_eq!(v["n"], json!("hola"));
         assert_eq!(v["r"], json!(3.5));
         assert_eq!(v["nulo"], Value::Null);
+    }
+
+    #[test]
+    fn borrar_historial_local_respeta_el_rango() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sales (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE sale_items (id INTEGER PRIMARY KEY, sale_id INTEGER);\
+             CREATE TABLE movements (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE day_closures (fecha TEXT);\
+             INSERT INTO sales VALUES (1,'2026-08-01 10:00:00'),(2,'2026-08-05 10:00:00'),(3,'2026-09-01 10:00:00');\
+             INSERT INTO sale_items VALUES (1,1),(2,2),(3,3);\
+             INSERT INTO movements VALUES (1,'2026-08-01 10:00:00'),(2,'2026-08-31 23:00:00'),(3,'2026-09-01 10:00:00');\
+             INSERT INTO waste VALUES (1,'2026-08-02 10:00:00'),(2,'2026-09-02 10:00:00');\
+             INSERT INTO day_closures VALUES ('2026-08-01'),('2026-08-31'),('2026-09-01');",
+        )
+        .unwrap();
+
+        let (items, sales, movements, waste, closures) =
+            borrar_historial_local(&conn, "2026-08-01", "2026-09-01").unwrap();
+        assert_eq!((items, sales, movements, waste, closures), (2, 2, 2, 1, 2));
+
+        let restantes: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(restantes, 1);
+    }
+
+    #[test]
+    fn borrar_historial_local_con_rango_invertido_no_borra() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sales (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE sale_items (id INTEGER PRIMARY KEY, sale_id INTEGER);\
+             CREATE TABLE movements (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE day_closures (fecha TEXT);",
+        )
+        .unwrap();
+
+        let _ = borrar_historial_local(&conn, "2026-09-01", "2026-08-01");
+        let restantes: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(restantes, 0);
     }
 }
