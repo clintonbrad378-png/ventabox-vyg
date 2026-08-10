@@ -133,8 +133,14 @@ pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<
 
         if let Some((inv_id, cant_actual, _precio_actual)) = existing {
             conn.execute(
-                "UPDATE store_inventory SET cantidad=?1, updated_at=?2 WHERE id=?3",
-                rusqlite::params![cant_actual + input.cantidad, now, inv_id],
+                "UPDATE store_inventory SET cantidad=?1, precio_venta=?2, stock_minimo=?3, updated_at=?4 WHERE id=?5",
+                rusqlite::params![
+                    cant_actual + input.cantidad,
+                    input.precio_venta,
+                    input.stock_minimo.unwrap_or(0.0),
+                    now,
+                    inv_id
+                ],
             ).map_err(|e| e.to_string())?;
         } else {
             conn.execute(
@@ -498,8 +504,8 @@ pub fn crear_producto_y_transferir_a_tienda(db: State<Database>, input: CreatePr
 
         conn.execute(
             "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![input.nombre.trim(), input.descripcion.unwrap_or_default(), input.categoria.unwrap_or_default(), input.precio_unitario, input.cantidad, input.unidad_medida, input.stock_minimo.unwrap_or(0.0), now, now],
+             VALUES (?1, ?2, ?3, ?4, 0.0, ?5, ?6, ?7, ?8)",
+            rusqlite::params![input.nombre.trim(), input.descripcion.unwrap_or_default(), input.categoria.unwrap_or_default(), input.precio_unitario, input.unidad_medida, input.stock_minimo.unwrap_or(0.0), now, now],
         ).map_err(|e| e.to_string())?;
 
         let product_id = conn.last_insert_rowid();
@@ -511,11 +517,6 @@ pub fn crear_producto_y_transferir_a_tienda(db: State<Database>, input: CreatePr
                 format!("Se creó el producto '{}' ({})", input.nombre, input.unidad_medida),
                 product_id, input.cantidad, input.unidad_medida, now
             ],
-        ).map_err(|e| e.to_string())?;
-
-        conn.execute(
-            "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id=?3",
-            rusqlite::params![input.cantidad, now, product_id],
         ).map_err(|e| e.to_string())?;
 
         conn.execute(

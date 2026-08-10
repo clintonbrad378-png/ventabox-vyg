@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 9] = [
+const EXPECTED_TABLES: [&str; 10] = [
     "products",
     "store_inventory",
     "movements",
@@ -14,6 +14,7 @@ const EXPECTED_TABLES: [&str; 9] = [
     "warehouses",
     "warehouse_inventory",
     "app_config",
+    "waste",
 ];
 
 enum DatabaseHealth {
@@ -105,6 +106,34 @@ impl Database {
         };
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
+
+        // Ensure waste table exists (for databases created before waste support).
+        // Debe correr ANTES de check_database: EXPECTED_TABLES incluye "waste" y
+        // una base vieja sin esa tabla no debe ser tratada como corrupta.
+        let has_waste: bool = conn
+            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='waste'")
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+            .map(|count| count > 0)
+            .unwrap_or(false);
+        if !has_waste {
+            conn.execute_batch(
+                "CREATE TABLE waste (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_id INTEGER NOT NULL REFERENCES products(id),
+                    cantidad REAL NOT NULL,
+                    precio_costo REAL NOT NULL,
+                    destino TEXT NOT NULL DEFAULT '',
+                    tipo_origen TEXT NOT NULL DEFAULT 'tienda',
+                    created_at TEXT NOT NULL
+                )"
+            ).map_err(|e| {
+                eprintln!("Failed to create waste table: {}", e);
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                    Some(format!("Failed to create waste table: {}", e)),
+                )
+            })?;
+        }
 
         match Self::check_database(&conn) {
             DatabaseHealth::Ok | DatabaseHealth::Fresh => Ok(conn),
@@ -297,32 +326,6 @@ impl Database {
             if let Err(e) = conn.execute(m, []) {
                 eprintln!("Migración omitida ({}): {}", m, e);
             }
-        }
-
-        // Ensure waste table exists (for databases created before waste support)
-        let has_waste: bool = conn
-            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='waste'")
-            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-            .map(|count| count > 0)
-            .unwrap_or(false);
-        if !has_waste {
-            conn.execute_batch(
-                "CREATE TABLE waste (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    product_id INTEGER NOT NULL REFERENCES products(id),
-                    cantidad REAL NOT NULL,
-                    precio_costo REAL NOT NULL,
-                    destino TEXT NOT NULL DEFAULT '',
-                    tipo_origen TEXT NOT NULL DEFAULT 'tienda',
-                    created_at TEXT NOT NULL
-                )"
-            ).map_err(|e| {
-                eprintln!("Failed to create waste table: {}", e);
-                rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
-                    Some(format!("Failed to create waste table: {}", e)),
-                )
-            })?;
         }
 
         // Remove UNIQUE constraint from products.nombre if present

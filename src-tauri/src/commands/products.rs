@@ -217,8 +217,13 @@ pub fn descontinuar_sin_stock(db: State<Database>) -> Result<i64, String> {
     db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
+        // Solo se descontinúan productos sin stock en general Y que tampoco
+        // tengan stock en tienda (los creados/transferidos a tienda tienen
+        // cantidad_general = 0 pero siguen activos para la venta).
         let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM products WHERE activo = 1 AND cantidad_general = 0",
+            "SELECT COUNT(*) FROM products p
+             WHERE p.activo = 1 AND p.cantidad_general = 0
+               AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.product_id = p.id)",
             [],
             |row| row.get(0),
         ).map_err(|e| e.to_string())?;
@@ -226,7 +231,9 @@ pub fn descontinuar_sin_stock(db: State<Database>) -> Result<i64, String> {
             return Ok(0);
         }
         conn.execute(
-            "UPDATE products SET activo = 0, updated_at = ?1 WHERE activo = 1 AND cantidad_general = 0",
+            "UPDATE products SET activo = 0, updated_at = ?1
+             WHERE activo = 1 AND cantidad_general = 0
+               AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.product_id = products.id)",
             rusqlite::params![now],
         ).map_err(|e| e.to_string())?;
         conn.execute(

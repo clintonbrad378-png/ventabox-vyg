@@ -29,6 +29,10 @@ export default function InventarioGeneral() {
   });
   const [busqueda, setBusqueda] = useState("");
   const [filtroCat, setFiltroCat] = useState("");
+  const [soloConStock, setSoloConStock] = useState(() => {
+    const saved = localStorage.getItem("vb_inventario_general_solo_stock");
+    return saved === null ? true : saved === "true";
+  });
   const [loading, setLoading] = useState(true);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -78,11 +82,17 @@ export default function InventarioGeneral() {
   const categorias = [...new Set(productos.map((p) => p.categoria).filter(Boolean))];
 
   const filtrados = productos.filter((p) => {
-    if (p.cantidad_general === 0) return false;
+    const matchStock = !soloConStock || p.cantidad_general > 0;
     const matchNombre = p.nombre.toLowerCase().includes(busqueda.toLowerCase());
     const matchCat = !filtroCat || p.categoria === filtroCat;
-    return matchNombre && matchCat;
+    return matchNombre && matchCat && matchStock;
   });
+
+  function toggleSoloConStock() {
+    const nuevo = !soloConStock;
+    setSoloConStock(nuevo);
+    localStorage.setItem("vb_inventario_general_solo_stock", String(nuevo));
+  }
 
   function abrirNuevo() {
     setEditando(null);
@@ -218,26 +228,6 @@ export default function InventarioGeneral() {
     }
   }
 
-  async function descontinuarSinStock() {
-    if (almacenId) {
-      error(t("Esta acción aplica solo al inventario general"));
-      return;
-    }
-    const sinStock = productos.filter(p => (p.cantidad_general ?? 0) === 0);
-    if (sinStock.length === 0) {
-      success(t("No hay productos sin stock que descontinuar"));
-      return;
-    }
-    if (!confirm(t("Se descontinuarán {n} producto(s) sin stock del inventario general. ¿Continuar?", { n: sinStock.length }))) return;
-    try {
-      const count = await invoke("descontinuar_sin_stock");
-      success(t("{n} producto(s) descontinuado(s)", { n: count }));
-      cargar();
-    } catch (e) {
-      error(String(e));
-    }
-  }
-
   const almacenOptions = [
     { value: "", label: t("Inventario General") },
     ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
@@ -257,9 +247,24 @@ export default function InventarioGeneral() {
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
             {t("Imprimir / PDF")}
           </Button>
-          <Button variant="outline" icon={Trash2} onClick={descontinuarSinStock} disabled={loading}>
-            {t("Descontinuar sin stock")}
-          </Button>
+          {productos.some(p => p.cantidad_general <= 0) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                if (!confirm(t("¿Descontinuar todos los productos sin stock? Se marcarán como inactivos y dejarán de aparecer."))) return;
+                try {
+                  const n = await invoke("descontinuar_sin_stock");
+                  success(t("Productos sin stock descontinuados: {n}", { n }));
+                  cargar();
+                } catch (e) {
+                  error(String(e));
+                }
+              }}
+            >
+              {t("Limpiar sin stock")}
+            </Button>
+          )}
           <Button onClick={abrirNuevo} icon={Plus}>
             {t("Nuevo Producto")}
           </Button>
@@ -288,6 +293,13 @@ export default function InventarioGeneral() {
           options={almacenOptions}
           className="w-full sm:w-56"
         />
+        <Button
+          variant={soloConStock ? "primary" : "outline"}
+          size="sm"
+          onClick={toggleSoloConStock}
+        >
+          {soloConStock ? t("Solo con stock") : t("Mostrando todos")}
+        </Button>
       </div>
 
       <SectionCard className="flex flex-col flex-1 min-h-0" contentClassName="flex-1 min-h-0 flex flex-col p-6">
@@ -342,7 +354,7 @@ export default function InventarioGeneral() {
                 </TableHeader>
                 <TableBody>
                   {filtrados.map((p) => {
-                    const bajoStock = !almacenId && p.cantidad_general <= (p.stock_minimo || 0) && p.stock_minimo > 0;
+                    const bajoStock = !almacenId && p.cantidad_general > 0 && p.cantidad_general <= (p.stock_minimo || 0) && p.stock_minimo > 0;
                     return (
                     <TableRow key={p.id} className="border-b border-surface-700/50 hover:bg-surface-800/30">
                       <Td className="font-medium">{p.nombre}</Td>

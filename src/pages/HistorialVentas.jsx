@@ -20,6 +20,7 @@ export default function HistorialVentas() {
   const [printing, setPrinting] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [ventasPorDia, setVentasPorDia] = useState({});
+  const [businessName, setBusinessName] = useState("VentaBox Inventario");
   const cargaToken = useRef(0);
 
   const cargar = useCallback(async () => {
@@ -34,6 +35,10 @@ export default function HistorialVentas() {
   }, [error]);
 
   useEffect(() => { cargar(); }, [cargar]);
+
+  useEffect(() => {
+    invoke("get_business_name").then(v => { if (v) setBusinessName(v); }).catch(() => {});
+  }, []);
 
   const handlePrint = () => {
     setPrinting(true);
@@ -484,7 +489,7 @@ export default function HistorialVentas() {
         {showSalePrint && (
           <div className="print-area-factura">
             <div className="text-center mb-6">
-              <h2 className="text-xl font-bold text-surface-50">{t("VentaBox Inventario")}</h2>
+              <h2 className="text-xl font-bold text-surface-50">{businessName}</h2>
               <p className="text-surface-400 text-sm">{showSalePrint.created_at}</p>
               <p className="text-primary-500 font-bold mt-1">{t("Venta #{id}", { id: showSalePrint.id })}</p>
               {showSalePrint.dependiente && (
@@ -546,7 +551,7 @@ export default function HistorialVentas() {
         {showDayPrint && (
           <div className="print-area-factura">
             <div className="text-center mb-6">
-              <h2 className="text-xl font-bold text-surface-50">{t("VentaBox Inventario")}</h2>
+              <h2 className="text-xl font-bold text-surface-50">{businessName}</h2>
               <p className="text-surface-400 text-sm">{t("Resumen de ventas — {fecha}", { fecha: showDayPrint.fecha })}</p>
               <p className="text-surface-500 text-xs mt-1">{t("{n} venta(s)", { n: showDayPrint.cantidad_transacciones })}</p>
             </div>
