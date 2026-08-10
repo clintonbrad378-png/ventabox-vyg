@@ -4,6 +4,7 @@ mod fingerprint;
 mod license;
 mod pdf;
 mod sync;
+mod util;
 
 use database::Database;
 use sync::{new_manager, spawn_scheduler};

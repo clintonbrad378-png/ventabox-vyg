@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
+import { fmt2 } from "../utils/numbers";
 import { Button, KpiCard, SectionCard, Modal } from "../components/ui";
 
 const tipoLabels = {
@@ -46,7 +47,7 @@ function TodaySales({ items }) {
             <span className="text-sm text-surface-200 truncate">{item.nombre}</span>
           </div>
           <div className="flex items-center gap-3 shrink-0 ml-3">
-            <span className="text-xs text-surface-500 font-mono">{item.cantidad}x</span>
+            <span className="text-xs text-surface-500 font-mono">{fmt2(item.cantidad)}x</span>
             <span className="text-sm text-primary-500 font-mono font-semibold">${item.subtotal.toFixed(2)}</span>
           </div>
         </div>
@@ -95,7 +96,7 @@ function LowStockList({ items, titulo }) {
           <div key={i} className="flex items-center justify-between py-1.5 px-3 rounded-xl bg-surface-900/30 border border-surface-700/50">
             <span className="text-sm text-surface-200 truncate">{p.nombre}</span>
             <span className="text-xs font-mono text-danger-500 shrink-0 ml-3">
-              {p.cantidad} / {p.stock_minimo} {p.unidad_medida}
+              {fmt2(p.cantidad)} / {fmt2(p.stock_minimo)} {p.unidad_medida}
             </span>
           </div>
         ))}
@@ -123,7 +124,7 @@ function CategoryStats({ categories }) {
         >
           <span className="text-sm text-surface-200 font-medium truncate pr-2">{cat.categoria}</span>
           <span className="text-primary-500 font-bold font-mono text-sm bg-primary-500/10 px-2.5 py-0.5 rounded-lg">
-            {cat.cantidad}
+            {fmt2(cat.cantidad)}
           </span>
         </div>
       ))}

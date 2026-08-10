@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Plus, Pencil, Search, List, Trash2, RefreshCw, Package, Printer, Download } from "lucide-react";
-import { parseNum } from "../utils/numbers";
+import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import {
@@ -125,8 +125,8 @@ export default function InventarioGeneral() {
       error(t("Nombre y precio son obligatorios"));
       return;
     }
-    const precio = parseNum(form.precio_unitario);
-    const cantidad = parseNum(form.cantidad_general) || 0;
+    const precio = a2(parseNum(form.precio_unitario));
+    const cantidad = a2(parseNum(form.cantidad_general) || 0);
     if (!(precio > 0)) { error(t("El precio debe ser mayor a 0")); return; }
     if (!(cantidad >= 0)) { error(t("La cantidad no puede ser negativa")); return; }
 
@@ -137,7 +137,7 @@ export default function InventarioGeneral() {
       precio_unitario: precio,
       cantidad_general: cantidad,
       unidad_medida: form.unidad_medida,
-      stock_minimo: form.stock_minimo ? parseNum(form.stock_minimo) : null,
+      stock_minimo: form.stock_minimo ? a2(parseNum(form.stock_minimo)) : null,
     };
 
     try {
@@ -188,8 +188,8 @@ export default function InventarioGeneral() {
           rows: filtrados.map(p => [
             p.nombre,
             p.categoria || "—",
-            `${p.cantidad_general} ${p.unidad_medida}`,
-            `${p.stock_minimo || 0}`,
+            `${fmt2(p.cantidad_general)} ${p.unidad_medida}`,
+            `${fmt2(p.stock_minimo || 0)}`,
             `$${p.precio_unitario.toFixed(2)}`,
           ]),
           footer: [
@@ -367,10 +367,10 @@ export default function InventarioGeneral() {
                       </Td>
                       <Td className="text-surface-500 text-xs max-w-xs truncate block">{p.descripcion || "—"}</Td>
                       <Td className={`text-right font-mono ${bajoStock ? "text-danger-500 font-semibold" : ""}`}>
-                        {p.cantidad_general} <span className="text-surface-500 text-xs ml-1">{p.unidad_medida}</span>
+                        {fmt2(p.cantidad_general)} <span className="text-surface-500 text-xs ml-1">{p.unidad_medida}</span>
                         {bajoStock && <Badge variant="danger" size="sm" dot className="ml-1" />}
                       </Td>
-                      <Td className="text-right font-mono text-surface-400">{p.stock_minimo || 0}</Td>
+                      <Td className="text-right font-mono text-surface-400">{fmt2(p.stock_minimo || 0)}</Td>
                       <Td className="text-right text-primary-500 font-mono font-semibold">${p.precio_unitario.toFixed(2)}</Td>
                       <Td className="text-right">
                         <div className="flex items-center justify-end gap-1">
@@ -435,8 +435,8 @@ export default function InventarioGeneral() {
                 <tr key={p.id} className="border-b border-surface-700/50">
                   <td className="py-2 text-surface-50">{p.nombre}</td>
                   <td className="py-2 text-surface-500">{p.categoria || "—"}</td>
-                  <td className="py-2 text-right text-surface-300 font-mono">{p.cantidad_general} {p.unidad_medida}</td>
-                  <td className="py-2 text-right text-surface-500 font-mono">{p.stock_minimo || 0}</td>
+                  <td className="py-2 text-right text-surface-300 font-mono">{fmt2(p.cantidad_general)} {p.unidad_medida}</td>
+                  <td className="py-2 text-right text-surface-500 font-mono">{fmt2(p.stock_minimo || 0)}</td>
                   <td className="py-2 text-right text-primary-500 font-mono">${p.precio_unitario.toFixed(2)}</td>
                 </tr>
               ))}

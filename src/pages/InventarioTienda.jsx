@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download, Package, List, Check } from "lucide-react";
-import { parseNum } from "../utils/numbers";
+import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import {
@@ -113,15 +113,15 @@ export default function InventarioTienda() {
       error(t("Nombre, precio costo, precio venta y cantidad son obligatorios"));
       return;
     }
-    const pc = parseNum(precio_unitario);
-    const cant = parseNum(cantidad);
-    const pv = parseNum(precio_venta);
+    const pc = a2(parseNum(precio_unitario));
+    const cant = a2(parseNum(cantidad));
+    const pv = a2(parseNum(precio_venta));
     if (!(pc > 0)) { error(t("El precio costo debe ser mayor a 0")); return; }
     if (!(pv > 0)) { error(t("El precio venta debe ser mayor a 0")); return; }
     if (!(cant > 0)) { error(t("La cantidad debe ser mayor a 0")); return; }
 
     try {
-      const sm = stock_minimo ? parseNum(stock_minimo) : null;
+      const sm = stock_minimo ? a2(parseNum(stock_minimo)) : null;
       await invoke("crear_producto_y_transferir_a_tienda", {
         input: {
           nombre: nombre.trim(),
@@ -168,24 +168,24 @@ export default function InventarioTienda() {
     if (!transfer.product_id || !transfer.cantidad || !transfer.precio_venta) return;
     try {
       if (origenId) {
-        const sm = transfer.stock_minimo ? parseNum(transfer.stock_minimo) : null;
+        const sm = transfer.stock_minimo ? a2(parseNum(transfer.stock_minimo)) : null;
         await invoke("transferir_desde_almacen", {
           input: {
             warehouse_id: parseInt(origenId),
             product_id: parseInt(transfer.product_id),
-            cantidad: parseNum(transfer.cantidad),
-            precio_venta: parseNum(transfer.precio_venta),
+            cantidad: a2(parseNum(transfer.cantidad)),
+            precio_venta: a2(parseNum(transfer.precio_venta)),
             stock_minimo: sm,
           },
         });
         success(t("Producto transferido desde el almacén"));
       } else {
-        const sm = transfer.stock_minimo ? parseNum(transfer.stock_minimo) : null;
+        const sm = transfer.stock_minimo ? a2(parseNum(transfer.stock_minimo)) : null;
         await invoke("transferir_a_tienda", {
           input: {
             product_id: parseInt(transfer.product_id),
-            cantidad: parseNum(transfer.cantidad),
-            precio_venta: parseNum(transfer.precio_venta),
+            cantidad: a2(parseNum(transfer.cantidad)),
+            precio_venta: a2(parseNum(transfer.precio_venta)),
             stock_minimo: sm,
           },
         });
@@ -236,7 +236,7 @@ export default function InventarioTienda() {
           rows: filtrados.map(item => [
             item.nombre,
             item.categoria || "—",
-            `${item.cantidad} ${item.unidad_medida}`,
+            `${fmt2(item.cantidad)} ${item.unidad_medida}`,
             `$${item.precio_venta.toFixed(2)}`,
             `$${item.precio_unitario.toFixed(2)}`,
             `$${(item.precio_venta - item.precio_unitario).toFixed(2)}`,
@@ -263,14 +263,14 @@ export default function InventarioTienda() {
   }
 
   async function guardarAjuste() {
-    const nuevaCant = parseNum(ajusteCant);
+    const nuevaCant = a2(parseNum(ajusteCant));
     if (!(nuevaCant >= 0)) {
       error(t("Ingresa una cantidad válida (puede ser 0 o decimal)"));
       return;
     }
     try {
-      const pv = ajustePrecio.trim() ? parseNum(ajustePrecio) : undefined;
-      const sm = ajusteStockMin.trim() ? parseNum(ajusteStockMin) : null;
+      const pv = ajustePrecio.trim() ? a2(parseNum(ajustePrecio)) : undefined;
+      const sm = ajusteStockMin.trim() ? a2(parseNum(ajusteStockMin)) : null;
       const result = await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: nuevaCant, precioVenta: pv, stockMinimo: sm });
       if (result === null) {
         setItems(prev => prev.filter(i => i.id !== showAjuste.id));
@@ -372,7 +372,7 @@ export default function InventarioTienda() {
                     <div>
                       <p className="text-surface-500 text-xs font-medium">{t("Stock")}</p>
                       <p className={`text-xl font-bold font-mono ${bajoStock ? "text-danger-500" : "text-primary-500"}`}>
-                        {item.cantidad}
+                        {fmt2(item.cantidad)}
                       </p>
                       {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">{t("Stock bajo")}</Badge>}
                     </div>
@@ -393,7 +393,7 @@ export default function InventarioTienda() {
                   </div>
                   <div className="pt-3 border-t border-surface-700 flex items-center justify-between">
                     <span className="text-xs text-surface-500">
-                      {t("{unidad} • Min: {min}", { unidad: item.unidad_medida, min: item.stock_minimo || 0 })}
+                      {t("{unidad} • Min: {min}", { unidad: item.unidad_medida, min: fmt2(item.stock_minimo || 0) })}
                     </span>
                     {item.origen_almacen && (
                       <Badge variant="primary" size="sm" dot>
@@ -550,7 +550,7 @@ export default function InventarioTienda() {
                   <tr key={item.id} className="border-b border-surface-700/50">
                     <td className="py-2 text-surface-50">{item.nombre}</td>
                     <td className="py-2 text-surface-500">{item.categoria || "—"}</td>
-                    <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad} {item.unidad_medida}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">{fmt2(item.cantidad)} {item.unidad_medida}</td>
                     <td className="py-2 text-right text-surface-100 font-mono">${item.precio_venta.toFixed(2)}</td>
                     <td className="py-2 text-right text-surface-400 font-mono">${item.precio_unitario.toFixed(2)}</td>
                     <td className={`py-2 text-right font-mono ${ganancia > 0 ? "text-success-500" : "text-danger-500"}`}>${ganancia.toFixed(2)}</td>
@@ -636,7 +636,7 @@ export default function InventarioTienda() {
                           <span className="truncate">{p.nombre}</span>
                           <span className="flex items-center gap-3 shrink-0 text-xs">
                             <span className="text-surface-500">{t("Costo: {monto}", { monto: `$${Number(p.precio_unitario).toFixed(2)}` })}</span>
-                            <span className="text-surface-500">{t("Stock: {n} {unidad}", { n: p.cantidad_general, unidad: p.unidad_medida })}</span>
+                            <span className="text-surface-500">{t("Stock: {n} {unidad}", { n: fmt2(p.cantidad_general), unidad: p.unidad_medida })}</span>
                           </span>
                           {selected && <Check size={14} className="text-primary-400 shrink-0" />}
                         </button>

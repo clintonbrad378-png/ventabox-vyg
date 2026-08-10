@@ -2,6 +2,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::database::Database;
+use crate::util::r2;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Sale {
@@ -63,7 +64,8 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         let mut sale_items_data: Vec<(i64, f64, f64, f64, f64, f64, String)> = Vec::new();
 
         for item in &input.items {
-            if !(item.cantidad > 0.0) {
+            let cantidad = r2(item.cantidad);
+            if !(cantidad > 0.0) {
                 return Err("La cantidad debe ser mayor a 0".to_string());
             }
 
@@ -77,21 +79,21 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             ).map_err(|_| format!("Producto con ID {} no encontrado", item.product_id))?;
 
-            if stock_actual < item.cantidad {
+            if stock_actual < cantidad {
                 return Err(format!("Stock insuficiente de '{}': disponible {} {}, solicitado {}",
-                    nombre, stock_actual, um, item.cantidad));
+                    nombre, stock_actual, um, cantidad));
             }
 
-            let subtotal = precio_venta * item.cantidad;
-            let ganancia = (precio_venta - precio_costo) * item.cantidad;
-            total += subtotal;
+            let subtotal = r2(precio_venta * cantidad);
+            let ganancia = r2((precio_venta - precio_costo) * cantidad);
+            total = r2(total + subtotal);
 
-            sale_items_data.push((item.product_id, item.cantidad, precio_venta, subtotal, precio_costo, ganancia, nombre));
+            sale_items_data.push((item.product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia, nombre));
         }
 
         let modo_pago = input.modo_pago.unwrap_or_else(|| "efectivo".to_string());
-        let monto_transferencia = input.monto_transferencia.unwrap_or(0.0);
-        let monto_efectivo = input.monto_efectivo.unwrap_or(total);
+        let monto_transferencia = r2(input.monto_transferencia.unwrap_or(0.0));
+        let monto_efectivo = r2(input.monto_efectivo.unwrap_or(total));
 
         if !(monto_transferencia >= 0.0) {
             return Err("El monto de transferencia no puede ser negativo".to_string());

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Trash2, RefreshCw, Archive, Printer, Download } from "lucide-react";
-import { parseNum } from "../utils/numbers";
+import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { Button, Input, Select, Modal, Badge } from "../components/ui";
@@ -131,7 +131,7 @@ export default function Merma() {
 
   async function registrar() {
     if (!form.product_id || !form.cantidad || registrandoRef.current) return;
-    const cant = parseNum(form.cantidad);
+    const cant = a2(parseNum(form.cantidad));
     if (!(cant > 0)) { error(t("La cantidad debe ser mayor a 0")); return; }
     registrandoRef.current = true;
     setRegistrando(true);
@@ -165,7 +165,7 @@ export default function Merma() {
     .filter(p => p.cantidad_general > 0)
     .map(p => ({
       value: String(p.id),
-      label: t("{nombre} — Stock: {cant} {unidad} ({precio})", { nombre: p.nombre, cant: p.cantidad_general, unidad: p.unidad_medida, precio: p.precio_unitario.toFixed(2) }),
+      label: t("{nombre} — Stock: {cant} {unidad} ({precio})", { nombre: p.nombre, cant: fmt2(p.cantidad_general), unidad: p.unidad_medida, precio: p.precio_unitario.toFixed(2) }),
     }));
 
   return (
@@ -236,7 +236,7 @@ export default function Merma() {
                 {mermasFiltradas.map((m) => (
                   <TableRow key={m.id} className="border-b border-surface-700/50 hover:bg-surface-800/30">
                     <Td className="font-medium">{m.nombre}</Td>
-                    <Td className="text-right font-mono text-danger-500">{m.cantidad}</Td>
+                    <Td className="text-right font-mono text-danger-500">{fmt2(m.cantidad)}</Td>
                     <Td className="text-right font-mono text-surface-400">${m.precio_costo.toFixed(2)}</Td>
                     <Td className="text-right font-mono text-surface-100">${(m.cantidad * m.precio_costo).toFixed(2)}</Td>
                     <Td className="text-surface-400">{m.destino || "—"}</Td>
@@ -312,7 +312,7 @@ export default function Merma() {
               {mermasFiltradas.map((m) => (
                 <tr key={m.id} className="border-b border-surface-700/50">
                   <td className="py-2 text-surface-50">{m.nombre}</td>
-                  <td className="py-2 text-right text-surface-300 font-mono">{m.cantidad}</td>
+                  <td className="py-2 text-right text-surface-300 font-mono">{fmt2(m.cantidad)}</td>
                   <td className="py-2 text-right text-surface-300 font-mono">${m.precio_costo.toFixed(2)}</td>
                   <td className="py-2 text-right text-primary-500 font-mono">${(m.cantidad * m.precio_costo).toFixed(2)}</td>
                   <td className="py-2 text-surface-500">{m.destino || "—"}</td>

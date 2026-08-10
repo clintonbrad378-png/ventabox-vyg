@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::database::Database;
 use crate::commands::products::ProductInput;
+use crate::util::r2;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Warehouse {
@@ -144,10 +145,13 @@ pub struct WarehouseTransferInput {
 #[tauri::command]
 pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInput) -> Result<String, String> {
     db.licencia.validar()?;
-    if !(input.cantidad > 0.0) {
+    let cantidad = r2(input.cantidad);
+    let precio_venta = r2(input.precio_venta);
+    let stock_minimo = input.stock_minimo.map(r2);
+    if !(cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
-    if !(input.precio_venta > 0.0) {
+    if !(precio_venta > 0.0) {
         return Err("El precio de venta debe ser mayor a 0".to_string());
     }
 
@@ -169,14 +173,14 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|_| "Producto no encontrado en el almacén".to_string())?;
 
-        if cant_almacen < input.cantidad {
+        if cant_almacen < cantidad {
             return Err(format!("Stock insuficiente en '{}': disponible {} {}, solicitado {}",
-                nombre, cant_almacen, um, input.cantidad));
+                nombre, cant_almacen, um, cantidad));
         }
 
         conn.execute(
             "UPDATE warehouse_inventory SET cantidad = cantidad - ?1, updated_at=?2 WHERE warehouse_id=?3 AND product_id=?4",
-            rusqlite::params![input.cantidad, now, input.warehouse_id, input.product_id],
+            rusqlite::params![cantidad, now, input.warehouse_id, input.product_id],
         ).map_err(|e| e.to_string())?;
 
         conn.execute(
@@ -193,9 +197,9 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
         if let Some((inv_id, cant_actual)) = existing {
             conn.execute(
                 "UPDATE store_inventory SET cantidad=?1, precio_venta=?2, updated_at=?3, origen_almacen=?4 WHERE id=?5",
-                rusqlite::params![cant_actual + input.cantidad, input.precio_venta, now, nombre_almacen, inv_id],
+                rusqlite::params![r2(cant_actual + cantidad), precio_venta, now, nombre_almacen, inv_id],
             ).map_err(|e| e.to_string())?;
-            if let Some(sm) = input.stock_minimo {
+            if let Some(sm) = stock_minimo {
                 conn.execute(
                     "UPDATE store_inventory SET stock_minimo=?1, updated_at=?2 WHERE id=?3",
                     rusqlite::params![sm, now, inv_id],
@@ -205,7 +209,7 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
             conn.execute(
                 "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, updated_at, origen_almacen)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![input.product_id, input.cantidad, input.stock_minimo.unwrap_or(0.0), input.precio_venta, now, nombre_almacen],
+                rusqlite::params![input.product_id, cantidad, stock_minimo.unwrap_or(0.0), precio_venta, now, nombre_almacen],
             ).map_err(|e| e.to_string())?;
         }
 
@@ -214,12 +218,12 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
              VALUES ('transfer', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 format!("Transferencia desde '{}': {} {} de '{}' a tienda (P.Venta: ${:.2})",
-                    nombre_almacen, input.cantidad, um, nombre, input.precio_venta),
-                input.product_id, input.cantidad, um, now
+                    nombre_almacen, cantidad, um, nombre, precio_venta),
+                input.product_id, cantidad, um, now
             ],
         ).map_err(|e| e.to_string())?;
 
-        Ok(format!("Transferencia desde '{}' completada: {} {} de '{}'", nombre_almacen, input.cantidad, um, nombre))
+        Ok(format!("Transferencia desde '{}' completada: {} {} de '{}'", nombre_almacen, cantidad, um, nombre))
     })
 }
 
@@ -234,7 +238,9 @@ pub struct WarehouseEntryInput {
 #[tauri::command]
 pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Result<String, String> {
     db.licencia.validar()?;
-    if !(input.cantidad > 0.0) {
+    let cantidad = r2(input.cantidad);
+    let nuevo_costo = input.nuevo_costo.map(r2);
+    if !(cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
 
@@ -253,7 +259,7 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
 
-        if let Some(costo) = input.nuevo_costo {
+        if let Some(costo) = nuevo_costo {
             conn.execute(
                 "UPDATE products SET precio_unitario = ?1, updated_at = ?2 WHERE id=?3",
                 rusqlite::params![costo, now, input.product_id],
@@ -269,13 +275,13 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
         if let Some((inv_id, cant_actual)) = existing {
             conn.execute(
                 "UPDATE warehouse_inventory SET cantidad=?1, updated_at=?2 WHERE id=?3",
-                rusqlite::params![cant_actual + input.cantidad, now, inv_id],
+                rusqlite::params![r2(cant_actual + cantidad), now, inv_id],
             ).map_err(|e| e.to_string())?;
         } else {
             conn.execute(
                 "INSERT INTO warehouse_inventory (warehouse_id, product_id, cantidad, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![input.warehouse_id, input.product_id, input.cantidad, now, now],
+                rusqlite::params![input.warehouse_id, input.product_id, cantidad, now, now],
             ).map_err(|e| e.to_string())?;
         }
 
@@ -283,12 +289,12 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
             "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
              VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
-                format!("Entraron {} {} de '{}' al almacén '{}'", input.cantidad, um, nombre, nombre_almacen),
-                input.product_id, input.cantidad, um, now
+                format!("Entraron {} {} de '{}' al almacén '{}'", cantidad, um, nombre, nombre_almacen),
+                input.product_id, cantidad, um, now
             ],
         ).map_err(|e| e.to_string())?;
 
-        Ok(format!("Entraron {} {} de '{}' al almacén '{}'", input.cantidad, um, nombre, nombre_almacen))
+        Ok(format!("Entraron {} {} de '{}' al almacén '{}'", cantidad, um, nombre, nombre_almacen))
     })
 }
 
@@ -338,13 +344,15 @@ pub struct WarehouseProductResult {
 #[tauri::command]
 pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: ProductInput) -> Result<WarehouseProductResult, String> {
     db.licencia.validar()?;
+    let precio_unitario = r2(input.precio_unitario);
+    let cantidad_general = r2(input.cantidad_general);
     if input.nombre.trim().is_empty() {
         return Err("El nombre del producto es obligatorio".to_string());
     }
-    if !(input.precio_unitario > 0.0) {
+    if !(precio_unitario > 0.0) {
         return Err("El precio debe ser mayor a 0".to_string());
     }
-    if !(input.cantidad_general >= 0.0) {
+    if !(cantidad_general >= 0.0) {
         return Err("La cantidad no puede ser negativa".to_string());
     }
     if input.unidad_medida.trim().is_empty() {
@@ -365,7 +373,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
         conn.execute(
             "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)",
-            rusqlite::params![input.nombre, desc, cat, input.precio_unitario, input.unidad_medida, now, now],
+            rusqlite::params![input.nombre, desc, cat, precio_unitario, input.unidad_medida, now, now],
         ).map_err(|e| e.to_string())?;
 
         let product_id = conn.last_insert_rowid();
@@ -373,7 +381,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
         conn.execute(
             "INSERT INTO warehouse_inventory (warehouse_id, product_id, cantidad, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![warehouse_id, product_id, input.cantidad_general, now, now],
+            rusqlite::params![warehouse_id, product_id, cantidad_general, now, now],
         ).map_err(|e| e.to_string())?;
 
         conn.execute(
@@ -381,7 +389,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
              VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 format!("Se creó el producto '{}' en el almacén '{}' ({})", input.nombre, nombre_almacen, input.unidad_medida),
-                product_id, input.cantidad_general, input.unidad_medida, now
+                product_id, cantidad_general, input.unidad_medida, now
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -389,9 +397,9 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
             id: product_id,
             product_id,
             nombre: input.nombre,
-            cantidad: input.cantidad_general,
+            cantidad: cantidad_general,
             unidad_medida: input.unidad_medida,
-            precio_unitario: input.precio_unitario,
+            precio_unitario,
             warehouse_id,
         })
     })

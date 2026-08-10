@@ -2,6 +2,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::database::Database;
+use crate::util::r2;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct WasteEntry {
@@ -26,7 +27,8 @@ pub struct WasteInput {
 #[tauri::command]
 pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEntry, String> {
     db.licencia.validar()?;
-    if !(input.cantidad > 0.0) {
+    let cantidad = r2(input.cantidad);
+    if !(cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
     if input.tipo_origen != "general" && input.tipo_origen != "tienda" {
@@ -50,13 +52,13 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
                 |row| row.get(0),
             ).map_err(|e| e.to_string())?;
 
-            if cant_gral < input.cantidad {
+            if cant_gral < cantidad {
                 return Err(format!("Stock insuficiente en inventario general de '{}': disponible {} {}", nombre, cant_gral, um));
             }
 
             conn.execute(
                 "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id=?3",
-                rusqlite::params![input.cantidad, now, input.product_id],
+                rusqlite::params![cantidad, now, input.product_id],
             ).map_err(|e| e.to_string())?;
         } else {
             let cant_tienda: f64 = conn.query_row(
@@ -65,13 +67,13 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
                 |row| row.get(0),
             ).map_err(|e| e.to_string())?;
 
-            if cant_tienda < input.cantidad {
+            if cant_tienda < cantidad {
                 return Err(format!("Stock insuficiente en tienda de '{}': disponible {} {}", nombre, cant_tienda, um));
             }
 
             conn.execute(
                 "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
-                rusqlite::params![input.cantidad, now, input.product_id],
+                rusqlite::params![cantidad, now, input.product_id],
             ).map_err(|e| e.to_string())?;
 
             conn.execute(
@@ -82,7 +84,7 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
 
         conn.execute(
             "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![input.product_id, input.cantidad, precio_costo, destino, input.tipo_origen, now],
+            rusqlite::params![input.product_id, cantidad, precio_costo, destino, input.tipo_origen, now],
         ).map_err(|e| e.to_string())?;
 
         let id = conn.last_insert_rowid();
@@ -91,8 +93,8 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
             "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
              VALUES ('waste', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
-                format!("Merma: {} {} de '{}' con destino '{}' (costo: ${:.2})", input.cantidad, um, nombre, destino, precio_costo),
-                input.product_id, input.cantidad, um, now
+                format!("Merma: {} {} de '{}' con destino '{}' (costo: ${:.2})", cantidad, um, nombre, destino, precio_costo),
+                input.product_id, cantidad, um, now
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -100,7 +102,7 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
             id,
             product_id: input.product_id,
             nombre,
-            cantidad: input.cantidad,
+            cantidad,
             precio_costo,
             destino,
             tipo_origen: input.tipo_origen,

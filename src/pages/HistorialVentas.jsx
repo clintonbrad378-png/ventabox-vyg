@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
+import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
@@ -87,7 +88,7 @@ export default function HistorialVentas() {
             rows.push([
               d.fecha,
               item.nombre,
-              String(item.cantidad),
+              fmt2(item.cantidad),
               `$${item.precio_unitario.toFixed(2)}`,
               `$${item.precio_costo.toFixed(2)}`,
               `$${(item.ganancia || 0).toFixed(2)}`,
@@ -139,7 +140,7 @@ export default function HistorialVentas() {
           ],
           rows: (venta.items || []).map(item => [
             item.nombre,
-            String(item.cantidad),
+            fmt2(item.cantidad),
             `$${item.precio_unitario.toFixed(2)}`,
             `$${item.subtotal.toFixed(2)}`,
           ]),
@@ -164,7 +165,7 @@ export default function HistorialVentas() {
         for (const item of v.items || []) {
           rows.push([
             item.nombre,
-            String(item.cantidad),
+            fmt2(item.cantidad),
             `$${item.precio_unitario.toFixed(2)}`,
             `$${item.subtotal.toFixed(2)}`,
           ]);
@@ -364,7 +365,7 @@ export default function HistorialVentas() {
                               {v.items.map((item) => (
                                 <TableRow key={item.id}>
                                   <Td>{item.nombre}</Td>
-                                  <Td className="text-right font-mono">{item.cantidad}</Td>
+                                  <Td className="text-right font-mono">{fmt2(item.cantidad)}</Td>
                                   <Td className="text-right font-mono">${item.precio_unitario.toFixed(2)}</Td>
                                   <Td className="text-right font-mono">${item.precio_costo.toFixed(2)}</Td>
                                   <Td className="text-right font-mono text-success-500 font-semibold">${(item.ganancia || 0).toFixed(2)}</Td>
@@ -448,7 +449,7 @@ export default function HistorialVentas() {
                           {v.items.map((item) => (
                             <tr key={item.id} className="border-b border-surface-700/50">
                               <td className="py-1 text-surface-50">{item.nombre}</td>
-                              <td className="py-1 text-right text-surface-300 font-mono">{item.cantidad}</td>
+                              <td className="py-1 text-right text-surface-300 font-mono">{fmt2(item.cantidad)}</td>
                               <td className="py-1 text-right text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</td>
                               <td className="py-1 text-right text-surface-500 font-mono">${item.precio_costo.toFixed(2)}</td>
                               <td className="py-1 text-right text-success-500 font-mono">${(item.ganancia || 0).toFixed(2)}</td>
@@ -516,7 +517,7 @@ export default function HistorialVentas() {
                 {(showSalePrint.items || []).map((item) => (
                   <tr key={item.id} className="border-b border-surface-700/50">
                     <td className="py-2 text-surface-50">{item.nombre}</td>
-                    <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">{fmt2(item.cantidad)}</td>
                     <td className="py-2 text-right text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</td>
                     <td className="py-2 text-right text-primary-500 font-mono">${item.subtotal.toFixed(2)}</td>
                   </tr>
@@ -569,7 +570,7 @@ export default function HistorialVentas() {
                   (v.items || []).map((item) => (
                     <tr key={item.id} className="border-b border-surface-700/50">
                       <td className="py-2 text-surface-50">{item.nombre}</td>
-                      <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad}</td>
+                      <td className="py-2 text-right text-surface-300 font-mono">{fmt2(item.cantidad)}</td>
                       <td className="py-2 text-right text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</td>
                       <td className="py-2 text-right text-primary-500 font-mono">${item.subtotal.toFixed(2)}</td>
                     </tr>

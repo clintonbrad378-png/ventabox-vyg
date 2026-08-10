@@ -5,7 +5,7 @@ import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog } from "../components/ui";
-import { parseNum, redondear } from "../utils/numbers";
+import { parseNum, redondear, fmt2 } from "../utils/numbers";
 
 function calcularPago(total, limite, modo) {
   if (modo === "efectivo") {
@@ -161,7 +161,7 @@ export default function Ventas() {
     if (!(n > 0)) return;
     const prod = carrito.find((p) => p.product_id === id);
     if (prod && n > prod.stock) {
-      error(t("Stock insuficiente de '{nombre}': disponible {stock} {unidad}", { nombre: prod.nombre, stock: prod.stock, unidad: prod.unidad_medida || "" }));
+      error(t("Stock insuficiente de '{nombre}': disponible {stock} {unidad}", { nombre: prod.nombre, stock: fmt2(prod.stock), unidad: prod.unidad_medida || "" }));
       return;
     }
     setCarrito((prev) =>
@@ -599,7 +599,7 @@ export default function Ventas() {
                 {ultimaVenta.items.map((item) => (
                   <tr key={item.id} className="border-b border-surface-700/50">
                     <td className="py-2 text-surface-50">{item.nombre}</td>
-                    <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">{fmt2(item.cantidad)}</td>
                     <td className="py-2 text-right text-surface-300 font-mono">${(item.precio_unitario ?? 0).toFixed(2)}</td>
                     <td className="py-2 text-right text-primary-500 font-mono">${(item.subtotal ?? 0).toFixed(2)}</td>
                   </tr>

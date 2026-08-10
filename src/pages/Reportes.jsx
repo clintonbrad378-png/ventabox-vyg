@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { FileText, Calendar, Sun, CalendarDays, Printer, Download, RefreshCw, Warehouse, Banknote, Smartphone } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
+import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Select } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
@@ -207,7 +208,7 @@ export default function Reportes() {
                     <TableRow key={item.nombre}>
                       <Td className="font-medium">{item.nombre}</Td>
                       <Td className="text-surface-500">{item.unidad_medida}</Td>
-                      <Td className="text-right font-mono">{item.cantidad_vendida}</Td>
+                      <Td className="text-right font-mono">{fmt2(item.cantidad_vendida)}</Td>
                       <Td className="text-right font-mono text-primary-500 font-semibold">${item.total_recaudado.toFixed(2)}</Td>
                       <Td className="text-right font-mono text-success-500 font-semibold">${item.ganancia_neta.toFixed(2)}</Td>
                     </TableRow>
@@ -310,7 +311,7 @@ export default function Reportes() {
                   <tr key={item.nombre} className="border-b border-surface-700/50">
                     <td className="py-2 text-surface-50">{item.nombre}</td>
                     <td className="py-2 text-surface-500">{item.unidad_medida}</td>
-                    <td className="py-2 text-right text-surface-300 font-mono">{item.cantidad_vendida}</td>
+                    <td className="py-2 text-right text-surface-300 font-mono">{fmt2(item.cantidad_vendida)}</td>
                     <td className="py-2 text-right text-primary-500 font-mono">${item.total_recaudado.toFixed(2)}</td>
                     <td className="py-2 text-right text-success-500 font-mono">${item.ganancia_neta.toFixed(2)}</td>
                   </tr>

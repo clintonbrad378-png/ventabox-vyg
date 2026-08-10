@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { History, Trash2, Search, RefreshCw, Printer, Download } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
+import { fmt2 } from "../utils/numbers";
 import { Button, Input, Select, SectionCard, Modal } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
@@ -77,7 +78,7 @@ export default function Movimientos() {
             m.created_at,
             t(tipoLabels[m.tipo] || m.tipo),
             tr(m.descripcion),
-            m.cantidad != null && m.cantidad !== 0 ? `${m.cantidad} ${m.unidad_medida || ""}` : "—",
+            m.cantidad != null && m.cantidad !== 0 ? `${fmt2(m.cantidad)} ${m.unidad_medida || ""}` : "—",
           ]),
           footer: [],
         },
@@ -196,7 +197,7 @@ export default function Movimientos() {
                     </Td>
                     <Td className="text-surface-300">{tr(m.descripcion)}</Td>
                     <Td className="text-right font-mono text-surface-400">
-                      {m.cantidad != null && m.cantidad !== 0 ? `${m.cantidad} ${m.unidad_medida || ""}` : "—"}
+                      {m.cantidad != null && m.cantidad !== 0 ? `${fmt2(m.cantidad)} ${m.unidad_medida || ""}` : "—"}
                     </Td>
                   </TableRow>
                 ))
@@ -233,7 +234,7 @@ export default function Movimientos() {
                   <td className="py-2 text-surface-300">{t(tipoLabels[m.tipo] || m.tipo)}</td>
                   <td className="py-2 text-surface-300">{tr(m.descripcion)}</td>
                   <td className="py-2 text-right text-surface-300 font-mono">
-                    {m.cantidad != null && m.cantidad !== 0 ? `${m.cantidad} ${m.unidad_medida || ""}` : "—"}
+                    {m.cantidad != null && m.cantidad !== 0 ? `${fmt2(m.cantidad)} ${m.unidad_medida || ""}` : "—"}
                   </td>
                 </tr>
               ))}

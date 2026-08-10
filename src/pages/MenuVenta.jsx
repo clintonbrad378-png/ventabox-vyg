@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Printer, RefreshCw } from "lucide-react";
 import { useLang, localeLang } from "../i18n";
+import { fmt2 } from "../utils/numbers";
 import { Button, Modal } from "../components/ui";
 
 export default function MenuVenta() {
@@ -82,7 +83,7 @@ export default function MenuVenta() {
                 {items.map((item) => (
                   <tr key={item.id} className="border-b border-surface-700/50">
                     <td className="py-3 px-4 text-surface-50 font-medium">{item.nombre}</td>
-                    <td className="py-3 px-4 text-right text-surface-300 font-mono">{item.cantidad} <span className="text-surface-500 text-xs">{item.unidad_medida}</span></td>
+                    <td className="py-3 px-4 text-right text-surface-300 font-mono">{fmt2(item.cantidad)} <span className="text-surface-500 text-xs">{item.unidad_medida}</span></td>
                     <td className="py-3 px-4 text-center text-surface-600">________</td>
                     <td className="py-3 px-4 text-right text-primary-500 font-mono font-semibold">${item.precio_venta.toFixed(2)}</td>
                     <td className="py-3 px-4 text-center text-surface-600">________</td>
@@ -128,7 +129,7 @@ export default function MenuVenta() {
               {items.map((item) => (
                 <tr key={item.id} className="border-b border-surface-700/50">
                   <td className="py-3 text-surface-50">{item.nombre}</td>
-                  <td className="py-3 text-right text-surface-300 font-mono">{item.cantidad} <span className="text-surface-500 text-xs">{item.unidad_medida}</span></td>
+                  <td className="py-3 text-right text-surface-300 font-mono">{fmt2(item.cantidad)} <span className="text-surface-500 text-xs">{item.unidad_medida}</span></td>
                   <td className="py-3 text-center text-surface-600">________</td>
                   <td className="py-3 text-right text-primary-500 font-mono font-semibold">${item.precio_venta.toFixed(2)}</td>
                   <td className="py-3 text-center text-surface-600">________</td>
