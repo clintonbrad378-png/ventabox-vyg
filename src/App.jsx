@@ -25,7 +25,7 @@ import { Lock, UserRound, Info } from "lucide-react";
 import { toggleFullscreen } from "./hooks/useKeyboardShortcuts";
 
 function PasswordGate() {
-  const { verificarPassword, passwordEnabled, loading, cambiarModo } = useAuth();
+  const { verificarPassword, passwordEnabled, loading, setModo } = useAuth();
   const { t } = useLang();
   const [password, setPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -83,7 +83,7 @@ function PasswordGate() {
           variant="secondary"
           icon={UserRound}
           className="w-full justify-center"
-          onClick={() => cambiarModo("dependiente")}
+          onClick={() => setModo("dependiente")}
         >
           {t("Entrar como dependiente (solo ventas)")}
         </Button>
