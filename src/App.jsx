@@ -104,6 +104,8 @@ function PasswordGate() {
 function AppContent() {
   const { modo, autenticado, loading } = useAuth();
 
+  useKeyboardShortcuts({});
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-screen bg-surface-950">
@@ -118,8 +120,6 @@ function AppContent() {
 
   const restricted = modo === "dependiente";
   const redirectTo = restricted ? "/ventas" : null;
-
-  useKeyboardShortcuts({});
 
   return (
     <div className="flex h-screen bg-surface-950 text-surface-50">
