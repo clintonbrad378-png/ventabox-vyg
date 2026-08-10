@@ -8,6 +8,14 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            label: Apple Silicon (M1/M2/M3)
+          - target: x86_64-apple-darwin
+            label: Intel
     steps:
       - name: Checkout código
         uses: actions/checkout@v4
@@ -15,7 +23,7 @@ jobs:
       - name: Instalar Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -37,8 +45,11 @@ jobs:
         with:
           tagName: 'v__VERSION__'
           releaseName: 'VentaBox v__VERSION__'
-          releaseBody: 'Build macOS (Apple Silicon) generado desde GitHub Actions.'
+          releaseBody: |
+            Build macOS generado desde GitHub Actions:
+            - **${{ matrix.label }}** (${{ matrix.target }}) — `.dmg`
+            Aplica para las dos arquitecturas; ambos instaladores se adjuntan a este release.
           releaseDraft: true
           prerelease: false
           uploadWorkflowArtifacts: true
-          args: '--target aarch64-apple-darwin'
+          args: '--target ${{ matrix.target }}'

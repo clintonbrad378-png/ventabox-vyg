@@ -13,11 +13,13 @@ export function useKeyboardShortcuts(handlers = {}) {
       }
       if (e.ctrlKey || e.metaKey) {
         const key = e.key.toLowerCase();
-        if (key === "f" && h["ctrl+f"]) {
+        if (e.metaKey && e.ctrlKey && key === "f") {
+          e.preventDefault();
+          toggleFullscreen();
+        } else if (key === "f" && h["ctrl+f"]) {
           e.preventDefault();
           h["ctrl+f"](e);
-        }
-        if (key === "n" && h["ctrl+n"]) {
+        } else if (key === "n" && h["ctrl+n"]) {
           e.preventDefault();
           h["ctrl+n"](e);
         }

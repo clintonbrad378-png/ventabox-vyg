@@ -43,6 +43,7 @@ supabase/                SQL de tablas + Edge Function de consulta + guía de co
 - Node.js 20+ y npm
 - Rust (stable) con `tauri-cli` v2
 - Linux: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`
+- macOS: Xcode Command Line Tools (`xcode-select --install`) y `icon.icns` en `src-tauri/icons/`
 
 ## Desarrollo
 
@@ -65,11 +66,13 @@ Los instaladores se generan en la nube con GitHub Actions (workflow manual):
 2. La versión se toma de `src-tauri/tauri.conf.json` (`version`), sin escribirla a mano.
 3. Se crea un **draft release** con el instalador:
    - **Windows**: instalador NSIS (instalación por usuario, en español, WebView2 con bootstrapper silencioso).
-   - **macOS**: `.dmg` para Apple Silicon.
+   - **macOS**: `.dmg` para **Apple Silicon** y otro para **Intel** (se generan ambos en el mismo release).
 4. Revisa el draft en **Releases**, publica cuando estés listo.
 
 > Los instaladores van firmados por la WebView2 de Windows automáticamente; SmartScreen
 > puede avisar en las primeras versiones porque el ejecutable no tiene firma de código.
+> En macOS el `.dmg` no está firmado por Apple: al abrirlo la primera vez usa
+> clic derecho → **Abrir** → **Abrir** para saltar Gatekeeper.
 
 ## Backups
 

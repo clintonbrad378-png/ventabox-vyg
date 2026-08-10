@@ -120,17 +120,17 @@ export default function Reportes() {
       </div>
 
       <div className="flex gap-2 overflow-x-auto pb-2 sm:pb-0">
-        {tabs.map((t) => (
+        {tabs.map((tab) => (
           <Button
-            key={t.key}
-            variant={periodo === t.key ? "primary" : "ghost"}
+            key={tab.key}
+            variant={periodo === tab.key ? "primary" : "ghost"}
             size="sm"
-            onClick={() => setPeriodo(t.key)}
+            onClick={() => setPeriodo(tab.key)}
             disabled={loading}
             className="whitespace-nowrap"
           >
-            <t.icon size={16} strokeWidth={1.5} />
-            {t(t.label)}
+            <tab.icon size={16} strokeWidth={1.5} />
+            {t(tab.label)}
           </Button>
         ))}
         <Select
