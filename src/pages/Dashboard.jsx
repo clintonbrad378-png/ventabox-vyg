@@ -4,6 +4,7 @@ import {
   Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart, AlertTriangle,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
+import { useLang } from "../i18n";
 import { Button, KpiCard, SectionCard, Modal } from "../components/ui";
 
 const tipoLabels = {
@@ -24,11 +25,12 @@ const tipoColors = {
 };
 
 function TodaySales({ items }) {
+  const { t } = useLang();
   if (!items?.length) {
     return (
       <div className="text-center py-8">
         <ShoppingCart className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
-        <p className="text-surface-500 text-sm">Sin ventas hoy</p>
+        <p className="text-surface-500 text-sm">{t("Sin ventas hoy")}</p>
       </div>
     );
   }
@@ -54,11 +56,12 @@ function TodaySales({ items }) {
 }
 
 function ActivityFeed({ movements }) {
+  const { t, tr } = useLang();
   if (!movements?.length) {
     return (
       <div className="text-center py-8">
         <Activity className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
-        <p className="text-surface-500 text-sm">Sin movimientos recientes</p>
+        <p className="text-surface-500 text-sm">{t("Sin movimientos recientes")}</p>
       </div>
     );
   }
@@ -71,7 +74,7 @@ function ActivityFeed({ movements }) {
         >
           <div className="flex items-center gap-3 min-w-0">
             <span className={`w-2 h-2 rounded-full shrink-0 ${tipoColors[m.tipo]?.split(" ")[1] || "bg-primary-500"}`} />
-            <span className="text-sm text-surface-300 truncate">{m.descripcion}</span>
+            <span className="text-sm text-surface-300 truncate">{tr(m.descripcion)}</span>
           </div>
           <span className="text-[11px] text-surface-500 font-mono shrink-0 ml-3">
             {m.created_at?.slice(0, 16).replace("T", " ")}
@@ -102,11 +105,12 @@ function LowStockList({ items, titulo }) {
 }
 
 function CategoryStats({ categories }) {
+  const { t } = useLang();
   if (!categories?.length) {
     return (
       <div className="text-center py-6">
         <Package className="w-10 h-10 text-surface-600 mx-auto mb-2 opacity-50" />
-        <p className="text-surface-500 text-sm">No hay categorías registradas</p>
+        <p className="text-surface-500 text-sm">{t("No hay categorías registradas")}</p>
       </div>
     );
   }
@@ -129,6 +133,7 @@ function CategoryStats({ categories }) {
 
 export default function Dashboard() {
   const { success, error } = useToast();
+  const { t } = useLang();
   const [data, setData] = useState(null);
   const [movements, setMovements] = useState([]);
   const [todaySales, setTodaySales] = useState([]);
@@ -181,7 +186,7 @@ export default function Dashboard() {
     setClosingDay(true);
     try {
       await invoke("cerrar_dia");
-      showTimedToast(success, "Día cerrado. Las ventas de hoy están ocultas del Dashboard pero siguen en el historial.");
+      showTimedToast(success, t("Día cerrado. Las ventas de hoy están ocultas del Dashboard pero siguen en el historial."));
       cargarTodo();
     } catch (e) {
       showTimedToast(error, String(e));
@@ -207,13 +212,12 @@ export default function Dashboard() {
   }
 
   const kpis = [
-    { key: "valor_inventario_general", label: "Valor Inventario General", icon: Package, variant: "info" },
-    { key: "valor_inventario_tienda", label: "Valor Inventario Tienda", icon: Store, variant: "info" },
-    { key: "bajo_stock_general", label: "Stock Bajo (Gral)", icon: AlertTriangle, variant: "danger" },
-    { key: "bajo_stock_tienda", label: "Stock Bajo (Tienda)", icon: AlertTriangle, variant: "danger" },
-    { key: "vendido_hoy", label: "Vendido Hoy", icon: DollarSign, variant: "success", disabled: data?.dia_cerrado },
-    { key: "ganancias_hoy", label: "Ganancias de Hoy", icon: TrendingUp, variant: "success", disabled: data?.dia_cerrado },
-    
+    { key: "valor_inventario_general", label: t("Valor Inventario General"), icon: Package, variant: "info" },
+    { key: "valor_inventario_tienda", label: t("Valor Inventario Tienda"), icon: Store, variant: "info" },
+    { key: "bajo_stock_general", label: t("Stock Bajo (Gral)"), icon: AlertTriangle, variant: "danger" },
+    { key: "bajo_stock_tienda", label: t("Stock Bajo (Tienda)"), icon: AlertTriangle, variant: "danger" },
+    { key: "vendido_hoy", label: t("Vendido Hoy"), icon: DollarSign, variant: "success", disabled: data?.dia_cerrado },
+    { key: "ganancias_hoy", label: t("Ganancias de Hoy"), icon: TrendingUp, variant: "success", disabled: data?.dia_cerrado },
   ];
 
   return (
@@ -222,9 +226,9 @@ export default function Dashboard() {
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <Target className="w-7 h-7 text-primary-500" />
-            Dashboard
+            {t("Dashboard")}
           </h2>
-          <p className="text-surface-500 text-sm mt-1">Resumen general de tu negocio</p>
+          <p className="text-surface-500 text-sm mt-1">{t("Resumen general de tu negocio")}</p>
         </div>
         <div className="flex gap-2">
           <Button
@@ -232,9 +236,9 @@ export default function Dashboard() {
             icon={RefreshCw}
             onClick={cargarTodo}
             disabled={loading}
-            aria-label="Actualizar datos"
+            aria-label={t("Actualizar datos")}
           >
-            Actualizar
+            {t("Actualizar")}
           </Button>
           <Button
             variant="danger"
@@ -242,7 +246,7 @@ export default function Dashboard() {
             onClick={() => setShowResetConfirm(true)}
             disabled={data?.dia_cerrado || loading || resetting}
           >
-            Resetear Ventas
+            {t("Resetear Ventas")}
           </Button>
           <Button
             variant={data?.dia_cerrado ? "ghost" : "secondary"}
@@ -250,7 +254,7 @@ export default function Dashboard() {
             onClick={handleCloseDay}
             disabled={data?.dia_cerrado || loading || closingDay}
           >
-            {data?.dia_cerrado ? "Día Cerrado" : "Cerrar Día"}
+            {data?.dia_cerrado ? t("Día Cerrado") : t("Cerrar Día")}
           </Button>
         </div>
       </div>
@@ -275,35 +279,35 @@ export default function Dashboard() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <SectionCard title="Ventas de Hoy" icon={ShoppingCart}>
+        <SectionCard title={t("Ventas de Hoy")} icon={ShoppingCart}>
           {data?.dia_cerrado ? (
             <div className="text-center py-8">
               <Lock className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
-              <p className="text-surface-500 text-sm">Día cerrado</p>
+              <p className="text-surface-500 text-sm">{t("Día cerrado")}</p>
             </div>
           ) : (
             <TodaySales items={todaySales} />
           )}
         </SectionCard>
-        <SectionCard title="Actividad Reciente" icon={Activity}>
+        <SectionCard title={t("Actividad Reciente")} icon={Activity}>
           <ActivityFeed movements={movements} />
         </SectionCard>
       </div>
 
-      <SectionCard title="Productos por Categoría" icon={Package}>
+      <SectionCard title={t("Productos por Categoría")} icon={Package}>
         <CategoryStats categories={data?.productos_por_categoria} />
       </SectionCard>
 
-      <SectionCard title="Productos con Stock Bajo" icon={AlertTriangle}>
+      <SectionCard title={t("Productos con Stock Bajo")} icon={AlertTriangle}>
         {!data?.bajo_stock_general_lista?.length && !data?.bajo_stock_tienda_lista?.length ? (
           <div className="text-center py-8">
             <AlertTriangle className="w-10 h-10 text-surface-600 mx-auto mb-2 opacity-50" />
-            <p className="text-surface-500 text-sm">No hay productos con stock bajo</p>
+            <p className="text-surface-500 text-sm">{t("No hay productos con stock bajo")}</p>
           </div>
         ) : (
           <>
-            <LowStockList items={data?.bajo_stock_general_lista} titulo="Inventario General" />
-            <LowStockList items={data?.bajo_stock_tienda_lista} titulo="Tienda" />
+            <LowStockList items={data?.bajo_stock_general_lista} titulo={t("Inventario General")} />
+            <LowStockList items={data?.bajo_stock_tienda_lista} titulo={t("Tienda")} />
           </>
         )}
       </SectionCard>
@@ -311,21 +315,20 @@ export default function Dashboard() {
       <Modal
         isOpen={showResetConfirm}
         onClose={() => setShowResetConfirm(false)}
-        title="¿Resetear ventas del día?"
+        title={t("¿Resetear ventas del día?")}
         size="sm"
       >
         <div className="space-y-2">
           <p className="text-surface-300 text-sm">
-            Se eliminarán <strong>todas las ventas de hoy</strong> y los productos volverán al inventario de la tienda.
-            Esta acción no se puede deshacer.
+            {t("Se eliminarán todas las ventas de hoy y los productos volverán al inventario de la tienda. Esta acción no se puede deshacer.")}
           </p>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowResetConfirm(false)} disabled={resetting}>
-            Cancelar
+            {t("Cancelar")}
           </Button>
           <Button variant="danger" onClick={handleReset} isLoading={resetting}>
-            Sí, Resetear
+            {t("Sí, Resetear")}
           </Button>
         </div>
       </Modal>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Settings } from "lucide-react";
+import { useLang } from "../i18n";
 import PasswordSection from "./configuracion/PasswordSection";
 import ShortcutsSection from "./configuracion/ShortcutsSection";
 import BackupSection from "./configuracion/BackupSection";
@@ -9,6 +10,7 @@ import BankSection from "./configuracion/BankSection";
 import ImportSection from "./configuracion/ImportSection";
 
 export default function Configuracion() {
+  const { t } = useLang();
   const [syncRefreshKey, setSyncRefreshKey] = useState(0);
 
   return (
@@ -16,9 +18,9 @@ export default function Configuracion() {
       <div>
         <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
           <Settings size={22} strokeWidth={1.5} className="text-primary-500" />
-          Configuración
+          {t("Configuración")}
         </h2>
-        <p className="text-surface-500 text-sm mt-1">Gestiona la seguridad y preferencias del sistema</p>
+        <p className="text-surface-500 text-sm mt-1">{t("Gestiona la seguridad y preferencias del sistema")}</p>
       </div>
 
       <PasswordSection />

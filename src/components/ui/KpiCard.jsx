@@ -1,4 +1,5 @@
 import { TrendingUp, TrendingDown, Lock } from "lucide-react";
+import { useLang } from "../../i18n";
 
 const variants = {
   info: { border: "border-primary-500", iconBg: "bg-primary-100 dark:bg-primary-900/30", iconColor: "text-primary-600 dark:text-primary-400" },
@@ -10,6 +11,7 @@ const variants = {
 
 export default function KpiCard({ icon: Icon, label, value, variant = "info", disabled = false, trend, format = "currency" }) {
   const s = variants[variant];
+  const { t } = useLang();
 
   function formatted() {
     if (typeof value !== "number") return value;
@@ -41,7 +43,7 @@ export default function KpiCard({ icon: Icon, label, value, variant = "info", di
               {trend > 0 && <TrendingUp className="w-3 h-3" />}
               {trend < 0 && <TrendingDown className="w-3 h-3" />}
               {trend >= 0 ? "+" : ""}{trend.toFixed(1)}%
-              <span className="text-surface-500">vs mes anterior</span>
+              <span className="text-surface-500">{t("vs mes anterior")}</span>
             </div>
           )}
         </div>

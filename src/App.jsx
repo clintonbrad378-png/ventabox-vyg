@@ -19,11 +19,14 @@ import Merma from "./pages/Merma";
 import ActivacionLicencia from "./pages/ActivacionLicencia";
 import { Button, Input } from "./components/ui";
 import ErrorBoundary from "./components/ErrorBoundary";
-import { Lock } from "lucide-react";
+import LanguageSwitcher from "./components/LanguageSwitcher";
+import { useLang } from "./i18n";
+import { Lock, UserRound, Info } from "lucide-react";
 import { toggleFullscreen } from "./hooks/useKeyboardShortcuts";
 
 function PasswordGate() {
-  const { verificarPassword, passwordEnabled, loading } = useAuth();
+  const { verificarPassword, passwordEnabled, loading, cambiarModo } = useAuth();
+  const { t } = useLang();
   const [password, setPassword] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -42,8 +45,8 @@ function PasswordGate() {
       <div className="w-full max-w-sm mx-4 rounded-2xl border border-surface-700 bg-surface-900 p-8 shadow-2xl">
         <div className="text-center mb-6">
           <Lock size={40} className="mx-auto text-primary-500 mb-3" />
-          <h2 className="text-xl font-bold text-surface-50">Acceso Restringido</h2>
-          <p className="text-surface-500 text-sm mt-1">Ingresa la contraseña de gerente</p>
+          <h2 className="text-xl font-bold text-surface-50">{t("Acceso Restringido")}</h2>
+          <p className="text-surface-500 text-sm mt-1">{t("Ingresa la contraseña de gerente")}</p>
         </div>
         <Input
           type="password"
@@ -52,11 +55,11 @@ function PasswordGate() {
           onKeyDown={async (e) => {
             if (e.key === "Enter" && password) {
               const ok = await verificarPassword(password);
-              if (!ok) setErrorMsg("Contraseña incorrecta");
+              if (!ok) setErrorMsg(t("Contraseña incorrecta"));
               setPassword("");
             }
           }}
-          placeholder="Contraseña..."
+          placeholder={t("Contraseña...")}
           className="text-center text-lg"
         />
         {errorMsg && <p className="text-danger-500 text-xs mt-2 text-center">{errorMsg}</p>}
@@ -65,12 +68,34 @@ function PasswordGate() {
           disabled={!password}
           onClick={async () => {
             const ok = await verificarPassword(password);
-            if (!ok) setErrorMsg("Contraseña incorrecta");
+            if (!ok) setErrorMsg(t("Contraseña incorrecta"));
             setPassword("");
           }}
         >
-          Ingresar
+          {t("Ingresar")}
         </Button>
+        <div className="flex items-center gap-3 my-4">
+          <div className="h-px flex-1 bg-surface-700" />
+          <span className="text-xs text-surface-500">{t("o")}</span>
+          <div className="h-px flex-1 bg-surface-700" />
+        </div>
+        <Button
+          variant="secondary"
+          icon={UserRound}
+          className="w-full justify-center"
+          onClick={() => cambiarModo("dependiente")}
+        >
+          {t("Entrar como dependiente (solo ventas)")}
+        </Button>
+        <p className="mt-3 flex items-start gap-1.5 text-xs text-surface-500">
+          <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
+          <span>
+            {t("Modo dependiente: solo disponible la venta. El resto de funciones requieren el PIN del gerente.")}
+          </span>
+        </p>
+        <div className="mt-4 pt-4 border-t border-surface-700 flex justify-center">
+          <LanguageSwitcher />
+        </div>
       </div>
     </div>
   );
@@ -129,6 +154,7 @@ function App() {
   // local). Si se abre en un navegador sin Tauri, se muestra un aviso claro
   // en lugar de una pantalla colgada.
   const esTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const { t } = useLang();
 
   const [licenciaValida, setLicenciaValida] = useState(null);
   const [errorLicencia, setErrorLicencia] = useState(null);
@@ -141,9 +167,9 @@ function App() {
     } catch (e) {
       console.error("Error al verificar licencia:", e);
       setLicenciaValida(false);
-      setErrorLicencia("Error al verificar licencia: " + e);
+      setErrorLicencia(t("Error al verificar licencia: {err}", { err: String(e) }));
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     verificarLicencia();
@@ -166,10 +192,10 @@ function App() {
     return (
       <div className="flex items-center justify-center h-screen bg-surface-950 p-6">
         <div className="max-w-md w-full text-center">
-          <h1 className="text-2xl font-bold text-surface-50 mb-3">VentaBox Inventario</h1>
+          <h1 className="text-2xl font-bold text-surface-50 mb-3">{t("VentaBox Inventario")}</h1>
           <p className="text-surface-500 text-sm">
-            Esta aplicación se ejecuta en el escritorio y no es compatible con un navegador.
-            Ábrela desde su ejecutable (o con <code className="text-surface-300">npm run tauri dev</code>).
+            {t("Esta aplicación se ejecuta en el escritorio y no es compatible con un navegador.")}{" "}
+            {t("Ábrela desde su ejecutable (o con")} <code className="text-surface-300">npm run tauri dev</code>).
           </p>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { createPortal } from "react-dom";
+import { useLang } from "../../i18n";
 
 const sizes = {
   sm: "max-w-md",
@@ -23,6 +24,7 @@ export function Modal({
 }) {
   const modalRef = useRef(null);
   const previousActiveElement = useRef(null);
+  const { t } = useLang();
 
   useEffect(() => {
     if (isOpen) {
@@ -107,7 +109,7 @@ export function Modal({
               <button
                 onClick={onClose}
                 className="p-1.5 rounded-lg text-surface-400 hover:text-surface-100 hover:bg-surface-800 transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/30"
-                aria-label="Cerrar"
+                aria-label={t("Cerrar")}
               >
                 <X className="w-5 h-5" />
               </button>

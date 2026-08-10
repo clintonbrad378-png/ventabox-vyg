@@ -36,6 +36,26 @@ Abrir la URL del panel desde cualquier navegador → ingresar el PIN → ver inv
 
 ---
 
+## Reiniciar datos (empezar de cero en otra PC)
+
+Cuando se quiera migrar la app a otra PC con una base vacía, la nube debe
+vaciarse también: si no, los ids de la base nueva (que reinician en 1) chocan
+con los de la nube y el historial queda mezclado.
+
+1. En el dashboard: **SQL Editor → New query**.
+2. Pega el contenido de [`reset.sql`](reset.sql) y ejecútalo.
+3. **IMPORTANTE:** no vuelvas a abrir la app de la PC anterior con la
+   sincronización automática activa, o subirá de nuevo todo el historial.
+4. En la PC nueva: **Configuración → Supabase · Acceso Online** → pega la
+   Project URL y la service_role key → **Probar y Guardar** → **Activar** la
+   sincronización: el primer sync sube todo desde cero.
+
+Nota: el PIN del panel de consulta se conserva (la tabla `consulta_pin` no se
+borra); los teléfonos solo deben volver a ingresar el PIN porque las sesiones
+se limpian.
+
+---
+
 ## Notas
 - **Solo lectura:** la nube es un espejo; la app local sigue siendo la fuente de verdad.
 - **Plan gratuito:** la base puede pausarse tras ~7 días sin actividad; al volver a conectarse la app reanuda la sincronización.

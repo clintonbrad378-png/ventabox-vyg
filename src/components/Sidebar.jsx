@@ -4,6 +4,8 @@ import {
   Warehouse, Settings, UserCog, ShoppingBag, ShieldCheck, Archive,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { useLang } from "../i18n";
+import LanguageSwitcher from "./LanguageSwitcher";
 import { Button, Badge } from "./ui";
 
 const linksGerente = [
@@ -27,6 +29,7 @@ const linksDependiente = [
 
 export default function Sidebar() {
   const { modo, setModo } = useAuth();
+  const { t } = useLang();
   const navigate = useNavigate();
   const links = modo === "gerente" ? linksGerente : linksDependiente;
 
@@ -36,7 +39,7 @@ export default function Sidebar() {
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-xl font-bold text-surface-50 tracking-wide">VentaBox</h1>
-            <p className="text-surface-500 text-xs mt-1 font-medium">Sistema de Inventario</p>
+            <p className="text-surface-500 text-xs mt-1 font-medium">{t("Sistema de Inventario")}</p>
           </div>
         </div>
         <div className="mt-3 flex items-center gap-2">
@@ -46,9 +49,9 @@ export default function Sidebar() {
             className="flex items-center gap-1"
           >
             {modo === "gerente" ? (
-              <><UserCog size={12} /> Gerente</>
+              <><UserCog size={12} /> {t("Gerente")}</>
             ) : (
-              <><ShoppingBag size={12} /> Dependiente</>
+              <><ShoppingBag size={12} /> {t("Dependiente")}</>
             )}
           </Badge>
         </div>
@@ -68,7 +71,7 @@ export default function Sidebar() {
             }
           >
             <l.icon size={18} strokeWidth={1.5} className="flex-shrink-0" />
-            <span>{l.label}</span>
+            <span>{t(l.label)}</span>
           </NavLink>
         ))}
       </nav>
@@ -87,8 +90,11 @@ export default function Sidebar() {
             }
           }}
         >
-          {modo === "gerente" ? "Modo Dependiente" : "Modo Gerente"}
+          {modo === "gerente" ? t("Modo Dependiente") : t("Modo Gerente")}
         </Button>
+        <div className="flex justify-center">
+          <LanguageSwitcher />
+        </div>
         <p className="text-center text-surface-600 text-xs font-medium">v0.1.0</p>
       </div>
     </aside>

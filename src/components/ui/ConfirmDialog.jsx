@@ -1,6 +1,7 @@
 import { Modal } from "./Modal";
 import { Button } from "./Button";
 import { AlertTriangle, AlertCircle, HelpCircle } from "lucide-react";
+import { useLang } from "../../i18n";
 
 const variantConfig = {
   danger: { icon: AlertCircle, iconColor: "text-danger-500", bg: "bg-danger-500/10", border: "border-danger-500/20", btn: "danger" },
@@ -14,14 +15,17 @@ export function ConfirmDialog({
   onConfirm,
   title,
   message,
-  confirmText = "Confirmar",
-  cancelText = "Cancelar",
+  confirmText,
+  cancelText,
   variant = "danger",
   isLoading = false,
   icon: CustomIcon,
 }) {
+  const { t } = useLang();
   const { icon: DefaultIcon, iconColor, bg, border, btn } = variantConfig[variant];
   const Icon = CustomIcon || DefaultIcon;
+  const confirmLabel = confirmText ?? t("Confirmar");
+  const cancelLabel = cancelText ?? t("Cancelar");
 
   return (
     <Modal 
@@ -46,14 +50,14 @@ export function ConfirmDialog({
             onClick={onClose}
             disabled={isLoading}
           >
-            {cancelText}
+            {cancelLabel}
           </Button>
           <Button
             variant={btn}
             onClick={onConfirm}
             isLoading={isLoading}
           >
-            {confirmText}
+            {confirmLabel}
           </Button>
         </div>
       </div>

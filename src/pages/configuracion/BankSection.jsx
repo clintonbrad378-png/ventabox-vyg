@@ -4,10 +4,12 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Smartphone, Lock, QrCode, Trash2, Image, Upload } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useAuth } from "../../context/AuthContext";
+import { useLang } from "../../i18n";
 import { Button, Input, SectionCard, Modal } from "../../components/ui";
 
 export default function BankSection() {
   const { success, error } = useToast();
+  const { t } = useLang();
   const auth = useAuth();
   const [tarjetaCodigo, setTarjetaCodigo] = useState("");
   const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
@@ -32,16 +34,16 @@ export default function BankSection() {
     try {
       const selected = await open({
         multiple: false,
-        filters: [{ name: "Imágenes", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
+        filters: [{ name: t("Imágenes"), extensions: ["png", "jpg", "jpeg", "gif", "webp"] }],
       });
       if (selected) {
         const savedPath = await invoke("save_qr_image", { sourcePath: selected });
         setQrImagePath(savedPath);
         setQrPreviewUrl(convertFileSrc(savedPath));
-        success("Imagen QR guardada correctamente");
+        success(t("Imagen QR guardada correctamente"));
       }
     } catch (e) {
-      error("Error al subir imagen: " + e);
+      error(t("Error al subir imagen: {error}", { error: String(e) }));
     }
   }
 
@@ -50,9 +52,9 @@ export default function BankSection() {
       await invoke("delete_qr_image");
       setQrImagePath(null);
       setQrPreviewUrl(null);
-      success("Imagen QR eliminada");
+      success(t("Imagen QR eliminada"));
     } catch (e) {
-      error("Error al eliminar imagen: " + e);
+      error(t("Error al eliminar imagen: {error}", { error: String(e) }));
     }
   }
 
@@ -60,7 +62,7 @@ export default function BankSection() {
     try {
       await invoke("set_tarjeta_codigo", { codigo: tarjetaCodigo.trim() });
       await invoke("set_transferencia_limite", { limite: transferenciaLimite });
-      success("Configuración de transferencia guardada");
+      success(t("Configuración de transferencia guardada"));
       setShowPinModal(false);
       setPinInput("");
     } catch (e) {
@@ -75,7 +77,7 @@ export default function BankSection() {
       if (auth.tienePassword) {
         const ok = await invoke("verify_password", { password: pinInput });
         if (!ok) {
-          error("PIN incorrecto");
+          error(t("PIN incorrecto"));
           setPinInput("");
           return;
         }
@@ -88,22 +90,22 @@ export default function BankSection() {
 
   return (
     <>
-      <SectionCard title="Transferencia Bancaria" icon={Smartphone}>
+      <SectionCard title={t("Transferencia Bancaria")} icon={Smartphone}>
         <div className="space-y-4">
           <p className="text-sm text-surface-400">
-            Configura los datos para cobros por transferencia bancaria (pago mixto).
+            {t("Configura los datos para cobros por transferencia bancaria (pago mixto).")}
           </p>
           <div className="flex gap-6">
             <div className="flex-1 space-y-4">
               <Input
-                label="Número de tarjeta"
+                label={t("Número de tarjeta")}
                 value={tarjetaCodigo}
                 onChange={(e) => setTarjetaCodigo(e.target.value)}
-                placeholder="Ej: 1234 5678 9012 3456"
+                placeholder={t("Ej: 1234 5678 9012 3456")}
                 disabled={auth.modo !== "gerente"}
               />
               <Input
-                label="Límite de transferencia (MN)"
+                label={t("Límite de transferencia (MN)")}
                 type="number"
                 value={transferenciaLimite}
                 onChange={(e) => setTransferenciaLimite(Number(e.target.value))}
@@ -122,34 +124,34 @@ export default function BankSection() {
                   icon={QrCode}
                   disabled={!tarjetaCodigo.trim()}
                 >
-                  Guardar configuración
+                  {t("Guardar configuración")}
                 </Button>
               )}
               {auth.modo !== "gerente" && (
                 <p className="text-xs text-surface-500 flex items-center gap-1">
-                  <Lock size={12} /> Solo el gerente puede modificar estos valores
+                  <Lock size={12} /> {t("Solo el gerente puede modificar estos valores")}
                 </p>
               )}
             </div>
             <div className="flex flex-col items-center gap-3">
               {qrPreviewUrl ? (
                 <div className="flex flex-col items-center gap-2 p-3 rounded-xl bg-white">
-                  <img src={qrPreviewUrl} alt="QR de tarjeta" className="w-[140px] h-[140px] object-contain rounded" />
+                  <img src={qrPreviewUrl} alt={t("QR de tarjeta")} className="w-[140px] h-[140px] object-contain rounded" />
                   {auth.modo === "gerente" && (
                     <Button variant="ghost" size="sm" leftIcon={Trash2} onClick={handleDeleteQr} className="text-danger-500 hover:text-danger-400">
-                      Eliminar
+                      {t("Eliminar")}
                     </Button>
                   )}
                 </div>
               ) : (
                 <div className="flex flex-col items-center gap-2 p-4 rounded-xl bg-surface-800/50 border border-surface-700">
                   <Image size={48} className="text-surface-600" />
-                  <p className="text-xs text-surface-500 text-center">No hay imagen QR cargada</p>
+                  <p className="text-xs text-surface-500 text-center">{t("No hay imagen QR cargada")}</p>
                 </div>
               )}
               {auth.modo === "gerente" && (
                 <Button variant="outline" size="sm" leftIcon={Upload} onClick={handleUploadQr}>
-                  {qrPreviewUrl ? "Cambiar imagen QR" : "Subir imagen QR"}
+                  {qrPreviewUrl ? t("Cambiar imagen QR") : t("Subir imagen QR")}
                 </Button>
               )}
             </div>
@@ -160,7 +162,7 @@ export default function BankSection() {
       <Modal
         isOpen={showPinModal}
         onClose={() => { setShowPinModal(false); setPinInput(""); }}
-        title="Confirmar con contraseña de gerente"
+        title={t("Confirmar con contraseña de gerente")}
         size="sm"
       >
         <div className="space-y-4">
@@ -168,15 +170,15 @@ export default function BankSection() {
             type="password"
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
-            placeholder="Ingresa tu PIN de gerente"
+            placeholder={t("Ingresa tu PIN de gerente")}
             autoFocus
           />
           <div className="flex justify-end gap-3">
             <Button variant="secondary" onClick={() => { setShowPinModal(false); setPinInput(""); }}>
-              Cancelar
+              {t("Cancelar")}
             </Button>
             <Button onClick={handlePinConfirm} disabled={!pinInput}>
-              Confirmar
+              {t("Confirmar")}
             </Button>
           </div>
         </div>

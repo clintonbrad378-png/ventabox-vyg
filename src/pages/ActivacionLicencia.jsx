@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { KeyRound, Upload, AlertCircle, CheckCircle2, Fingerprint, Copy, QrCode } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
+import { useLang } from "../i18n";
 
 function ActivacionLicencia({ onActivada, errorInicial }) {
+  const { t } = useLang();
   const [fingerprint, setFingerprint] = useState("");
   const [cargando, setCargando] = useState(true);
   const [activando, setActivando] = useState(false);
@@ -13,9 +15,9 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
   useEffect(() => {
     invoke("obtener_fingerprint")
       .then((fp) => setFingerprint(fp))
-      .catch((e) => setError("No se pudo obtener el identificador del equipo: " + e))
+      .catch((e) => setError(t("No se pudo obtener el identificador del equipo: {err}", { err: String(e) })))
       .finally(() => setCargando(false));
-  }, []);
+  }, [t]);
 
   const handleSeleccionarLicencia = async () => {
     setActivando(true);
@@ -24,7 +26,7 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
     try {
       const selected = await open({
         multiple: false,
-        filters: [{ name: "Licencia", extensions: ["lic"] }],
+        filters: [{ name: t("Licencia"), extensions: ["lic"] }],
       });
 
       if (!selected) {
@@ -37,10 +39,10 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
       if (resultado.activa) {
         onActivada();
       } else {
-        setError(resultado.error || "Error desconocido al activar la licencia");
+        setError(resultado.error || t("Error desconocido al activar la licencia"));
       }
     } catch (e) {
-      setError("Error al seleccionar archivo: " + e);
+      setError(t("Error al seleccionar archivo: {err}", { err: String(e) }));
     }
 
     setActivando(false);
@@ -61,20 +63,20 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-primary-500/10 mb-4">
             <KeyRound className="w-8 h-8 text-primary-500" />
           </div>
-          <h1 className="text-2xl font-bold text-surface-50">VentaBox Inventario</h1>
-          <p className="text-surface-400 mt-1">Activa tu licencia para continuar</p>
+          <h1 className="text-2xl font-bold text-surface-50">{t("VentaBox Inventario")}</h1>
+          <p className="text-surface-400 mt-1">{t("Activa tu licencia para continuar")}</p>
         </div>
 
         <div className="bg-surface-900 rounded-xl p-6 space-y-6 border border-surface-700/50">
           <div className="flex items-start gap-3 p-3 bg-surface-800/50 rounded-lg">
             <Fingerprint className="w-5 h-5 text-surface-400 mt-0.5 shrink-0" />
             <div className="min-w-0">
-              <p className="text-sm font-medium text-surface-300">Identificador del equipo</p>
+              <p className="text-sm font-medium text-surface-300">{t("Identificador del equipo")}</p>
               <p className="text-xs font-mono text-surface-500 break-all mt-1 select-all">
-                {fingerprint || "No disponible"}
+                {fingerprint || t("No disponible")}
               </p>
               <p className="text-xs text-surface-500 mt-2">
-                Envía este identificador al desarrollador para generar tu licencia.
+                {t("Envía este identificador al desarrollador para generar tu licencia.")}
               </p>
             </div>
           </div>
@@ -86,15 +88,15 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
                 <QRCodeCanvas value={fingerprint} size={160} level="M" />
               </div>
               <p className="text-xs text-surface-500 text-center">
-                Escanea este código QR desde tu celular para copiar el identificador
+                {t("Escanea este código QR desde tu celular para copiar el identificador")}
               </p>
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(fingerprint).then(() => {
                     const btn = document.getElementById("copy-fp-btn");
                     if (btn) {
-                      btn.textContent = "Copiado!";
-                      setTimeout(() => { btn.textContent = "Copiar identificador"; }, 2000);
+                      btn.textContent = t("Copiado!");
+                      setTimeout(() => { btn.textContent = t("Copiar identificador"); }, 2000);
                     }
                   }).catch(() => {});
                 }}
@@ -102,7 +104,7 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
                 className="flex items-center gap-2 px-4 py-2 bg-surface-800 hover:bg-surface-700 text-surface-300 hover:text-surface-100 text-sm font-medium rounded-lg transition-colors border border-surface-600"
               >
                 <Copy className="w-4 h-4" />
-                Copiar identificador
+                {t("Copiar identificador")}
               </button>
             </div>
           )}
@@ -122,19 +124,19 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
             {activando ? (
               <>
                 <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white" />
-                Validando licencia...
+                {t("Validando licencia...")}
               </>
             ) : (
               <>
                 <Upload className="w-4 h-4" />
-                Seleccionar archivo de licencia
+                {t("Seleccionar archivo de licencia")}
               </>
             )}
           </button>
         </div>
 
         <p className="text-center text-xs text-surface-600 mt-6">
-          &copy; {new Date().getFullYear()} VentaBox. Todos los derechos reservados.
+          &copy; {new Date().getFullYear()} VentaBox. {t("Todos los derechos reservados.")}
         </p>
       </div>
     </div>

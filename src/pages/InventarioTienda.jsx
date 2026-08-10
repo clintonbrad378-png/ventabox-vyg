@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download, Package, List, Check } from "lucide-react";
 import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
+import { useLang, localeLang } from "../i18n";
 import {
   Button, Input, Select, Textarea, Modal, SectionCard,
   Badge,
@@ -13,6 +14,7 @@ const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
 
 export default function InventarioTienda() {
   const { success, error } = useToast();
+  const { t, lang } = useLang();
   const [items, setItems] = useState([]);
   const [almacenes, setAlmacenes] = useState([]);
   const [productosDisponibles, setProductosDisponibles] = useState([]);
@@ -108,15 +110,15 @@ export default function InventarioTienda() {
   async function crearProductoYTransferir() {
     const { nombre, descripcion, categoria, precio_unitario, cantidad, unidad_medida, precio_venta, stock_minimo } = formProducto;
     if (!nombre.trim() || !precio_unitario || !precio_venta || !cantidad) {
-      error("Nombre, precio costo, precio venta y cantidad son obligatorios");
+      error(t("Nombre, precio costo, precio venta y cantidad son obligatorios"));
       return;
     }
     const pc = parseNum(precio_unitario);
     const cant = parseNum(cantidad);
     const pv = parseNum(precio_venta);
-    if (!(pc > 0)) { error("El precio costo debe ser mayor a 0"); return; }
-    if (!(pv > 0)) { error("El precio venta debe ser mayor a 0"); return; }
-    if (!(cant > 0)) { error("La cantidad debe ser mayor a 0"); return; }
+    if (!(pc > 0)) { error(t("El precio costo debe ser mayor a 0")); return; }
+    if (!(pv > 0)) { error(t("El precio venta debe ser mayor a 0")); return; }
+    if (!(cant > 0)) { error(t("La cantidad debe ser mayor a 0")); return; }
 
     try {
       const prod = await invoke("crear_producto", {
@@ -139,7 +141,7 @@ export default function InventarioTienda() {
           stock_minimo: sm,
         },
       });
-      success("Producto creado y transferido a tienda correctamente");
+      success(t("Producto creado y transferido a tienda correctamente"));
       setShowNuevoProducto(false);
       cargar();
     } catch (e) {
@@ -183,7 +185,7 @@ export default function InventarioTienda() {
             stock_minimo: sm,
           },
         });
-        success("Producto transferido desde el almacén");
+        success(t("Producto transferido desde el almacén"));
       } else {
         const sm = transfer.stock_minimo ? parseNum(transfer.stock_minimo) : null;
         await invoke("transferir_a_tienda", {
@@ -194,7 +196,7 @@ export default function InventarioTienda() {
             stock_minimo: sm,
           },
         });
-        success("Producto transferido correctamente");
+        success(t("Producto transferido correctamente"));
       }
       setShowTransfer(false);
       cargar();
@@ -227,16 +229,16 @@ export default function InventarioTienda() {
     try {
       const path = await invoke("exportar_pdf", {
         input: {
-          title: "Inventario Tienda",
-          subtitle: new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" }),
+          title: t("Inventario Tienda"),
+          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
           columns: [
-            { header: "Nombre", align: "left", width: 0.2 },
-            { header: "Categoría", align: "left", width: 0.12 },
-            { header: "Stock", align: "right", width: 0.1 },
-            { header: "P. Venta", align: "right", width: 0.14 },
-            { header: "P. Costo", align: "right", width: 0.12 },
-            { header: "Ganancia", align: "right", width: 0.12 },
-            { header: "Origen", align: "left", width: 0.2 },
+            { header: t("Nombre"), align: "left", width: 0.2 },
+            { header: t("Categoría"), align: "left", width: 0.12 },
+            { header: t("Stock"), align: "right", width: 0.1 },
+            { header: t("P. Venta"), align: "right", width: 0.14 },
+            { header: t("P. Costo"), align: "right", width: 0.12 },
+            { header: t("Ganancia"), align: "right", width: 0.12 },
+            { header: t("Origen"), align: "left", width: 0.2 },
           ],
           rows: filtrados.map(item => [
             item.nombre,
@@ -248,7 +250,7 @@ export default function InventarioTienda() {
             item.origen_almacen || "—",
           ]),
           footer: [
-            "Totales",
+            t("Totales"),
             "",
             filtrados.reduce((s, i) => s + i.cantidad, 0).toFixed(2),
             `$${filtrados.reduce((s, i) => s + i.precio_venta * i.cantidad, 0).toFixed(2)}`,
@@ -258,7 +260,7 @@ export default function InventarioTienda() {
           ],
         },
       });
-      success(`PDF guardado en: ${path}`);
+      success(t("PDF guardado en: {ruta}", { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
@@ -270,14 +272,14 @@ export default function InventarioTienda() {
   async function guardarAjuste() {
     const nuevaCant = parseNum(ajusteCant);
     if (!(nuevaCant >= 0)) {
-      error("Ingresa una cantidad válida (puede ser 0 o decimal)");
+      error(t("Ingresa una cantidad válida (puede ser 0 o decimal)"));
       return;
     }
     try {
       const pv = ajustePrecio.trim() ? parseNum(ajustePrecio) : undefined;
       const sm = ajusteStockMin.trim() ? parseNum(ajusteStockMin) : null;
       await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: nuevaCant, precioVenta: pv, stockMinimo: sm });
-      success("Stock ajustado correctamente");
+      success(t("Stock ajustado correctamente"));
       setShowAjuste(null);
       cargar();
     } catch (e) {
@@ -286,7 +288,7 @@ export default function InventarioTienda() {
   }
 
   const almacenOptions = [
-    { value: "", label: "Inventario General" },
+    { value: "", label: t("Inventario General") },
     ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
   ];
 
@@ -296,19 +298,19 @@ export default function InventarioTienda() {
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <Store size={22} strokeWidth={1.5} className="text-primary-500" />
-            Inventario Tienda
+            {t("Inventario Tienda")}
           </h2>
-          <p className="text-surface-500 text-sm mt-1">Gestiona el stock disponible para venta</p>
+          <p className="text-surface-500 text-sm mt-1">{t("Gestiona el stock disponible para venta")}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
-            Imprimir / PDF
+            {t("Imprimir / PDF")}
           </Button>
           <Button variant="outline" icon={Package} onClick={abrirNuevoProducto}>
-            Nuevo Producto
+            {t("Nuevo Producto")}
           </Button>
           <Button onClick={abrirTransferir} icon={Plus}>
-            Transferir Producto
+            {t("Transferir Producto")}
           </Button>
         </div>
       </div>
@@ -319,14 +321,14 @@ export default function InventarioTienda() {
           <input
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
-            placeholder="Buscar por nombre..."
+            placeholder={t("Buscar por nombre...")}
             className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
           />
         </div>
         <Select
           value={filtroCat}
           onChange={(e) => setFiltroCat(e.target.value)}
-          options={[{ value: "", label: "Todas las categorías" }, ...categorias.map(c => ({ value: c, label: c }))]}
+          options={[{ value: "", label: t("Todas las categorías") }, ...categorias.map(c => ({ value: c, label: c }))]}
           className="w-full sm:w-56"
         />
       </div>
@@ -341,7 +343,7 @@ export default function InventarioTienda() {
         ) : filtrados.length === 0 ? (
           <div className="rounded-2xl border border-surface-700 p-8 text-center text-surface-500 bg-surface-800/50">
             <Store className="w-14 h-14 mx-auto mb-3 opacity-50" />
-            <p>{busqueda || filtroCat ? "No hay resultados para tu búsqueda" : "No hay productos en la tienda"}</p>
+            <p>{busqueda || filtroCat ? t("No hay resultados para tu búsqueda") : t("No hay productos en la tienda")}</p>
           </div>
         ) : (
           <div className="overflow-y-auto h-full">
@@ -363,7 +365,7 @@ export default function InventarioTienda() {
                       variant="ghost"
                       size="icon"
                       onClick={() => abrirAjuste(item)}
-                      aria-label="Ajustar stock"
+                      aria-label={t("Ajustar stock")}
                       className="text-surface-500 hover:text-surface-200"
                     >
                       <Settings size={16} strokeWidth={1.5} />
@@ -371,22 +373,22 @@ export default function InventarioTienda() {
                   </div>
                   <div className="grid grid-cols-2 gap-3 mb-4 text-sm">
                     <div>
-                      <p className="text-surface-500 text-xs font-medium">Stock</p>
+                      <p className="text-surface-500 text-xs font-medium">{t("Stock")}</p>
                       <p className={`text-xl font-bold font-mono ${bajoStock ? "text-danger-500" : "text-primary-500"}`}>
                         {item.cantidad}
                       </p>
-                      {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">Stock bajo</Badge>}
+                      {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">{t("Stock bajo")}</Badge>}
                     </div>
                     <div className="text-right">
-                      <p className="text-surface-500 text-xs font-medium">P. Venta</p>
+                      <p className="text-surface-500 text-xs font-medium">{t("P. Venta")}</p>
                       <p className="text-surface-100 font-mono font-semibold">${item.precio_venta.toFixed(2)}</p>
                     </div>
                     <div>
-                      <p className="text-surface-500 text-xs font-medium">P. Costo</p>
+                      <p className="text-surface-500 text-xs font-medium">{t("P. Costo")}</p>
                       <p className="text-surface-300 font-mono">${item.precio_unitario.toFixed(2)}</p>
                     </div>
                     <div className="text-right">
-                      <p className="text-surface-500 text-xs font-medium">Ganancia/ud</p>
+                      <p className="text-surface-500 text-xs font-medium">{t("Ganancia/ud")}</p>
                       <p className={`font-mono font-semibold ${ganancia > 0 ? "text-success-500" : "text-danger-500"}`}>
                         ${ganancia.toFixed(2)}
                       </p>
@@ -394,7 +396,7 @@ export default function InventarioTienda() {
                   </div>
                   <div className="pt-3 border-t border-surface-700 flex items-center justify-between">
                     <span className="text-xs text-surface-500">
-                      {item.unidad_medida} • Min: {item.stock_minimo || 0}
+                      {t("{unidad} • Min: {min}", { unidad: item.unidad_medida, min: item.stock_minimo || 0 })}
                     </span>
                     {item.origen_almacen && (
                       <Badge variant="primary" size="sm" dot>
@@ -413,44 +415,44 @@ export default function InventarioTienda() {
       <Modal
         isOpen={showNuevoProducto}
         onClose={() => setShowNuevoProducto(false)}
-        title="Nuevo Producto para Tienda"
+        title={t("Nuevo Producto para Tienda")}
         size="lg"
       >
         <div className="grid grid-cols-2 gap-4">
           <Input
-            label="Nombre"
+            label={t("Nombre")}
             value={formProducto.nombre}
             onChange={(e) => {
               const val = e.target.value;
               const capitalized = val.charAt(0).toUpperCase() + val.slice(1);
               setFormProducto({ ...formProducto, nombre: capitalized });
             }}
-            placeholder="Ej: Leche Entera 1L"
+            placeholder={t("Ej: Leche Entera 1L")}
             required
             className="col-span-2"
           />
           <Textarea
-            label="Descripción"
+            label={t("Descripción")}
             value={formProducto.descripcion}
             onChange={(e) => setFormProducto({ ...formProducto, descripcion: e.target.value })}
-            placeholder="Descripción opcional"
+            placeholder={t("Descripción opcional")}
             rows={2}
             className="col-span-2"
           />
           <div ref={dropdownRef} className="relative">
-            <label className="block text-xs font-medium text-surface-300 mb-1">Categoría</label>
+            <label className="block text-xs font-medium text-surface-300 mb-1">{t("Categoría")}</label>
             <div className="flex gap-1">
               <Input
                 value={formProducto.categoria}
                 onChange={(e) => setFormProducto({ ...formProducto, categoria: e.target.value })}
-                placeholder="Ej: Lácteos"
+                placeholder={t("Ej: Lácteos")}
                 className="flex-1"
               />
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={() => { setShowCats(!showCats); }}
-                aria-label="Listar categorías existentes"
+                aria-label={t("Listar categorías existentes")}
               >
                 <List size={16} strokeWidth={1.5} className="text-primary-500" />
               </Button>
@@ -471,7 +473,7 @@ export default function InventarioTienda() {
             )}
           </div>
           <Input
-            label="Precio Costo"
+            label={t("Precio Costo")}
             type="number"
             step="0.01"
             min="0.01"
@@ -480,7 +482,7 @@ export default function InventarioTienda() {
             required
           />
           <Input
-            label="Precio Venta"
+            label={t("Precio Venta")}
             type="number"
             step="0.01"
             min="0.01"
@@ -489,7 +491,7 @@ export default function InventarioTienda() {
             required
           />
           <Input
-            label="Cantidad"
+            label={t("Cantidad")}
             type="number"
             step="0.01"
             min="0.01"
@@ -498,25 +500,25 @@ export default function InventarioTienda() {
             required
           />
           <Input
-            label="Stock Mínimo (opcional)"
+            label={t("Stock Mínimo (opcional)")}
             type="number"
             step="0.01"
             min="0"
             value={formProducto.stock_minimo}
             onChange={(e) => setFormProducto({ ...formProducto, stock_minimo: e.target.value })}
-            placeholder="0 = sin alerta"
+            placeholder={t("0 = sin alerta")}
           />
           <Select
-            label="Unidad de Medida"
+            label={t("Unidad de Medida")}
             value={formProducto.unidad_medida}
             onChange={(e) => setFormProducto({ ...formProducto, unidad_medida: e.target.value })}
             options={unidades.map(u => ({ value: u, label: u }))}
           />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowNuevoProducto(false)}>Cancelar</Button>
+          <Button variant="secondary" onClick={() => setShowNuevoProducto(false)}>{t("Cancelar")}</Button>
           <Button onClick={crearProductoYTransferir}>
-            Crear y Transferir a Tienda
+            {t("Crear y Transferir a Tienda")}
           </Button>
         </div>
       </Modal>
@@ -524,24 +526,24 @@ export default function InventarioTienda() {
       <Modal
         isOpen={showPrintPreview}
         onClose={() => setShowPrintPreview(false)}
-        title="Vista previa — Inventario Tienda"
+        title={t("Vista previa — Inventario Tienda")}
         size="xl"
       >
         <div className="print-area">
           <div className="mb-6 text-center">
-            <h2 className="text-xl font-bold text-surface-50">Inventario Tienda</h2>
-            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" })}</p>
+            <h2 className="text-xl font-bold text-surface-50">{t("Inventario Tienda")}</h2>
+            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}</p>
           </div>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-surface-700">
-                <th className="text-left py-2 text-surface-400 font-medium">Nombre</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Categoría</th>
-                <th className="text-right py-2 text-surface-400 font-medium">Stock</th>
-                <th className="text-right py-2 text-surface-400 font-medium">P. Venta</th>
-                <th className="text-right py-2 text-surface-400 font-medium">P. Costo</th>
-                <th className="text-right py-2 text-surface-400 font-medium">Ganancia</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Origen</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Nombre")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Categoría")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("Stock")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("P. Venta")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("P. Costo")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("Ganancia")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Origen")}</th>
               </tr>
             </thead>
             <tbody>
@@ -562,7 +564,7 @@ export default function InventarioTienda() {
             </tbody>
             <tfoot>
               <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
-                <td colSpan={3} className="py-3 text-right">Totales</td>
+                <td colSpan={3} className="py-3 text-right">{t("Totales")}</td>
                 <td className="py-3 text-right text-surface-100 font-mono">${filtrados.reduce((s, i) => s + i.precio_venta * i.cantidad, 0).toFixed(2)}</td>
                 <td className="py-3 text-right text-surface-400 font-mono">${filtrados.reduce((s, i) => s + i.precio_unitario * i.cantidad, 0).toFixed(2)}</td>
                 <td className="py-3 text-right text-success-500 font-mono">${filtrados.reduce((s, i) => s + (i.precio_venta - i.precio_unitario) * i.cantidad, 0).toFixed(2)}</td>
@@ -572,12 +574,12 @@ export default function InventarioTienda() {
           </table>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
           <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? "Generando..." : "Exportar PDF"}
+            {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>
@@ -585,41 +587,41 @@ export default function InventarioTienda() {
       <Modal
         isOpen={showTransfer}
         onClose={() => setShowTransfer(false)}
-        title="Transferir a Tienda"
+        title={t("Transferir a Tienda")}
         size="lg"
       >
         <div className="space-y-4">
           <Select
-            label="Origen"
+            label={t("Origen")}
             value={origenId}
             onChange={(e) => cambiarOrigen(e.target.value)}
             options={almacenOptions}
           />
           <div>
-            <label className="block text-xs font-medium text-surface-300 mb-1">Producto</label>
+            <label className="block text-xs font-medium text-surface-300 mb-1">{t("Producto")}</label>
             <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 mb-2">
               <Search size={16} className="text-surface-500 flex-shrink-0" />
               <input
                 value={transferBusqueda}
                 onChange={(e) => setTransferBusqueda(e.target.value)}
-                placeholder="Buscar producto por nombre..."
+                placeholder={t("Buscar producto por nombre...")}
                 className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
               />
             </div>
             {productosDisponibles.length === 0 ? (
               <p className="text-center text-surface-500 text-sm py-4 rounded-xl border border-surface-700 bg-surface-800/50">
-                No hay productos disponibles en este origen
+                {t("No hay productos disponibles en este origen")}
               </p>
             ) : (
               <>
                 {transferBusqueda && (
                   <p className="text-xs text-surface-500 mb-1">
-                    Mostrando {productosFiltrados.length} de {productosDisponibles.length} productos
+                    {t("Mostrando {visibles} de {total} productos", { visibles: productosFiltrados.length, total: productosDisponibles.length })}
                   </p>
                 )}
                 <div className="max-h-60 overflow-y-auto rounded-xl border border-surface-700 bg-surface-800/50">
                   {productosFiltrados.length === 0 ? (
-                    <p className="text-center text-surface-500 text-sm py-4">Sin resultados</p>
+                    <p className="text-center text-surface-500 text-sm py-4">{t("Sin resultados")}</p>
                   ) : (
                     productosFiltrados.map((p) => {
                       const selected = String(p.id) === transfer.product_id;
@@ -636,8 +638,8 @@ export default function InventarioTienda() {
                         >
                           <span className="truncate">{p.nombre}</span>
                           <span className="flex items-center gap-3 shrink-0 text-xs">
-                            <span className="text-surface-500">Costo: ${Number(p.precio_unitario).toFixed(2)}</span>
-                            <span className="text-surface-500">Stock: {p.cantidad_general} {p.unidad_medida}</span>
+                            <span className="text-surface-500">{t("Costo: {monto}", { monto: `$${Number(p.precio_unitario).toFixed(2)}` })}</span>
+                            <span className="text-surface-500">{t("Stock: {n} {unidad}", { n: p.cantidad_general, unidad: p.unidad_medida })}</span>
                           </span>
                           {selected && <Check size={14} className="text-primary-400 shrink-0" />}
                         </button>
@@ -649,7 +651,7 @@ export default function InventarioTienda() {
             )}
           </div>
           <Input
-            label="Cantidad"
+            label={t("Cantidad")}
             type="number"
             step="0.01"
             min="0.01"
@@ -659,7 +661,7 @@ export default function InventarioTienda() {
             required
           />
           <Input
-            label="Precio de Venta"
+            label={t("Precio de Venta")}
             type="number"
             step="0.01"
             min="0.01"
@@ -669,30 +671,30 @@ export default function InventarioTienda() {
             required
           />
           <Input
-            label="Stock Mínimo (opcional)"
+            label={t("Stock Mínimo (opcional)")}
             type="number"
             step="0.01"
             min="0"
             value={transfer.stock_minimo}
             onChange={(e) => setTransfer({ ...transfer, stock_minimo: e.target.value })}
-            placeholder="0 = sin alerta"
+            placeholder={t("0 = sin alerta")}
           />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowTransfer(false)}>Cancelar</Button>
-          <Button onClick={hacerTransferencia}>Transferir</Button>
+          <Button variant="secondary" onClick={() => setShowTransfer(false)}>{t("Cancelar")}</Button>
+          <Button onClick={hacerTransferencia}>{t("Transferir")}</Button>
         </div>
       </Modal>
 
       <Modal
         isOpen={!!showAjuste}
         onClose={() => setShowAjuste(null)}
-        title={`Ajustar: ${showAjuste?.nombre}`}
+        title={t("Ajustar: {nombre}", { nombre: showAjuste?.nombre })}
         size="sm"
       >
         <div className="space-y-4">
           <Input
-            label={`Nueva cantidad (${showAjuste?.unidad_medida})`}
+            label={t("Nueva cantidad ({unidad})", { unidad: showAjuste?.unidad_medida })}
             type="number"
             step="0.01"
             min="0"
@@ -700,7 +702,7 @@ export default function InventarioTienda() {
             onChange={(e) => setAjusteCant(e.target.value)}
           />
           <Input
-            label="Precio de Venta ($)"
+            label={t("Precio de Venta ($)")}
             type="number"
             step="0.01"
             min="0.01"
@@ -708,18 +710,18 @@ export default function InventarioTienda() {
             onChange={(e) => setAjustePrecio(e.target.value)}
           />
           <Input
-            label="Stock Mínimo"
+            label={t("Stock Mínimo")}
             type="number"
             step="0.01"
             min="0"
             value={ajusteStockMin}
             onChange={(e) => setAjusteStockMin(e.target.value)}
-            placeholder="0 = sin alerta"
+            placeholder={t("0 = sin alerta")}
           />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowAjuste(null)}>Cancelar</Button>
-          <Button onClick={guardarAjuste}>Guardar</Button>
+          <Button variant="secondary" onClick={() => setShowAjuste(null)}>{t("Cancelar")}</Button>
+          <Button onClick={guardarAjuste}>{t("Guardar")}</Button>
         </div>
       </Modal>
     </div>

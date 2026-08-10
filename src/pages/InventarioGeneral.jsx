@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Plus, Pencil, Search, List, Trash2, RefreshCw, Package, Printer, Download } from "lucide-react";
 import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
+import { useLang, localeLang } from "../i18n";
 import {
   Button, Input, Select, Textarea, Modal, SectionCard,
   Badge,
@@ -13,6 +14,7 @@ const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
 
 export default function InventarioGeneral() {
   const { success, error } = useToast();
+  const { t, lang } = useLang();
   const [productos, setProductos] = useState([]);
   const [almacenes, setAlmacenes] = useState([]);
   const [almacenId, setAlmacenId] = useState("");
@@ -110,13 +112,13 @@ export default function InventarioGeneral() {
 
   async function guardar() {
     if (!form.nombre.trim() || !form.precio_unitario) {
-      error("Nombre y precio son obligatorios");
+      error(t("Nombre y precio son obligatorios"));
       return;
     }
     const precio = parseNum(form.precio_unitario);
     const cantidad = parseNum(form.cantidad_general) || 0;
-    if (!(precio > 0)) { error("El precio debe ser mayor a 0"); return; }
-    if (!(cantidad >= 0)) { error("La cantidad no puede ser negativa"); return; }
+    if (!(precio > 0)) { error(t("El precio debe ser mayor a 0")); return; }
+    if (!(cantidad >= 0)) { error(t("La cantidad no puede ser negativa")); return; }
 
     const input = {
       nombre: form.nombre.trim(),
@@ -131,13 +133,13 @@ export default function InventarioGeneral() {
     try {
       if (editando) {
         await invoke("editar_producto", { id: editando.id, input });
-        success("Producto actualizado correctamente");
+        success(t("Producto actualizado correctamente"));
       } else if (almacenId) {
         await invoke("crear_producto_en_almacen", { warehouseId: parseInt(almacenId), input });
-        success("Producto creado en el almacén correctamente");
+        success(t("Producto creado en el almacén correctamente"));
       } else {
         await invoke("crear_producto", { input });
-        success("Producto creado correctamente");
+        success(t("Producto creado correctamente"));
       }
       setShowModal(false);
       cargar();
@@ -161,17 +163,17 @@ export default function InventarioGeneral() {
   async function handleExportPdf() {
     setExportando(true);
     try {
-      const almacenNombre = almacenId ? (almacenes.find(a => String(a.id) === almacenId)?.nombre || "Inventario General") : "Inventario General";
+      const almacenNombre = almacenId ? (almacenes.find(a => String(a.id) === almacenId)?.nombre || t("Inventario General")) : t("Inventario General");
       const path = await invoke("exportar_pdf", {
         input: {
-          title: "Inventario General",
-          subtitle: `${almacenNombre} — ${new Date().toLocaleDateString("es-MX")}`,
+          title: t("Inventario General"),
+          subtitle: `${almacenNombre} — ${new Date().toLocaleDateString(localeLang(lang))}`,
           columns: [
-            { header: "Nombre", align: "left", width: 0.3 },
-            { header: "Categoría", align: "left", width: 0.15 },
-            { header: "Stock", align: "right", width: 0.15 },
-            { header: "Stock Mín", align: "right", width: 0.12 },
-            { header: "P. Costo", align: "right", width: 0.28 },
+            { header: t("Nombre"), align: "left", width: 0.3 },
+            { header: t("Categoría"), align: "left", width: 0.15 },
+            { header: t("Stock"), align: "right", width: 0.15 },
+            { header: t("Stock Mín"), align: "right", width: 0.12 },
+            { header: t("P. Costo"), align: "right", width: 0.28 },
           ],
           rows: filtrados.map(p => [
             p.nombre,
@@ -181,7 +183,7 @@ export default function InventarioGeneral() {
             `$${p.precio_unitario.toFixed(2)}`,
           ]),
           footer: [
-            "Totales",
+            t("Totales"),
             "",
             filtrados.reduce((s, p) => s + p.cantidad_general, 0).toFixed(2),
             "",
@@ -189,7 +191,7 @@ export default function InventarioGeneral() {
           ],
         },
       });
-      success(`PDF guardado en: ${path}`);
+      success(t("PDF guardado en: {ruta}", { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
@@ -200,8 +202,8 @@ export default function InventarioGeneral() {
 
   async function eliminar(id) {
     const msg = almacenId
-      ? "¿Descontinuar este producto del almacén? Se desactivará del sistema."
-      : "¿Descontinuar este producto? Se desactivará del sistema pero el historial se conserva.";
+      ? t("¿Descontinuar este producto del almacén? Se desactivará del sistema.")
+      : t("¿Descontinuar este producto? Se desactivará del sistema pero el historial se conserva.");
     if (!confirm(msg)) return;
     try {
       if (almacenId) {
@@ -209,7 +211,7 @@ export default function InventarioGeneral() {
       } else {
         await invoke("eliminar_producto", { id });
       }
-      success("Producto eliminado");
+      success(t("Producto eliminado"));
       cargar();
     } catch (e) {
       error(String(e));
@@ -217,7 +219,7 @@ export default function InventarioGeneral() {
   }
 
   const almacenOptions = [
-    { value: "", label: "Inventario General" },
+    { value: "", label: t("Inventario General") },
     ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
   ];
 
@@ -227,16 +229,16 @@ export default function InventarioGeneral() {
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <Package size={22} strokeWidth={1.5} className="text-primary-500" />
-            Inventario General
+            {t("Inventario General")}
           </h2>
-          <p className="text-surface-500 text-sm mt-1">Gestiona tus productos, stock y precios de costo</p>
+          <p className="text-surface-500 text-sm mt-1">{t("Gestiona tus productos, stock y precios de costo")}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
-            Imprimir / PDF
+            {t("Imprimir / PDF")}
           </Button>
           <Button onClick={abrirNuevo} icon={Plus}>
-            Nuevo Producto
+            {t("Nuevo Producto")}
           </Button>
         </div>
       </div>
@@ -247,14 +249,14 @@ export default function InventarioGeneral() {
           <input
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
-            placeholder="Buscar por nombre..."
+            placeholder={t("Buscar por nombre...")}
             className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
           />
         </div>
         <Select
           value={filtroCat}
           onChange={(e) => setFiltroCat(e.target.value)}
-          options={[{ value: "", label: "Todas las categorías" }, ...categorias.map(c => ({ value: c, label: c }))]}
+          options={[{ value: "", label: t("Todas las categorías") }, ...categorias.map(c => ({ value: c, label: c }))]}
           className="w-full sm:w-56"
         />
         <Select
@@ -298,21 +300,21 @@ export default function InventarioGeneral() {
         ) : filtrados.length === 0 ? (
           <div className="text-center py-12">
             <Package className="w-14 h-14 text-surface-600 mx-auto mb-3 opacity-50" />
-            <p className="text-surface-500">No hay productos registrados</p>
-            <p className="text-surface-600 text-sm mt-1">Haz clic en "Nuevo Producto" para empezar</p>
+            <p className="text-surface-500">{t("No hay productos registrados")}</p>
+            <p className="text-surface-600 text-sm mt-1">{t("Haz clic en \"Nuevo Producto\" para empezar")}</p>
           </div>
         ) : (
           <div className="overflow-y-auto flex-1 min-h-0">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <Th>Nombre</Th>
-                    <Th>Categoría</Th>
-                    <Th>Descripción</Th>
-                    <Th className="text-right">{almacenId ? "Stock" : "Stock Gral"}</Th>
-                    <Th className="text-right">Stock Mín</Th>
-                    <Th className="text-right">P. Costo</Th>
-                    <Th className="text-right">Acciones</Th>
+                    <Th>{t("Nombre")}</Th>
+                    <Th>{t("Categoría")}</Th>
+                    <Th>{t("Descripción")}</Th>
+                    <Th className="text-right">{almacenId ? t("Stock") : t("Stock Gral")}</Th>
+                    <Th className="text-right">{t("Stock Mín")}</Th>
+                    <Th className="text-right">{t("P. Costo")}</Th>
+                    <Th className="text-right">{t("Acciones")}</Th>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -342,20 +344,20 @@ export default function InventarioGeneral() {
                             size="sm"
                             icon={Pencil}
                             onClick={() => abrirEditar(p)}
-                            aria-label="Editar producto"
+                            aria-label={t("Editar producto")}
                             className="text-surface-500 hover:text-primary-500"
                           >
-                            Editar
+                            {t("Editar")}
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
                             icon={Trash2}
                             onClick={() => eliminar(p.id)}
-                            aria-label="Descontinuar producto"
+                            aria-label={t("Descontinuar producto")}
                             className="text-danger-500 hover:text-danger-400"
                           >
-                            Descontinuar
+                            {t("Descontinuar")}
                           </Button>
                         </div>
                       </Td>
@@ -372,25 +374,25 @@ export default function InventarioGeneral() {
       <Modal
         isOpen={showPrintPreview}
         onClose={() => setShowPrintPreview(false)}
-        title={`Vista previa — ${almacenId ? (almacenes.find(a => String(a.id) === almacenId)?.nombre || "Inventario General") : "Inventario General"}`}
+        title={t("Vista previa — {nombre}", { nombre: almacenId ? (almacenes.find(a => String(a.id) === almacenId)?.nombre || t("Inventario General")) : t("Inventario General") })}
         size="xl"
       >
         <div className="print-area">
           <div className="mb-6 text-center">
-            <h2 className="text-xl font-bold text-surface-50">Inventario General</h2>
+            <h2 className="text-xl font-bold text-surface-50">{t("Inventario General")}</h2>
             <p className="text-surface-400 text-sm">
-              {almacenId ? `Filtrado por: ${almacenes.find(a => String(a.id) === almacenId)?.nombre || "Inventario General"}` : "Todos los productos"}
-              {" — "}{new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" })}
+              {almacenId ? t("Filtrado por: {nombre}", { nombre: almacenes.find(a => String(a.id) === almacenId)?.nombre || t("Inventario General") }) : t("Todos los productos")}
+              {" — "}{new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}
             </p>
           </div>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-surface-700">
-                <th className="text-left py-2 text-surface-400 font-medium">Nombre</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Categoría</th>
-                <th className="text-right py-2 text-surface-400 font-medium">Stock</th>
-                <th className="text-right py-2 text-surface-400 font-medium">Stock Mín</th>
-                <th className="text-right py-2 text-surface-400 font-medium">P. Costo</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Nombre")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Categoría")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("Stock")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("Stock Mín")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("P. Costo")}</th>
               </tr>
             </thead>
             <tbody>
@@ -406,7 +408,7 @@ export default function InventarioGeneral() {
             </tbody>
             <tfoot>
               <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
-                <td colSpan={3} className="py-3 text-right">Totales</td>
+                <td colSpan={3} className="py-3 text-right">{t("Totales")}</td>
                 <td className="py-3 text-right text-surface-500 font-mono"></td>
                 <td className="py-3 text-right text-primary-500 font-mono">${filtrados.reduce((s, p) => s + p.precio_unitario * p.cantidad_general, 0).toFixed(2)}</td>
               </tr>
@@ -414,12 +416,12 @@ export default function InventarioGeneral() {
           </table>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
           <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? "Generando..." : "Exportar PDF"}
+            {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>
@@ -427,44 +429,44 @@ export default function InventarioGeneral() {
       <Modal
         isOpen={showModal}
         onClose={() => setShowModal(false)}
-        title={editando ? "Editar Producto" : "Nuevo Producto"}
+        title={editando ? t("Editar Producto") : t("Nuevo Producto")}
         size="lg"
       >
         <div className="grid grid-cols-2 gap-4">
           <Input
-            label="Nombre"
+            label={t("Nombre")}
             value={form.nombre}
             onChange={(e) => {
               const val = e.target.value;
               const capitalized = val.charAt(0).toUpperCase() + val.slice(1);
               setForm({ ...form, nombre: capitalized });
             }}
-            placeholder="Ej: Leche Entera 1L"
+            placeholder={t("Ej: Leche Entera 1L")}
             required
             className="col-span-2"
           />
           <Textarea
-            label="Descripción"
+            label={t("Descripción")}
             value={form.descripcion}
             onChange={(e) => setForm({ ...form, descripcion: e.target.value })}
-            placeholder="Descripción opcional"
+            placeholder={t("Descripción opcional")}
             rows={2}
             className="col-span-2"
           />
           <div ref={dropdownRef} className="relative">
-            <label className="block text-xs font-medium text-surface-300 mb-1">Categoría</label>
+            <label className="block text-xs font-medium text-surface-300 mb-1">{t("Categoría")}</label>
             <div className="flex gap-1">
               <Input
                 value={form.categoria}
                 onChange={(e) => setForm({ ...form, categoria: e.target.value })}
-                placeholder="Ej: Lácteos"
+                placeholder={t("Ej: Lácteos")}
                 className="flex-1"
               />
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={() => { cargarCategorias(); setShowCats(!showCats); }}
-                aria-label="Listar categorías existentes"
+                aria-label={t("Listar categorías existentes")}
               >
                 <List size={16} strokeWidth={1.5} className="text-primary-500" />
               </Button>
@@ -485,7 +487,7 @@ export default function InventarioGeneral() {
             )}
           </div>
           <Input
-            label="Precio Costo"
+            label={t("Precio Costo")}
             type="number"
             step="0.01"
             min="0.01"
@@ -494,7 +496,7 @@ export default function InventarioGeneral() {
             required
           />
           <Input
-            label="Cantidad Inicial"
+            label={t("Cantidad Inicial")}
             type="number"
             step="0.01"
             min="0"
@@ -503,24 +505,24 @@ export default function InventarioGeneral() {
             required
           />
           <Input
-            label="Stock Mínimo (opcional)"
+            label={t("Stock Mínimo (opcional)")}
             type="number"
             step="0.01"
             min="0"
             value={form.stock_minimo}
             onChange={(e) => setForm({ ...form, stock_minimo: e.target.value })}
-            placeholder="0 = sin alerta"
+            placeholder={t("0 = sin alerta")}
           />
           <Select
-            label="Unidad de Medida"
+            label={t("Unidad de Medida")}
             value={form.unidad_medida}
             onChange={(e) => setForm({ ...form, unidad_medida: e.target.value })}
             options={unidades.map(u => ({ value: u, label: u }))}
           />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowModal(false)}>Cancelar</Button>
-          <Button onClick={guardar}>{editando ? "Guardar Cambios" : "Crear Producto"}</Button>
+          <Button variant="secondary" onClick={() => setShowModal(false)}>{t("Cancelar")}</Button>
+          <Button onClick={guardar}>{editando ? t("Guardar Cambios") : t("Crear Producto")}</Button>
         </div>
       </Modal>
     </div>

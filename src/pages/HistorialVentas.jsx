@@ -2,11 +2,13 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText } from "lucide-react";
 import { useToast } from "@hooks/useToast";
+import { useLang, localeLang } from "../i18n";
 import { Button, SectionCard, Badge, Modal } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function HistorialVentas() {
   const { success, error } = useToast();
+  const { t, lang } = useLang();
   const [dias, setDias] = useState([]);
   const [expandido, setExpandido] = useState(null);
   const [ventasDia, setVentasDia] = useState([]);
@@ -93,22 +95,22 @@ export default function HistorialVentas() {
 
       const path = await invoke("exportar_pdf", {
         input: {
-          title: "Historial de Ventas",
-          subtitle: new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" }),
+          title: t("Historial de Ventas"),
+          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
           columns: [
-            { header: "Fecha", align: "left", width: 0.18 },
-            { header: "Producto", align: "left", width: 0.26 },
-            { header: "Cant", align: "right", width: 0.1 },
-            { header: "P/Vta", align: "right", width: 0.12 },
-            { header: "P/Costo", align: "right", width: 0.12 },
-            { header: "Ganancia", align: "right", width: 0.1 },
-            { header: "Subtotal", align: "right", width: 0.12 },
+            { header: t("Fecha"), align: "left", width: 0.18 },
+            { header: t("Producto"), align: "left", width: 0.26 },
+            { header: t("Cant"), align: "right", width: 0.1 },
+            { header: t("P/Vta"), align: "right", width: 0.12 },
+            { header: t("P/Costo"), align: "right", width: 0.12 },
+            { header: t("Ganancia"), align: "right", width: 0.1 },
+            { header: t("Subtotal"), align: "right", width: 0.12 },
           ],
           rows,
-          footer: ["Total General", "", "", "", "", "", `$${totalGeneral.toFixed(2)}`],
+          footer: [t("Total General"), "", "", "", "", "", `$${totalGeneral.toFixed(2)}`],
         },
       });
-      success(`PDF guardado en: ${path}`);
+      success(t("PDF guardado en: {ruta}", { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
@@ -122,13 +124,13 @@ export default function HistorialVentas() {
     try {
       const path = await invoke("exportar_pdf", {
         input: {
-          title: `Venta #${venta.id}`,
-          subtitle: `${venta.created_at}${venta.dependiente ? ` — Dependiente: ${venta.dependiente}` : ""}`,
+          title: t("Venta #{id}", { id: venta.id }),
+          subtitle: `${venta.created_at}${venta.dependiente ? ` — ${t("Dependiente: {nombre}", { nombre: venta.dependiente })}` : ""}`,
           columns: [
-            { header: "Producto", align: "left", width: 0.35 },
-            { header: "Cant", align: "right", width: 0.15 },
-            { header: "P/Vta", align: "right", width: 0.2 },
-            { header: "Subtotal", align: "right", width: 0.3 },
+            { header: t("Producto"), align: "left", width: 0.35 },
+            { header: t("Cant"), align: "right", width: 0.15 },
+            { header: t("P/Vta"), align: "right", width: 0.2 },
+            { header: t("Subtotal"), align: "right", width: 0.3 },
           ],
           rows: (venta.items || []).map(item => [
             item.nombre,
@@ -136,10 +138,10 @@ export default function HistorialVentas() {
             `$${item.precio_unitario.toFixed(2)}`,
             `$${item.subtotal.toFixed(2)}`,
           ]),
-          footer: ["", "", "Total", `$${venta.total.toFixed(2)}`],
+          footer: ["", "", t("Total"), `$${venta.total.toFixed(2)}`],
         },
       });
-      success(`PDF guardado en: ${path}`);
+      success(t("PDF guardado en: {ruta}", { ruta: path }));
       setShowSalePrint(null);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
@@ -166,19 +168,19 @@ export default function HistorialVentas() {
 
       const path = await invoke("exportar_pdf", {
         input: {
-          title: `Ventas del ${dia.fecha}`,
-          subtitle: `${dia.cantidad_transacciones} venta(s) — Total: $${dia.total_ventas.toFixed(2)}`,
+          title: t("Ventas del {fecha}", { fecha: dia.fecha }),
+          subtitle: `${t("{n} venta(s)", { n: dia.cantidad_transacciones })} — ${t("Total")}: $${dia.total_ventas.toFixed(2)}`,
           columns: [
-            { header: "Producto", align: "left", width: 0.35 },
-            { header: "Cant", align: "right", width: 0.15 },
-            { header: "P/Vta", align: "right", width: 0.2 },
-            { header: "Subtotal", align: "right", width: 0.3 },
+            { header: t("Producto"), align: "left", width: 0.35 },
+            { header: t("Cant"), align: "right", width: 0.15 },
+            { header: t("P/Vta"), align: "right", width: 0.2 },
+            { header: t("Subtotal"), align: "right", width: 0.3 },
           ],
           rows,
-          footer: ["", "", "Total", `$${dia.total_ventas.toFixed(2)}`],
+          footer: ["", "", t("Total"), `$${dia.total_ventas.toFixed(2)}`],
         },
       });
-      success(`PDF guardado en: ${path}`);
+      success(t("PDF guardado en: {ruta}", { ruta: path }));
       setShowDayPrint(null);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
@@ -212,19 +214,19 @@ export default function HistorialVentas() {
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <BarChart3 size={22} strokeWidth={1.5} className="text-primary-500" />
-            Historial de Ventas
+            {t("Historial de Ventas")}
           </h2>
-          <p className="text-surface-500 text-sm mt-1">Ventas agrupadas por día con detalle de transacciones</p>
+          <p className="text-surface-500 text-sm mt-1">{t("Ventas agrupadas por día con detalle de transacciones")}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
-            Imprimir / PDF
+            {t("Imprimir / PDF")}
           </Button>
           <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-            Actualizar
+            {t("Actualizar")}
           </Button>
           <Button variant="outline" icon={Trash2} onClick={async () => {
-            if (!confirm("¿Eliminar todo el historial de ventas? Esta acción no se puede deshacer. El stock NO se restaurará.")) return;
+            if (!confirm(t("¿Eliminar todo el historial de ventas? Esta acción no se puede deshacer. El stock NO se restaurará."))) return;
             try {
               const res = await invoke("limpiar_historial_ventas");
               success(res);
@@ -233,7 +235,7 @@ export default function HistorialVentas() {
               cargar();
             } catch (e) { error(String(e)); }
           }}>
-            Limpiar
+            {t("Limpiar")}
           </Button>
         </div>
       </div>
@@ -250,7 +252,7 @@ export default function HistorialVentas() {
           <SectionCard>
             <div className="text-center py-12">
               <BarChart3 className="w-14 h-14 text-surface-600 mx-auto mb-3 opacity-50" />
-              <p className="text-surface-500">No hay ventas registradas</p>
+              <p className="text-surface-500">{t("No hay ventas registradas")}</p>
             </div>
           </SectionCard>
         ) : (
@@ -263,7 +265,7 @@ export default function HistorialVentas() {
               >
                 <div className="flex items-center gap-4">
                   <span className="text-primary-500 text-lg font-bold">{d.fecha}</span>
-                  <span className="text-surface-500 text-sm">{d.cantidad_transacciones} venta(s)</span>
+                  <span className="text-surface-500 text-sm">{t("{n} venta(s)", { n: d.cantidad_transacciones })}</span>
                 </div>
                 <div className="flex items-center gap-3">
                   <Button
@@ -271,16 +273,16 @@ export default function HistorialVentas() {
                     size="sm"
                     icon={Printer}
                     onClick={async (e) => { e.stopPropagation(); const token = ++cargaToken.current; try { const v = await invoke("listar_ventas_del_dia", { fecha: d.fecha }); if (token === cargaToken.current) { setVentasPorDia(prev => ({ ...prev, [d.fecha]: v })); setShowDayPrint(d); } } catch (e) { error(String(e)); } }}
-                    aria-label="Imprimir día"
+                    aria-label={t("Imprimir día")}
                   >
-                    Imprimir
+                    {t("Imprimir")}
                   </Button>
                   <Button
                     variant="ghost"
                     size="sm"
                     icon={Download}
                     onClick={(e) => { e.stopPropagation(); handleExportDayPdf(d); }}
-                    aria-label="Exportar día PDF"
+                    aria-label={t("Exportar día PDF")}
                     isLoading={exportando}
                   >
                     PDF
@@ -301,12 +303,12 @@ export default function HistorialVentas() {
                       <div key={v.id} className="bg-surface-800/50 rounded-xl p-4 border border-surface-700/50">
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2">
-                              <span className="text-primary-500 font-semibold">Venta #{v.id}</span>
+                              <span className="text-primary-500 font-semibold">{t("Venta #{id}", { id: v.id })}</span>
                               {v.modo_pago === "mixto" && (
-                                <Badge variant="warning" size="sm" className="text-[10px]">Mixto</Badge>
+                                <Badge variant="warning" size="sm" className="text-[10px]">{t("Mixto")}</Badge>
                               )}
                               {v.dependiente && (
-                                <span className="text-surface-500 text-xs ml-1">Dependiente: {v.dependiente}</span>
+                                <span className="text-surface-500 text-xs ml-1">{t("Dependiente: {nombre}", { nombre: v.dependiente })}</span>
                               )}
                             </div>
                           <div className="flex items-center gap-2">
@@ -315,16 +317,16 @@ export default function HistorialVentas() {
                               size="sm"
                               icon={Printer}
                               onClick={() => setShowSalePrint(v)}
-                              aria-label="Imprimir venta"
+                              aria-label={t("Imprimir venta")}
                             >
-                              Imprimir
+                              {t("Imprimir")}
                             </Button>
                             <Button
                               variant="ghost"
                               size="sm"
                               icon={Download}
                               onClick={() => handleExportSalePdf(v)}
-                              aria-label="Exportar venta PDF"
+                              aria-label={t("Exportar venta PDF")}
                               isLoading={exportando}
                             >
                               PDF
@@ -337,20 +339,20 @@ export default function HistorialVentas() {
                         </div>
                         {v.modo_pago === "mixto" && (
                           <div className="text-xs text-surface-400 mb-2 flex gap-4">
-                            <span>Transferencia: <span className="font-mono text-surface-300">${(v.monto_transferencia ?? 0).toFixed(2)} MN</span></span>
-                            <span>Efectivo: <span className="font-mono text-surface-300">${(v.monto_efectivo ?? 0).toFixed(2)} MN</span></span>
+                            <span>{t("Transferencia: {monto} MN", { monto: `$${(v.monto_transferencia ?? 0).toFixed(2)}` })}</span>
+                            <span>{t("Efectivo: {monto} MN", { monto: `$${(v.monto_efectivo ?? 0).toFixed(2)}` })}</span>
                           </div>
                         )}
                         <div className="overflow-x-auto">
                           <Table>
                             <TableHeader>
                               <TableRow>
-                                <Th className="text-left">Producto</Th>
-                                <Th className="text-right">Cant</Th>
-                                <Th className="text-right">P/Vta</Th>
-                                <Th className="text-right">P/Costo</Th>
-                                <Th className="text-right">Ganancia</Th>
-                                <Th className="text-right">Subtotal</Th>
+                                <Th className="text-left">{t("Producto")}</Th>
+                                <Th className="text-right">{t("Cant")}</Th>
+                                <Th className="text-right">{t("P/Vta")}</Th>
+                                <Th className="text-right">{t("P/Costo")}</Th>
+                                <Th className="text-right">{t("Ganancia")}</Th>
+                                <Th className="text-right">{t("Subtotal")}</Th>
                               </TableRow>
                             </TableHeader>
                             <TableBody>
@@ -381,13 +383,13 @@ export default function HistorialVentas() {
       <Modal
         isOpen={showPrintPreview}
         onClose={() => setShowPrintPreview(false)}
-        title="Vista previa — Historial de Ventas"
+        title={t("Vista previa — Historial de Ventas")}
         size="xl"
       >
         <div className="print-area">
           <div className="mb-6 text-center">
-            <h2 className="text-xl font-bold text-surface-50">Historial de Ventas</h2>
-            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" })}</p>
+            <h2 className="text-xl font-bold text-surface-50">{t("Historial de Ventas")}</h2>
+            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}</p>
           </div>
           {dias.map((d) => {
             const ventas = ventasPorDia[d.fecha] || [];
@@ -396,23 +398,23 @@ export default function HistorialVentas() {
                 <div className="flex items-center justify-between mb-3 pb-2 border-b border-surface-700">
                   <div className="flex items-center gap-3">
                     <span className="text-primary-500 font-bold">{d.fecha}</span>
-                    <span className="text-surface-500 text-sm">{d.cantidad_transacciones} venta(s)</span>
+                    <span className="text-surface-500 text-sm">{t("{n} venta(s)", { n: d.cantidad_transacciones })}</span>
                   </div>
                   <span className="text-primary-500 font-bold font-mono">${d.total_ventas.toFixed(2)}</span>
                 </div>
                 {ventas.length === 0 ? (
-                  <p className="text-surface-500 text-sm">Cargando...</p>
+                  <p className="text-surface-500 text-sm">{t("Cargando...")}</p>
                 ) : (
                   ventas.map((v) => (
                     <div key={v.id} className="mb-4 p-4 border border-surface-700/50 rounded-xl">
                       <div className="flex items-center justify-between mb-2">
                         <div className="flex items-center gap-2">
-                          <span className="text-primary-500 font-semibold">Venta #{v.id}</span>
+                          <span className="text-primary-500 font-semibold">{t("Venta #{id}", { id: v.id })}</span>
                           {v.modo_pago === "mixto" && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium">Mixto</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium">{t("Mixto")}</span>
                           )}
                           {v.dependiente && (
-                            <span className="text-surface-500 text-xs ml-1">Dependiente: {v.dependiente}</span>
+                            <span className="text-surface-500 text-xs ml-1">{t("Dependiente: {nombre}", { nombre: v.dependiente })}</span>
                           )}
                         </div>
                         <div className="text-right">
@@ -422,19 +424,19 @@ export default function HistorialVentas() {
                       </div>
                       {v.modo_pago === "mixto" && (
                         <div className="text-xs text-surface-400 mb-2 flex gap-4">
-                          <span>Transferencia: <span className="font-mono text-surface-300">${(v.monto_transferencia ?? 0).toFixed(2)} MN</span></span>
-                          <span>Efectivo: <span className="font-mono text-surface-300">${(v.monto_efectivo ?? 0).toFixed(2)} MN</span></span>
+                          <span>{t("Transferencia: {monto} MN", { monto: `$${(v.monto_transferencia ?? 0).toFixed(2)}` })}</span>
+                          <span>{t("Efectivo: {monto} MN", { monto: `$${(v.monto_efectivo ?? 0).toFixed(2)}` })}</span>
                         </div>
                       )}
                       <table className="w-full text-sm">
                         <thead>
                           <tr className="border-b border-surface-700">
-                            <th className="text-left py-1 text-surface-400 font-medium">Producto</th>
-                            <th className="text-right py-1 text-surface-400 font-medium">Cant</th>
-                            <th className="text-right py-1 text-surface-400 font-medium">P/Vta</th>
-                            <th className="text-right py-1 text-surface-400 font-medium">P/Costo</th>
-                            <th className="text-right py-1 text-surface-400 font-medium">Ganancia</th>
-                            <th className="text-right py-1 text-surface-400 font-medium">Subtotal</th>
+                            <th className="text-left py-1 text-surface-400 font-medium">{t("Producto")}</th>
+                            <th className="text-right py-1 text-surface-400 font-medium">{t("Cant")}</th>
+                            <th className="text-right py-1 text-surface-400 font-medium">{t("P/Vta")}</th>
+                            <th className="text-right py-1 text-surface-400 font-medium">{t("P/Costo")}</th>
+                            <th className="text-right py-1 text-surface-400 font-medium">{t("Ganancia")}</th>
+                            <th className="text-right py-1 text-surface-400 font-medium">{t("Subtotal")}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -458,17 +460,17 @@ export default function HistorialVentas() {
           })}
           <div className="border-t-2 border-surface-700 pt-3 text-right">
             <span className="text-surface-50 font-bold text-lg">
-              Total General: ${dias.reduce((s, d) => s + d.total_ventas, 0).toFixed(2)}
+              {t("Total General")}: ${dias.reduce((s, d) => s + d.total_ventas, 0).toFixed(2)}
             </span>
           </div>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
           <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? "Generando..." : "Exportar PDF"}
+            {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>
@@ -476,33 +478,33 @@ export default function HistorialVentas() {
       <Modal
         isOpen={!!showSalePrint}
         onClose={() => setShowSalePrint(null)}
-        title={`Venta #${showSalePrint?.id || ""}`}
+        title={t("Venta #{id}", { id: showSalePrint?.id || "" })}
         size="md"
       >
         {showSalePrint && (
           <div className="print-area-factura">
             <div className="text-center mb-6">
-              <h2 className="text-xl font-bold text-surface-50">VentaBox Inventario</h2>
+              <h2 className="text-xl font-bold text-surface-50">{t("VentaBox Inventario")}</h2>
               <p className="text-surface-400 text-sm">{showSalePrint.created_at}</p>
-              <p className="text-primary-500 font-bold mt-1">Venta #{showSalePrint.id}</p>
+              <p className="text-primary-500 font-bold mt-1">{t("Venta #{id}", { id: showSalePrint.id })}</p>
               {showSalePrint.dependiente && (
-                <p className="text-surface-500 text-xs">Dependiente: {showSalePrint.dependiente}</p>
+                <p className="text-surface-500 text-xs">{t("Dependiente: {nombre}", { nombre: showSalePrint.dependiente })}</p>
               )}
               {showSalePrint.modo_pago === "mixto" && (
                 <div className="mt-2 text-xs space-y-0.5">
-                  <p className="text-warning-400 font-medium">Pago mixto</p>
-                  <p className="text-surface-400">Transferencia: <span className="font-mono text-surface-300">${(showSalePrint.monto_transferencia ?? 0).toFixed(2)} MN</span></p>
-                  <p className="text-surface-400">Efectivo: <span className="font-mono text-surface-300">${(showSalePrint.monto_efectivo ?? 0).toFixed(2)} MN</span></p>
+                  <p className="text-warning-400 font-medium">{t("Pago mixto")}</p>
+                  <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(showSalePrint.monto_transferencia ?? 0).toFixed(2)}` })}</p>
+                  <p className="text-surface-400">{t("Efectivo: {monto} MN", { monto: `$${(showSalePrint.monto_efectivo ?? 0).toFixed(2)}` })}</p>
                 </div>
               )}
             </div>
             <table className="w-full text-sm mb-4">
               <thead>
                 <tr className="border-b border-surface-700">
-                  <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Cant</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Precio</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Subtotal</th>
+                  <th className="text-left py-2 text-surface-400 font-medium">{t("Producto")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Cant")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Precio")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Subtotal")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -517,7 +519,7 @@ export default function HistorialVentas() {
               </tbody>
               <tfoot>
                 <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
-                  <td colSpan={3} className="py-3 text-right">Total</td>
+                  <td colSpan={3} className="py-3 text-right">{t("Total")}</td>
                   <td className="py-3 text-right text-primary-500 font-mono">${showSalePrint.total.toFixed(2)}</td>
                 </tr>
               </tfoot>
@@ -525,12 +527,12 @@ export default function HistorialVentas() {
           </div>
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
-          <Button variant="secondary" onClick={() => setShowSalePrint(null)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowSalePrint(null)}>{t("Cerrar")}</Button>
           <Button variant="secondary" icon={Download} onClick={() => handleExportSalePdf(showSalePrint)} isLoading={exportando}>
-            {exportando ? "Generando..." : "Exportar PDF"}
+            {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>
@@ -538,23 +540,23 @@ export default function HistorialVentas() {
       <Modal
         isOpen={!!showDayPrint}
         onClose={() => setShowDayPrint(null)}
-        title={`Ventas del ${showDayPrint?.fecha || ""}`}
+        title={t("Ventas del {fecha}", { fecha: showDayPrint?.fecha || "" })}
         size="lg"
       >
         {showDayPrint && (
           <div className="print-area-factura">
             <div className="text-center mb-6">
-              <h2 className="text-xl font-bold text-surface-50">VentaBox Inventario</h2>
-              <p className="text-surface-400 text-sm">Resumen de ventas — {showDayPrint.fecha}</p>
-              <p className="text-surface-500 text-xs mt-1">{showDayPrint.cantidad_transacciones} venta(s)</p>
+              <h2 className="text-xl font-bold text-surface-50">{t("VentaBox Inventario")}</h2>
+              <p className="text-surface-400 text-sm">{t("Resumen de ventas — {fecha}", { fecha: showDayPrint.fecha })}</p>
+              <p className="text-surface-500 text-xs mt-1">{t("{n} venta(s)", { n: showDayPrint.cantidad_transacciones })}</p>
             </div>
             <table className="w-full text-sm mb-4">
               <thead>
                 <tr className="border-b border-surface-700">
-                  <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Cant</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Precio</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Subtotal</th>
+                  <th className="text-left py-2 text-surface-400 font-medium">{t("Producto")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Cant")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Precio")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Subtotal")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -571,7 +573,7 @@ export default function HistorialVentas() {
               </tbody>
               <tfoot>
                 <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
-                  <td colSpan={3} className="py-3 text-right">Total</td>
+                  <td colSpan={3} className="py-3 text-right">{t("Total")}</td>
                   <td className="py-3 text-right text-primary-500 font-mono">${showDayPrint.total_ventas.toFixed(2)}</td>
                 </tr>
               </tfoot>
@@ -579,12 +581,12 @@ export default function HistorialVentas() {
           </div>
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
-          <Button variant="secondary" onClick={() => setShowDayPrint(null)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowDayPrint(null)}>{t("Cerrar")}</Button>
           <Button variant="secondary" icon={Download} onClick={() => handleExportDayPdf(showDayPrint)} isLoading={exportando}>
-            {exportando ? "Generando..." : "Exportar PDF"}
+            {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>

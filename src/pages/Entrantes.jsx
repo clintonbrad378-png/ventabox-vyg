@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search, Trash2 } from "lucide-react";
 import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
+import { useLang } from "../i18n";
 import {
   Button, Input, Select, SectionCard,
 } from "../components/ui";
@@ -17,6 +18,7 @@ function parseWarehouseId(destino) {
 
 export default function Entrantes() {
   const { success, error } = useToast();
+  const { t } = useLang();
   const [productos, setProductos] = useState([]);
   const [almacenes, setAlmacenes] = useState([]);
   const [destino, setDestino] = useState("");
@@ -86,21 +88,21 @@ export default function Entrantes() {
 
   async function handleEntrar() {
     if (!productId || !cantidad) {
-      error("Selecciona un producto e ingresa una cantidad");
+      error(t("Selecciona un producto e ingresa una cantidad"));
       return;
     }
     const prod = productos.find((p) => String(p.id) === productId);
     if (!prod) {
-      error("El producto seleccionado ya no está disponible. Vuelve a seleccionarlo.");
+      error(t("El producto seleccionado ya no está disponible. Vuelve a seleccionarlo."));
       return;
     }
     const cant = parseNum(cantidad);
     if (!(cant > 0)) {
-      error("La cantidad debe ser mayor a 0");
+      error(t("La cantidad debe ser mayor a 0"));
       return;
     }
     if (esTienda && !precioVenta) {
-      error("Ingresa el precio de venta para la tienda");
+      error(t("Ingresa el precio de venta para la tienda"));
       return;
     }
     setEntrando(true);
@@ -109,7 +111,7 @@ export default function Entrantes() {
       if (destino && destino !== DESTINO_TIENDA) {
         const warehouseId = parseWarehouseId(destino);
         if (!warehouseId) {
-          error("Destino de almacén inválido");
+          error(t("Destino de almacén inválido"));
           return;
         }
         const res = await invoke("entrar_a_almacen", {
@@ -139,20 +141,20 @@ export default function Entrantes() {
   }
 
   async function descontinuar(id) {
-    const label = esTienda ? "inventario tienda" : "almacén";
-    if (!confirm(`¿Eliminar este producto de ${label}? El historial se conserva.`)) return;
+    const label = esTienda ? t("inventario tienda") : t("almacén");
+    if (!confirm(t("¿Eliminar este producto de {etiqueta}? El historial se conserva.", { etiqueta: label }))) return;
     try {
       if (esTienda) {
         await invoke("eliminar_de_tienda", { productId: id });
       } else {
         const warehouseId = parseWarehouseId(destino);
         if (!warehouseId) {
-          error("Destino de almacén inválido");
+          error(t("Destino de almacén inválido"));
           return;
         }
         await invoke("eliminar_producto_de_almacen", { productId: id, warehouseId });
       }
-      success(`Producto eliminado de ${label}`);
+      success(t("Producto eliminado de {etiqueta}", { etiqueta: label }));
       cargar();
     } catch (e) {
       error(String(e));
@@ -162,8 +164,8 @@ export default function Entrantes() {
   const prodSeleccionado = productos.find((p) => String(p.id) === productId);
 
   const destinoOptions = [
-    { value: "", label: "Inventario General" },
-    { value: DESTINO_TIENDA, label: "Inventario Tienda" },
+    { value: "", label: t("Inventario General") },
+    { value: DESTINO_TIENDA, label: t("Inventario Tienda") },
     ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
   ];
 
@@ -173,9 +175,9 @@ export default function Entrantes() {
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <PackagePlus size={22} strokeWidth={1.5} className="text-primary-500" />
-            Entrantes
+            {t("Entrantes")}
           </h2>
-          <p className="text-surface-500 text-sm mt-1">Agrega stock a productos existentes</p>
+          <p className="text-surface-500 text-sm mt-1">{t("Agrega stock a productos existentes")}</p>
         </div>
         <div className="flex gap-2">
           {esDestinoEspecifico && (
@@ -183,8 +185,8 @@ export default function Entrantes() {
               variant="outline"
               icon={Trash2}
               onClick={async () => {
-                const label = esTienda ? "de la tienda" : "del almacén";
-                if (!confirm(`¿Eliminar todos los productos con stock 0 ${label}?`)) return;
+                const label = esTienda ? t("de la tienda") : t("del almacén");
+                if (!confirm(t("¿Eliminar todos los productos con stock 0 {etiqueta}?", { etiqueta: label }))) return;
                 try {
                   let count;
                   if (esTienda) {
@@ -192,26 +194,26 @@ export default function Entrantes() {
                   } else {
                     const warehouseId = parseWarehouseId(destino);
                     if (!warehouseId) {
-                      error("Destino de almacén inválido");
+                      error(t("Destino de almacén inválido"));
                       return;
                     }
                     count = await invoke("descontinuar_sin_stock_almacen", { warehouseId });
                   }
                   if (count > 0) {
-                    success(`${count} producto(s) eliminado(s) ${label}`);
+                    success(t("{count} producto(s) eliminado(s) {etiqueta}", { count, etiqueta: label }));
                     cargar();
                   } else {
-                    success("No hay productos sin stock");
+                    success(t("No hay productos sin stock"));
                   }
                 } catch (e) { error(String(e)); }
               }}
               className="text-danger-500 border-danger-500/30 hover:bg-danger-500/10"
             >
-              Limpiar sin stock
+              {t("Limpiar sin stock")}
             </Button>
           )}
           <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-            Actualizar
+            {t("Actualizar")}
           </Button>
         </div>
       </div>
@@ -226,34 +228,34 @@ export default function Entrantes() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 min-h-0">
-        <SectionCard title="Registrar Entrada" icon={ArrowDownToLine} className="lg:col-span-1">
+        <SectionCard title={t("Registrar Entrada")} icon={ArrowDownToLine} className="lg:col-span-1">
           <div className="space-y-4">
             <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3">
               <Search size={16} className="text-surface-500 flex-shrink-0" />
               <input
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
-                placeholder="Buscar producto..."
+                placeholder={t("Buscar producto...")}
                 className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
               />
             </div>
             <Select
-              label="Producto"
+              label={t("Producto")}
               value={productId}
               onChange={(e) => { setProductId(e.target.value); setBusqueda(""); }}
               options={filtrados.map((p) => ({
                 value: String(p.id),
-                label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida}`,
+                label: t("{nombre} — Stock: {cant} {unidad}", { nombre: p.nombre, cant: p.cantidad_general, unidad: p.unidad_medida }),
               }))}
-              placeholder="Seleccionar..."
+              placeholder={t("Seleccionar...")}
             />
             {prodSeleccionado && (
               <div className="text-xs text-surface-400 bg-surface-900/50 rounded-xl p-3 border border-surface-700">
-                Stock actual: <span className="text-primary-500 font-mono font-semibold">{prodSeleccionado.cantidad_general} {prodSeleccionado.unidad_medida}</span>
+                {t("Stock actual: {cant} {unidad}", { cant: prodSeleccionado.cantidad_general, unidad: prodSeleccionado.unidad_medida })}
               </div>
             )}
             <Input
-              label="Cantidad a agregar"
+              label={t("Cantidad a agregar")}
               type="number"
               step="0.01"
               min="0.01"
@@ -263,7 +265,7 @@ export default function Entrantes() {
             />
             {esTienda && (
               <Input
-                label="Precio de Venta"
+                label={t("Precio de Venta")}
                 type="number"
                 step="0.01"
                 min="0.01"
@@ -274,13 +276,13 @@ export default function Entrantes() {
               />
             )}
             <Input
-              label="Nuevo Precio Costo (opcional)"
+              label={t("Nuevo Precio Costo (opcional)")}
               type="number"
               step="0.01"
               min="0"
               value={nuevoCosto}
               onChange={(e) => setNuevoCosto(e.target.value)}
-              placeholder="Dejar vacío para mantener actual"
+              placeholder={t("Dejar vacío para mantener actual")}
             />
             <Button
               onClick={handleEntrar}
@@ -289,13 +291,13 @@ export default function Entrantes() {
               icon={ArrowDownToLine}
               isLoading={entrando}
             >
-              Registrar Entrada
+              {t("Registrar Entrada")}
             </Button>
           </div>
         </SectionCard>
 
         <SectionCard
-          title={destino && destino !== DESTINO_TIENDA ? "Productos en el Almacén" : esTienda ? "Productos en Inventario Tienda" : "Productos en Inventario General"}
+          title={destino && destino !== DESTINO_TIENDA ? t("Productos en el Almacén") : esTienda ? t("Productos en Inventario Tienda") : t("Productos en Inventario General")}
           icon={esTienda ? Store : PackagePlus}
           className="lg:col-span-2 flex flex-col flex-1 min-h-0"
           contentClassName="flex-1 min-h-0 flex flex-col p-6"
@@ -304,19 +306,19 @@ export default function Entrantes() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <Th>Nombre</Th>
-                  <Th>Categoría</Th>
-                  <Th className="text-right">Stock</Th>
-                  <Th className="text-right">P. Costo</Th>
-                  {esTienda && <Th className="text-right">P. Venta</Th>}
-                  {esDestinoEspecifico && <Th className="text-right">Acción</Th>}
+                  <Th>{t("Nombre")}</Th>
+                  <Th>{t("Categoría")}</Th>
+                  <Th className="text-right">{t("Stock")}</Th>
+                  <Th className="text-right">{t("P. Costo")}</Th>
+                  {esTienda && <Th className="text-right">{t("P. Venta")}</Th>}
+                  {esDestinoEspecifico && <Th className="text-right">{t("Acción")}</Th>}
                 </TableRow>
               </TableHeader>
               <TableBody>
                   {filtrados.length === 0 ? (
                   <TableRow>
                     <Td colSpan={4 + (esTienda ? 1 : 0) + (esDestinoEspecifico ? 1 : 0)} className="py-8 text-center text-surface-500">
-                      {busqueda ? "Sin resultados para tu búsqueda" : "No hay productos registrados"}
+                      {busqueda ? t("Sin resultados para tu búsqueda") : t("No hay productos registrados")}
                     </Td>
                   </TableRow>
                 ) : (
@@ -340,7 +342,7 @@ export default function Entrantes() {
                           <button
                             onClick={(e) => { e.stopPropagation(); descontinuar(p.id); }}
                             className="text-danger-500 hover:text-danger-400 transition-colors p-1"
-                            title="Descontinuar producto"
+                            title={t("Descontinuar producto")}
                           >
                             <Trash2 size={16} />
                           </button>

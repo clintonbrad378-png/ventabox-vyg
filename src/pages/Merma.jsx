@@ -3,11 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { Trash2, RefreshCw, Archive, Printer, Download } from "lucide-react";
 import { parseNum } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
+import { useLang, localeLang } from "../i18n";
 import { Button, Input, Select, Modal, Badge } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function Merma() {
   const { success, error } = useToast();
+  const { t, lang } = useLang();
   const [mermas, setMermas] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -47,16 +49,16 @@ export default function Merma() {
     try {
       const path = await invoke("exportar_pdf", {
         input: {
-          title: "Registro de Mermas",
-          subtitle: new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" }),
+          title: t("Registro de Mermas"),
+          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
           columns: [
-            { header: "Producto", align: "left", width: 0.2 },
-            { header: "Cantidad", align: "right", width: 0.12 },
-            { header: "P. Costo", align: "right", width: 0.14 },
-            { header: "Total", align: "right", width: 0.14 },
-            { header: "Destino", align: "left", width: 0.16 },
-            { header: "Origen", align: "left", width: 0.1 },
-            { header: "Fecha", align: "left", width: 0.14 },
+            { header: t("Producto"), align: "left", width: 0.2 },
+            { header: t("Cantidad"), align: "right", width: 0.12 },
+            { header: t("P. Costo"), align: "right", width: 0.14 },
+            { header: t("Total"), align: "right", width: 0.14 },
+            { header: t("Destino"), align: "left", width: 0.16 },
+            { header: t("Origen"), align: "left", width: 0.1 },
+            { header: t("Fecha"), align: "left", width: 0.14 },
           ],
           rows: mermasFiltradas.map(m => [
             m.nombre,
@@ -64,11 +66,11 @@ export default function Merma() {
             `$${m.precio_costo.toFixed(2)}`,
             `$${(m.cantidad * m.precio_costo).toFixed(2)}`,
             m.destino || "—",
-            m.tipo_origen === "general" ? "General" : "Tienda",
+            m.tipo_origen === "general" ? t("General") : t("Tienda"),
             m.created_at,
           ]),
           footer: [
-            "Totales",
+            t("Totales"),
             mermasFiltradas.reduce((s, m) => s + m.cantidad, 0).toFixed(2),
             "",
             `$${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}`,
@@ -76,7 +78,7 @@ export default function Merma() {
           ],
         },
       });
-      success(`PDF guardado en: ${path}`);
+      success(t("PDF guardado en: {ruta}", { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
@@ -120,7 +122,7 @@ export default function Merma() {
   async function registrar() {
     if (!form.product_id || !form.cantidad || registrandoRef.current) return;
     const cant = parseNum(form.cantidad);
-    if (!(cant > 0)) { error("La cantidad debe ser mayor a 0"); return; }
+    if (!(cant > 0)) { error(t("La cantidad debe ser mayor a 0")); return; }
     registrandoRef.current = true;
     setRegistrando(true);
     try {
@@ -132,7 +134,7 @@ export default function Merma() {
           tipo_origen: tipoOrigen,
         },
       });
-      success("Merma registrada correctamente");
+      success(t("Merma registrada correctamente"));
       setShowModal(false);
       cargar();
     } catch (e) {
@@ -153,7 +155,7 @@ export default function Merma() {
     .filter(p => p.cantidad_general > 0)
     .map(p => ({
       value: String(p.id),
-      label: `${p.nombre} — Stock: ${p.cantidad_general} ${p.unidad_medida} ($${p.precio_unitario.toFixed(2)})`,
+      label: t("{nombre} — Stock: {cant} {unidad} ({precio})", { nombre: p.nombre, cant: p.cantidad_general, unidad: p.unidad_medida, precio: p.precio_unitario.toFixed(2) }),
     }));
 
   return (
@@ -162,19 +164,19 @@ export default function Merma() {
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <Archive size={22} strokeWidth={1.5} className="text-warning-500" />
-            Mermas
+            {t("Mermas")}
           </h2>
-          <p className="text-surface-500 text-sm mt-1">Registro de productos dados de baja, pérdidas o desperdicios</p>
+          <p className="text-surface-500 text-sm mt-1">{t("Registro de productos dados de baja, pérdidas o desperdicios")}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" icon={Printer} onClick={() => setShowPrintPreview(true)} disabled={loading}>
-            Imprimir / PDF
+            {t("Imprimir / PDF")}
           </Button>
           <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-            Actualizar
+            {t("Actualizar")}
           </Button>
           <Button onClick={abrirRegistrar} icon={Trash2} variant="danger">
-            Registrar Merma
+            {t("Registrar Merma")}
           </Button>
         </div>
       </div>
@@ -185,7 +187,7 @@ export default function Merma() {
             value={filtroDestino}
             onChange={(e) => setFiltroDestino(e.target.value)}
             options={[
-              { value: "", label: "Todos los destinos" },
+              { value: "", label: t("Todos los destinos") },
               ...destinosUnicos.map(d => ({ value: d, label: d })),
             ]}
             className="w-full sm:w-56"
@@ -203,21 +205,21 @@ export default function Merma() {
         ) : mermasFiltradas.length === 0 ? (
           <div className="rounded-2xl border border-surface-700 p-12 text-center text-surface-500 bg-surface-800/50">
             <Archive className="w-14 h-14 mx-auto mb-3 opacity-50" />
-            <p>{filtroDestino ? "No hay registros de merma con ese destino" : "No hay registros de merma"}</p>
-            <p className="text-surface-600 text-sm mt-1">Haz clic en "Registrar Merma" para comenzar</p>
+            <p>{filtroDestino ? t("No hay registros de merma con ese destino") : t("No hay registros de merma")}</p>
+            <p className="text-surface-600 text-sm mt-1">{t("Haz clic en \"Registrar Merma\" para comenzar")}</p>
           </div>
         ) : (
           <div className="overflow-y-auto h-full">
             <Table>
               <TableHeader>
                 <TableRow>
-                  <Th>Producto</Th>
-                  <Th className="text-right">Cantidad</Th>
-                  <Th className="text-right">P. Costo</Th>
-                  <Th className="text-right">Total</Th>
-                  <Th>Destino</Th>
-                  <Th>Origen</Th>
-                  <Th>Fecha</Th>
+                  <Th>{t("Producto")}</Th>
+                  <Th className="text-right">{t("Cantidad")}</Th>
+                  <Th className="text-right">{t("P. Costo")}</Th>
+                  <Th className="text-right">{t("Total")}</Th>
+                  <Th>{t("Destino")}</Th>
+                  <Th>{t("Origen")}</Th>
+                  <Th>{t("Fecha")}</Th>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -230,7 +232,7 @@ export default function Merma() {
                     <Td className="text-surface-400">{m.destino || "—"}</Td>
                     <Td>
                       <Badge variant={m.tipo_origen === "general" ? "primary" : "secondary"} size="sm">
-                        {m.tipo_origen === "general" ? "General" : "Tienda"}
+                        {m.tipo_origen === "general" ? t("General") : t("Tienda")}
                       </Badge>
                     </Td>
                     <Td className="text-surface-500 text-xs">{m.created_at}</Td>
@@ -245,24 +247,24 @@ export default function Merma() {
       <Modal
         isOpen={showPrintPreview}
         onClose={() => setShowPrintPreview(false)}
-        title="Vista previa — Mermas"
+        title={t("Vista previa — Mermas")}
         size="xl"
       >
         <div className="print-area">
           <div className="mb-6 text-center">
-            <h2 className="text-xl font-bold text-surface-50">Registro de Mermas</h2>
-            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" })}</p>
+            <h2 className="text-xl font-bold text-surface-50">{t("Registro de Mermas")}</h2>
+            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}</p>
           </div>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-surface-700">
-                <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
-                <th className="text-right py-2 text-surface-400 font-medium">Cantidad</th>
-                <th className="text-right py-2 text-surface-400 font-medium">P. Costo</th>
-                <th className="text-right py-2 text-surface-400 font-medium">Total</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Destino</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Origen</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Fecha</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Producto")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("Cantidad")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("P. Costo")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("Total")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Destino")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Origen")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Fecha")}</th>
               </tr>
             </thead>
             <tbody>
@@ -273,14 +275,14 @@ export default function Merma() {
                   <td className="py-2 text-right text-surface-300 font-mono">${m.precio_costo.toFixed(2)}</td>
                   <td className="py-2 text-right text-primary-500 font-mono">${(m.cantidad * m.precio_costo).toFixed(2)}</td>
                   <td className="py-2 text-surface-500">{m.destino || "—"}</td>
-                  <td className="py-2 text-surface-500">{m.tipo_origen === "general" ? "General" : "Tienda"}</td>
+                  <td className="py-2 text-surface-500">{m.tipo_origen === "general" ? t("General") : t("Tienda")}</td>
                   <td className="py-2 text-surface-500 text-xs">{m.created_at}</td>
                 </tr>
               ))}
             </tbody>
             <tfoot>
               <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
-                <td colSpan={2} className="py-3 text-right">Totales</td>
+                <td colSpan={2} className="py-3 text-right">{t("Totales")}</td>
                 <td></td>
                 <td className="py-3 text-right text-primary-500 font-mono">${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}</td>
                 <td colSpan={3}></td>
@@ -289,12 +291,12 @@ export default function Merma() {
           </table>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
           <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? "Generando..." : "Exportar PDF"}
+            {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>
@@ -302,28 +304,28 @@ export default function Merma() {
       <Modal
         isOpen={showModal}
         onClose={() => setShowModal(false)}
-        title="Registrar Merma"
+        title={t("Registrar Merma")}
         size="md"
       >
         <div className="space-y-4">
           <Select
-            label="Origen del producto"
+            label={t("Origen del producto")}
             value={tipoOrigen}
             onChange={(e) => cambiarOrigen(e.target.value)}
             options={[
-              { value: "tienda", label: "Inventario Tienda" },
-              { value: "general", label: "Inventario General" },
+              { value: "tienda", label: t("Inventario Tienda") },
+              { value: "general", label: t("Inventario General") },
             ]}
           />
           <Select
-            label="Producto"
+            label={t("Producto")}
             value={form.product_id}
             onChange={(e) => setForm({ ...form, product_id: e.target.value })}
             options={productOptions}
-            placeholder="Seleccionar..."
+            placeholder={t("Seleccionar...")}
           />
           <Input
-            label="Cantidad"
+            label={t("Cantidad")}
             type="number"
             step="0.01"
             min="0.01"
@@ -333,17 +335,17 @@ export default function Merma() {
             required
           />
           <Input
-            label="Destino (opcional)"
+            label={t("Destino (opcional)")}
             value={form.destino}
             onChange={(e) => setForm({ ...form, destino: e.target.value })}
-            placeholder="Ej: Desperdicio, Caducado, Rotura..."
+            placeholder={t("Ej: Desperdicio, Caducado, Rotura...")}
           />
           <p className="text-xs text-surface-500">
-            Solo se contabiliza el <strong>precio de costo</strong> en esta operación.
+            {t("Solo se contabiliza el precio de costo en esta operación.")}
           </p>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowModal(false)}>Cancelar</Button>
+          <Button variant="secondary" onClick={() => setShowModal(false)}>{t("Cancelar")}</Button>
           <Button
             variant="danger"
             onClick={registrar}
@@ -351,7 +353,7 @@ export default function Merma() {
             isLoading={registrando}
             icon={Trash2}
           >
-            Registrar Merma
+            {t("Registrar Merma")}
           </Button>
         </div>
       </Modal>

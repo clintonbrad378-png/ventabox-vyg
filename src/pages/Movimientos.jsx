@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { History, Trash2, Search, RefreshCw, Printer, Download } from "lucide-react";
 import { useToast } from "@hooks/useToast";
+import { useLang, localeLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Modal } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
@@ -25,6 +26,7 @@ const tipoColors = {
 
 export default function Movimientos() {
   const { success, error } = useToast();
+  const { t, lang, tr } = useLang();
   const [movimientos, setMovimientos] = useState([]);
   const [filtroTipo, setFiltroTipo] = useState("");
   const [busqueda, setBusqueda] = useState("");
@@ -63,24 +65,24 @@ export default function Movimientos() {
     try {
       const path = await invoke("exportar_pdf", {
         input: {
-          title: "Movimientos — Historial de Operaciones",
-          subtitle: new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" }),
+          title: t("Movimientos — Historial de Operaciones"),
+          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
           columns: [
-            { header: "Fecha", align: "left", width: 0.18 },
-            { header: "Tipo", align: "left", width: 0.14 },
-            { header: "Descripción", align: "left", width: 0.5 },
-            { header: "Cantidad", align: "right", width: 0.18 },
+            { header: t("Fecha"), align: "left", width: 0.18 },
+            { header: t("Tipo"), align: "left", width: 0.14 },
+            { header: t("Descripción"), align: "left", width: 0.5 },
+            { header: t("Cantidad"), align: "right", width: 0.18 },
           ],
           rows: filtrados.map(m => [
             m.created_at,
-            tipoLabels[m.tipo] || m.tipo,
-            m.descripcion,
+            t(tipoLabels[m.tipo] || m.tipo),
+            tr(m.descripcion),
             m.cantidad != null && m.cantidad !== 0 ? `${m.cantidad} ${m.unidad_medida || ""}` : "—",
           ]),
           footer: [],
         },
       });
-      success(`PDF guardado en: ${path}`);
+      success(t("PDF guardado en: {ruta}", { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
@@ -101,19 +103,19 @@ export default function Movimientos() {
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <History size={22} strokeWidth={1.5} className="text-primary-500" />
-            Movimientos
+            {t("Movimientos")}
           </h2>
-          <p className="text-surface-500 text-sm mt-1">Historial de todas las operaciones del sistema</p>
+          <p className="text-surface-500 text-sm mt-1">{t("Historial de todas las operaciones del sistema")}</p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
-            Imprimir / PDF
+            {t("Imprimir / PDF")}
           </Button>
           <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-            Actualizar
+            {t("Actualizar")}
           </Button>
           <Button variant="outline" icon={Trash2} onClick={async () => {
-            if (!confirm("¿Eliminar todo el historial de movimientos? Esta acción no se puede deshacer.")) return;
+            if (!confirm(t("¿Eliminar todo el historial de movimientos? Esta acción no se puede deshacer."))) return;
             try {
               const res = await invoke("limpiar_movimientos");
               success(res);
@@ -122,7 +124,7 @@ export default function Movimientos() {
               cargar();
             } catch (e) { error(String(e)); }
           }}>
-            Limpiar
+            {t("Limpiar")}
           </Button>
         </div>
       </div>
@@ -133,7 +135,7 @@ export default function Movimientos() {
           <input
             value={busqueda}
             onChange={(e) => setBusqueda(e.target.value)}
-            placeholder="Buscar en descripciones..."
+            placeholder={t("Buscar en descripciones...")}
             className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
           />
         </div>
@@ -141,16 +143,16 @@ export default function Movimientos() {
           value={filtroTipo}
           onChange={(e) => setFiltroTipo(e.target.value)}
           options={[
-            { value: "", label: "Todos los tipos" },
-            { value: "create", label: "Creaciones" },
-            { value: "edit", label: "Ediciones" },
-            { value: "delete", label: "Eliminaciones" },
-            { value: "transfer", label: "Transferencias" },
-            { value: "sale", label: "Ventas" },
-            { value: "stock_adjust", label: "Ajustes Stock" },
-            { value: "stock_entry", label: "Entradas" },
-            { value: "reset", label: "Reinicios" },
-            { value: "waste", label: "Mermas" },
+            { value: "", label: t("Todos los tipos") },
+            { value: "create", label: t("Creaciones") },
+            { value: "edit", label: t("Ediciones") },
+            { value: "delete", label: t("Eliminaciones") },
+            { value: "transfer", label: t("Transferencias") },
+            { value: "sale", label: t("Ventas") },
+            { value: "stock_adjust", label: t("Ajustes Stock") },
+            { value: "stock_entry", label: t("Entradas") },
+            { value: "reset", label: t("Reinicios") },
+            { value: "waste", label: t("Mermas") },
           ]}
           className="w-full sm:w-56"
         />
@@ -161,10 +163,10 @@ export default function Movimientos() {
           <Table>
             <TableHeader>
               <TableRow>
-                <Th className="text-left">Fecha</Th>
-                <Th className="text-left">Tipo</Th>
-                <Th className="text-left">Descripción</Th>
-                <Th className="text-right">Cantidad</Th>
+                <Th className="text-left">{t("Fecha")}</Th>
+                <Th className="text-left">{t("Tipo")}</Th>
+                <Th className="text-left">{t("Descripción")}</Th>
+                <Th className="text-right">{t("Cantidad")}</Th>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -180,7 +182,7 @@ export default function Movimientos() {
               ) : filtrados.length === 0 ? (
                 <TableRow>
                   <Td colSpan={4} className="py-8 text-center text-surface-500">
-                    No hay movimientos registrados
+                    {t("No hay movimientos registrados")}
                   </Td>
                 </TableRow>
               ) : (
@@ -189,10 +191,10 @@ export default function Movimientos() {
                     <Td className="text-surface-400 font-mono text-xs whitespace-nowrap">{m.created_at}</Td>
                     <Td>
                       <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${tipoColors[m.tipo] || "bg-surface-500/10 text-surface-400 border-surface-500/20"}`}>
-                        {tipoLabels[m.tipo] || m.tipo}
+                        {t(tipoLabels[m.tipo] || m.tipo)}
                       </span>
                     </Td>
-                    <Td className="text-surface-300">{m.descripcion}</Td>
+                    <Td className="text-surface-300">{tr(m.descripcion)}</Td>
                     <Td className="text-right font-mono text-surface-400">
                       {m.cantidad != null && m.cantidad !== 0 ? `${m.cantidad} ${m.unidad_medida || ""}` : "—"}
                     </Td>
@@ -207,29 +209,29 @@ export default function Movimientos() {
       <Modal
         isOpen={showPrintPreview}
         onClose={() => setShowPrintPreview(false)}
-        title="Vista previa — Movimientos"
+        title={t("Vista previa — Movimientos")}
         size="xl"
       >
         <div className="print-area">
           <div className="mb-6 text-center">
-            <h2 className="text-xl font-bold text-surface-50">Movimientos — Historial de Operaciones</h2>
-            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString("es-MX", { year: "numeric", month: "long", day: "numeric" })}</p>
+            <h2 className="text-xl font-bold text-surface-50">{t("Movimientos — Historial de Operaciones")}</h2>
+            <p className="text-surface-400 text-sm">{new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}</p>
           </div>
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-surface-700">
-                <th className="text-left py-2 text-surface-400 font-medium">Fecha</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Tipo</th>
-                <th className="text-left py-2 text-surface-400 font-medium">Descripción</th>
-                <th className="text-right py-2 text-surface-400 font-medium">Cantidad</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Fecha")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Tipo")}</th>
+                <th className="text-left py-2 text-surface-400 font-medium">{t("Descripción")}</th>
+                <th className="text-right py-2 text-surface-400 font-medium">{t("Cantidad")}</th>
               </tr>
             </thead>
             <tbody>
               {filtrados.map((m) => (
                 <tr key={m.id} className="border-b border-surface-700/50">
                   <td className="py-2 text-surface-400 font-mono text-xs whitespace-nowrap">{m.created_at}</td>
-                  <td className="py-2 text-surface-300">{tipoLabels[m.tipo] || m.tipo}</td>
-                  <td className="py-2 text-surface-300">{m.descripcion}</td>
+                  <td className="py-2 text-surface-300">{t(tipoLabels[m.tipo] || m.tipo)}</td>
+                  <td className="py-2 text-surface-300">{tr(m.descripcion)}</td>
                   <td className="py-2 text-right text-surface-300 font-mono">
                     {m.cantidad != null && m.cantidad !== 0 ? `${m.cantidad} ${m.unidad_medida || ""}` : "—"}
                   </td>
@@ -239,12 +241,12 @@ export default function Movimientos() {
           </table>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
           <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? "Generando..." : "Exportar PDF"}
+            {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>

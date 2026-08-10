@@ -1,15 +1,17 @@
 import { createContext, useContext, useState, useCallback } from "react";
 import { X } from "lucide-react";
 import { createPortal } from "react-dom";
+import { useLang } from "../i18n";
 
 const ToastContext = createContext(null);
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
+  const { tr, t } = useLang();
 
   const toast = useCallback((type, message, duration = 4000) => {
     const id = Date.now() + Math.random();
-    setToasts(prev => [...prev, { id, type, message }]);
+    setToasts(prev => [...prev, { id, type, message: tr(message) }]);
     
     if (duration > 0) {
       setTimeout(() => {
@@ -17,7 +19,7 @@ export function ToastProvider({ children }) {
       }, duration);
     }
     return id;
-  }, []);
+  }, [tr]);
 
   const success = useCallback((message, duration) => toast("success", message, duration), [toast]);
   const error = useCallback((message, duration) => toast("error", message, duration), [toast]);
@@ -62,18 +64,18 @@ export function ToastProvider({ children }) {
     <ToastContext.Provider value={{ toast, success, error, warning, info }}>
       {children}
       <div className="fixed bottom-6 right-6 z-[100] flex flex-col gap-2 pointer-events-none" id="toast-root">
-        {toasts.map((t) => (
+        {toasts.map((toastItem) => (
           <div
-            key={t.id}
-            className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl border shadow-xl min-w-[280px] max-w-md animate-slide-in ${colors[t.type]}`}
+            key={toastItem.id}
+            className={`pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-xl border shadow-xl min-w-[280px] max-w-md animate-slide-in ${colors[toastItem.type]}`}
             role="alert"
           >
-            {icons[t.type]}
-            <p className="text-sm font-medium flex-1">{t.message}</p>
+            {icons[toastItem.type]}
+            <p className="text-sm font-medium flex-1">{toastItem.message}</p>
             <button
-              onClick={() => dismiss(t.id)}
+              onClick={() => dismiss(toastItem.id)}
               className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
-              aria-label="Cerrar"
+              aria-label={t("Cerrar")}
             >
               <X className="w-4 h-4 opacity-60 hover:opacity-100" />
             </button>

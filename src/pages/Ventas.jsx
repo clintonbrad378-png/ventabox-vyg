@@ -3,6 +3,7 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock, Check, Banknote, Smartphone } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
+import { useLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Badge, Modal } from "../components/ui";
 import { parseNum, redondear } from "../utils/numbers";
 
@@ -25,6 +26,7 @@ const STORAGE_KEY = "ventabox_dependiente_fijo";
 
 export default function Ventas() {
   const { success, error } = useToast();
+  const { t } = useLang();
   const [inventario, setInventario] = useState([]);
   const [carrito, setCarrito] = useState([]);
   const [busqueda, setBusqueda] = useState("");
@@ -150,7 +152,7 @@ export default function Ventas() {
     if (!(n > 0)) return;
     const prod = carrito.find((p) => p.product_id === id);
     if (prod && n > prod.stock) {
-      error(`Stock insuficiente de '${prod.nombre}': disponible ${prod.stock} ${prod.unidad_medida || ""}`);
+      error(t("Stock insuficiente de '{nombre}': disponible {stock} {unidad}", { nombre: prod.nombre, stock: prod.stock, unidad: prod.unidad_medida || "" }));
       return;
     }
     setCarrito((prev) =>
@@ -180,7 +182,7 @@ export default function Ventas() {
   async function cobrar() {
     if (carrito.length === 0 || processingRef.current) return;
     if (modoPago === "mixto" && !pagoRecibido) {
-      error("Confirma que recibiste el pago antes de cobrar");
+      error(t("Confirma que recibiste el pago antes de cobrar"));
       return;
     }
     processingRef.current = true;
@@ -196,7 +198,7 @@ export default function Ventas() {
           monto_efectivo: pago.efectivo,
         }
       });
-      success(`Venta registrada. Total: $${(total ?? 0).toFixed(2)}`);
+      success(t("Venta registrada. Total: {monto}", { monto: `$${(total ?? 0).toFixed(2)}` }));
       setUltimaVenta(result);
       setCarrito([]);
       setPagoRecibido(false);
@@ -233,12 +235,12 @@ export default function Ventas() {
           <div>
             <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
               <ShoppingCart size={22} strokeWidth={1.5} className="text-primary-500" />
-              Ventas
+              {t("Ventas")}
             </h2>
-            <p className="text-surface-500 text-sm mt-1">Punto de venta rápido</p>
+            <p className="text-surface-500 text-sm mt-1">{t("Punto de venta rápido")}</p>
           </div>
           <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-            Actualizar
+            {t("Actualizar")}
           </Button>
         </div>
 
@@ -249,14 +251,14 @@ export default function Ventas() {
               ref={busquedaRef}
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
-              placeholder="Buscar producto..."
+              placeholder={t("Buscar producto...")}
               className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
             />
           </div>
           <Select
             value={filtroCat}
             onChange={(e) => setFiltroCat(e.target.value)}
-            options={[{ value: "", label: "Todas" }, ...categorias.map(c => ({ value: c, label: c }))]}
+            options={[{ value: "", label: t("Todas") }, ...categorias.map(c => ({ value: c, label: c }))]}
             className="w-full sm:w-48"
           />
         </div>
@@ -271,7 +273,7 @@ export default function Ventas() {
           ) : filtrados.length === 0 ? (
             <div className="text-center py-12 text-surface-500">
               <ShoppingCart className="w-12 h-12 mx-auto mb-3 opacity-50" />
-              <p>{busqueda || filtroCat ? "Sin resultados" : "No hay productos con stock"}</p>
+              <p>{busqueda || filtroCat ? t("Sin resultados") : t("No hay productos con stock")}</p>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -285,10 +287,10 @@ export default function Ventas() {
                 >
                   <p className="font-semibold text-sm">{item.nombre}</p>
                   {item.categoria && <Badge variant="outline" size="sm" className="mt-1">{item.categoria}</Badge>}
-                  {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">Stock bajo</Badge>}
+                  {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">{t("Stock bajo")}</Badge>}
                   <div className="flex gap-3 mt-2 text-xs">
                     <span className="text-primary-500 font-mono font-semibold">${(item.precio_venta ?? 0).toFixed(2)}</span>
-                    <span className="text-surface-500">Stock: {item.cantidad} {item.unidad_medida}</span>
+                    <span className="text-surface-500">{t("Stock: {n} {unidad}", { n: item.cantidad, unidad: item.unidad_medida })}</span>
                   </div>
                 </button>
                 );
@@ -300,7 +302,7 @@ export default function Ventas() {
 
       <div className="w-96 flex flex-col min-h-0 rounded-2xl border border-surface-700 bg-surface-800/50 p-5 shadow-xl shadow-primary-500/5">
         <h3 className="text-lg font-bold text-primary-500 mb-4 flex items-center gap-2">
-          <ShoppingCart size={18} strokeWidth={1.5} /> Carrito
+          <ShoppingCart size={18} strokeWidth={1.5} /> {t("Carrito")}
         </h3>
 
         <div className="relative mb-4 flex items-center gap-2">
@@ -309,7 +311,7 @@ export default function Ventas() {
             <Input
               value={dependiente}
               onChange={(e) => setDependiente(e.target.value)}
-              placeholder="Nombre del dependiente..."
+              placeholder={t("Nombre del dependiente...")}
               className="pl-9"
               disabled={dependienteFijo}
             />
@@ -319,7 +321,7 @@ export default function Ventas() {
             size="icon"
             onClick={toggleDependienteFijo}
             className={dependienteFijo ? "text-primary-500" : "text-surface-500"}
-            aria-label={dependienteFijo ? "Desbloquear dependiente" : "Fijar dependiente"}
+            aria-label={dependienteFijo ? t("Desbloquear dependiente") : t("Fijar dependiente")}
           >
             {dependienteFijo ? <Lock size={14} /> : <Unlock size={14} />}
           </Button>
@@ -327,7 +329,7 @@ export default function Ventas() {
 
         <div className="flex-1 overflow-y-auto space-y-2 mb-4 min-h-0">
           {carrito.length === 0 ? (
-            <p className="text-surface-500 text-sm text-center py-8">Carrito vacío</p>
+            <p className="text-surface-500 text-sm text-center py-8">{t("Carrito vacío")}</p>
           ) : (
             carrito.map((p) => (
               <div key={p.product_id} className="bg-surface-900/50 rounded-xl p-3 flex items-center justify-between border border-surface-700/50">
@@ -340,7 +342,7 @@ export default function Ventas() {
                     variant="ghost"
                     size="icon"
                     onClick={() => cambiarCant(p.product_id, -1)}
-                    aria-label="Reducir cantidad"
+                    aria-label={t("Reducir cantidad")}
                     className="text-surface-500 hover:text-surface-100"
                   >
                     <Minus size={10} strokeWidth={1.5} />
@@ -358,13 +360,13 @@ export default function Ventas() {
                     }}
                     inputMode="decimal"
                     className="font-mono text-sm w-16 text-center bg-surface-800/60 border border-surface-600 rounded-lg py-0.5 px-1 text-surface-50 focus:border-primary-500 focus:outline-none"
-                    aria-label="Cantidad"
+                    aria-label={t("Cantidad")}
                   />
                   <Button
                     variant="ghost"
                     size="icon"
                     onClick={() => cambiarCant(p.product_id, 1)}
-                    aria-label="Aumentar cantidad"
+                    aria-label={t("Aumentar cantidad")}
                     className="text-surface-500 hover:text-surface-100"
                   >
                     <Plus size={10} strokeWidth={1.5} />
@@ -373,7 +375,7 @@ export default function Ventas() {
                     variant="ghost"
                     size="icon"
                     onClick={() => quitarDelCarrito(p.product_id)}
-                    aria-label="Quitar del carrito"
+                    aria-label={t("Quitar del carrito")}
                     className="text-danger-500 hover:text-danger-400 ml-1"
                   >
                     <X size={12} strokeWidth={1.5} />
@@ -393,7 +395,7 @@ export default function Ventas() {
               className="flex-1 justify-center"
               icon={Banknote}
             >
-              Efectivo
+              {t("Efectivo")}
             </Button>
             <Button
               variant={modoPago === "mixto" ? "primary" : "outline"}
@@ -403,38 +405,38 @@ export default function Ventas() {
               className="flex-1 justify-center"
               icon={Smartphone}
             >
-              Mixto
+              {t("Mixto")}
             </Button>
           </div>
 
           {modoPago === "mixto" && (
             <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-3 max-h-[180px] overflow-y-auto">
               <div className="text-xs text-surface-500 text-center">
-                Máx. transferencia: <span className="text-surface-300 font-semibold">{transferenciaLimite} MN</span>
+                {t("Máx. transferencia: {limite} MN", { limite: transferenciaLimite })}
               </div>
               {pago.transferencia > 0 && (
                 <>
                   <div className="flex justify-center">
                     {qrImagePath && (
                       <div className="flex flex-col items-center gap-1 p-2 rounded-lg bg-white cursor-pointer" onClick={() => setShowQrModal(true)}>
-                        <img src={safeFileSrc(qrImagePath)} alt="QR de pago" className="w-[120px] h-[120px] object-contain" />
+                        <img src={safeFileSrc(qrImagePath)} alt={t("QR de pago")} className="w-[120px] h-[120px] object-contain" />
                       </div>
                     )}
                   </div>
                   <div className="text-center">
                     <p className="text-sm font-bold text-primary-500 font-mono">
-                      Transferir: ${(pago.transferencia ?? 0).toFixed(2)} MN
+                      {t("Transferir: {monto} MN", { monto: `$${(pago.transferencia ?? 0).toFixed(2)}` })}
                     </p>
                     <p className="text-xs text-surface-400 mt-0.5">
-                      Código: <span className="font-mono text-surface-300">{tarjetaCodigo}</span>
+                      {t("Código:")} <span className="font-mono text-surface-300">{tarjetaCodigo}</span>
                     </p>
                   </div>
                 </>
               )}
               {pago.efectivo > 0 && (
                 <div className="text-center text-sm">
-                  <span className="text-surface-400">Efectivo: </span>
-                  <span className="font-bold text-surface-50 font-mono">${(pago.efectivo ?? 0).toFixed(2)} MN</span>
+                  <span className="text-surface-400">{t("Efectivo:")} </span>
+                  <span className="font-bold text-surface-50 font-mono">{t("{monto} MN", { monto: `$${(pago.efectivo ?? 0).toFixed(2)}` })}</span>
                 </div>
               )}
               <label className="flex items-center gap-2 cursor-pointer pt-1">
@@ -444,13 +446,13 @@ export default function Ventas() {
                   onChange={(e) => setPagoRecibido(e.target.checked)}
                   className="accent-primary-500 w-4 h-4"
                 />
-                <span className="text-xs text-surface-300">Confirmo que recibí el pago</span>
+                <span className="text-xs text-surface-300">{t("Confirmo que recibí el pago")}</span>
               </label>
             </div>
           )}
 
           <div className="flex justify-between text-lg">
-            <span className="text-surface-300 font-medium">Total</span>
+            <span className="text-surface-300 font-medium">{t("Total")}</span>
             <span className="text-primary-500 font-bold font-mono">${(total ?? 0).toFixed(2)}</span>
           </div>
           <Button
@@ -460,7 +462,7 @@ export default function Ventas() {
             icon={modoPago === "mixto" ? Smartphone : CreditCard}
             isLoading={processing}
           >
-            {modoPago === "mixto" ? "Cobrar Mixto" : "Cobrar"}
+            {modoPago === "mixto" ? t("Cobrar Mixto") : t("Cobrar")}
           </Button>
           <Button
             onClick={cobrarYFacturar}
@@ -469,7 +471,7 @@ export default function Ventas() {
             className="w-full justify-center text-sm py-3"
             icon={Printer}
           >
-            {modoPago === "mixto" ? "Cobrar Mixto e Imprimir" : "Cobrar e Imprimir Factura"}
+            {modoPago === "mixto" ? t("Cobrar Mixto e Imprimir") : t("Cobrar e Imprimir Factura")}
           </Button>
         </div>
       </div>
@@ -477,33 +479,33 @@ export default function Ventas() {
       <Modal
         isOpen={showFactura}
         onClose={() => setShowFactura(false)}
-        title="Comprobante de Venta"
+        title={t("Comprobante de Venta")}
         size="md"
       >
         {ultimaVenta && (
           <div className="print-area-factura">
             <div className="text-center mb-6">
-              <h2 className="text-xl font-bold text-surface-50">VentaBox Inventario</h2>
+              <h2 className="text-xl font-bold text-surface-50">{t("VentaBox Inventario")}</h2>
               <p className="text-surface-400 text-sm">{ultimaVenta.sale.created_at}</p>
-              <p className="text-primary-500 font-bold mt-1">Venta #{ultimaVenta.sale.id}</p>
+              <p className="text-primary-500 font-bold mt-1">{t("Venta #{id}", { id: ultimaVenta.sale.id })}</p>
               {ultimaVenta.sale.dependiente && (
-                <p className="text-surface-500 text-xs">Dependiente: {ultimaVenta.sale.dependiente}</p>
+                <p className="text-surface-500 text-xs">{t("Dependiente: {nombre}", { nombre: ultimaVenta.sale.dependiente })}</p>
               )}
               {ultimaVenta.sale.modo_pago === "mixto" && (
                 <div className="mt-2 text-xs space-y-0.5">
-                  <p className="text-primary-400">Pago mixto</p>
-                  <p className="text-surface-400">Transferencia: <span className="font-mono text-surface-300">${(ultimaVenta.sale.monto_transferencia ?? 0).toFixed(2)} MN</span></p>
-                  <p className="text-surface-400">Efectivo: <span className="font-mono text-surface-300">${(ultimaVenta.sale.monto_efectivo ?? 0).toFixed(2)} MN</span></p>
+                  <p className="text-primary-400">{t("Pago mixto")}</p>
+                  <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_transferencia ?? 0).toFixed(2)}` })}</p>
+                  <p className="text-surface-400">{t("Efectivo: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_efectivo ?? 0).toFixed(2)}` })}</p>
                 </div>
               )}
             </div>
             <table className="w-full text-sm mb-4">
               <thead>
                 <tr className="border-b border-surface-700">
-                  <th className="text-left py-2 text-surface-400 font-medium">Producto</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Cant</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Precio</th>
-                  <th className="text-right py-2 text-surface-400 font-medium">Subtotal</th>
+                  <th className="text-left py-2 text-surface-400 font-medium">{t("Producto")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Cant")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Precio")}</th>
+                  <th className="text-right py-2 text-surface-400 font-medium">{t("Subtotal")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -518,7 +520,7 @@ export default function Ventas() {
               </tbody>
               <tfoot>
                 <tr className="font-bold text-surface-50 border-t-2 border-surface-700">
-                  <td colSpan={3} className="py-3 text-right">Total</td>
+                  <td colSpan={3} className="py-3 text-right">{t("Total")}</td>
                   <td className="py-3 text-right text-primary-500 font-mono">${(ultimaVenta.sale.total ?? 0).toFixed(2)}</td>
                 </tr>
               </tfoot>
@@ -526,9 +528,9 @@ export default function Ventas() {
           </div>
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
-          <Button variant="secondary" onClick={() => setShowFactura(false)}>Cerrar</Button>
+          <Button variant="secondary" onClick={() => setShowFactura(false)}>{t("Cerrar")}</Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
-            {printing ? "Preparando..." : "Imprimir"}
+            {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
       </Modal>
@@ -536,16 +538,16 @@ export default function Ventas() {
       <Modal
         isOpen={showQrModal}
         onClose={() => setShowQrModal(false)}
-        title="Código QR de pago"
+        title={t("Código QR de pago")}
         size="sm"
       >
         {qrImagePath && (
           <div className="flex justify-center p-4">
-            <img src={safeFileSrc(qrImagePath)} alt="QR de pago" className="w-[280px] h-[280px] object-contain" />
+            <img src={safeFileSrc(qrImagePath)} alt={t("QR de pago")} className="w-[280px] h-[280px] object-contain" />
           </div>
         )}
         <div className="flex justify-center pt-2 pb-4 text-xs text-surface-400">
-          Código: <span className="font-mono text-surface-300 ml-1">{tarjetaCodigo}</span>
+          {t("Código:")} <span className="font-mono text-surface-300 ml-1">{tarjetaCodigo}</span>
         </div>
       </Modal>
     </div>

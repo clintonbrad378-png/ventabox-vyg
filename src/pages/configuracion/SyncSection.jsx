@@ -4,6 +4,7 @@ import { Globe, Lock, Eye, EyeOff, Cloud, RefreshCw, CheckCircle2, AlertCircle, 
 import { QRCodeCanvas } from "qrcode.react";
 import { useToast } from "@hooks/useToast";
 import { useAuth } from "../../context/AuthContext";
+import { useLang } from "../../i18n";
 import { Button, Input, Select, SectionCard, Modal } from "../../components/ui";
 
 function hoyYmd() {
@@ -25,19 +26,20 @@ function addDias(ymd, n) {
 function rangoLimpieza(periodo, dia, mes) {
   if (periodo === "dia") {
     if (!dia) return null;
-    return { desde: dia, hasta: addDias(dia, 1), etiqueta: `del día ${dia}` };
+    return { desde: dia, hasta: addDias(dia, 1), etiqueta: "del día {dia}", params: { dia } };
   }
   if (periodo === "mes") {
     if (!mes) return null;
     const [y, m] = mes.split("-").map(Number);
     const hasta = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
-    return { desde: `${mes}-01`, hasta, etiqueta: `del mes ${mes}` };
+    return { desde: `${mes}-01`, hasta, etiqueta: "del mes {mes}", params: { mes } };
   }
-  return { desde: "1900-01-01", hasta: "9999-12-31", etiqueta: "de todo el historial" };
+  return { desde: "1900-01-01", hasta: "9999-12-31", etiqueta: "de todo el historial", params: {} };
 }
 
 export default function SyncSection({ refreshKey }) {
   const { success, error } = useToast();
+  const { t } = useLang();
   const auth = useAuth();
   const [syncState, setSyncState] = useState(null);
   const [supabaseUrl, setSupabaseUrl] = useState("");
@@ -75,7 +77,7 @@ export default function SyncSection({ refreshKey }) {
 
   async function handleSaveSupabase() {
     if (!supabaseUrl.trim() || !supabaseKey.trim()) {
-      error("Completa la URL del proyecto y la clave de servicio");
+      error(t("Completa la URL del proyecto y la clave de servicio"));
       return;
     }
     setSavingSync(true);
@@ -95,11 +97,11 @@ export default function SyncSection({ refreshKey }) {
       }));
       if (sync.last_ok) {
         success(
-          `Credenciales guardadas y datos sincronizados: ${sync.synced_rows} registros subidos a la nube`
+          t("Credenciales guardadas y datos sincronizados: {n} registros subidos a la nube", { n: sync.synced_rows })
         );
       } else {
         error(
-          `Credenciales guardadas, pero la sincronización falló: ${sync.last_error || "error desconocido"}`
+          t("Credenciales guardadas, pero la sincronización falló: {error}", { error: sync.last_error || t("error desconocido") })
         );
       }
     } catch (e) {
@@ -114,7 +116,7 @@ export default function SyncSection({ refreshKey }) {
     try {
       const st = await invoke("sync_set_enabled", { enabled: nuevo });
       setSyncState(st);
-      success(nuevo ? "Sincronización automática activada" : "Sincronización automática desactivada");
+      success(nuevo ? t("Sincronización automática activada") : t("Sincronización automática desactivada"));
     } catch (e) {
       error(String(e));
     }
@@ -126,7 +128,7 @@ export default function SyncSection({ refreshKey }) {
     try {
       const st = await invoke("sync_set_interval", { seconds: secs });
       setSyncState(st);
-      success("Intervalo de sincronización actualizado");
+      success(t("Intervalo de sincronización actualizado"));
     } catch (err) {
       error(String(err));
     }
@@ -138,9 +140,9 @@ export default function SyncSection({ refreshKey }) {
       const st = await invoke("sync_now");
       setSyncState(prev => ({ ...prev, last_sync: st.last_sync, last_error: st.last_error, synced_rows: st.synced_rows, last_ok: st.last_ok }));
       if (st.last_ok) {
-        success(`Sincronizado: ${st.synced_rows} registros`);
+        success(t("Sincronizado: {n} registros", { n: st.synced_rows }));
       } else {
-        error(st.last_error || "Error de sincronización");
+        error(st.last_error || t("Error de sincronización"));
       }
     } catch (e) {
       error(String(e));
@@ -152,7 +154,7 @@ export default function SyncSection({ refreshKey }) {
   async function handleLimpiarHistorial() {
     const rango = rangoLimpieza(periodo, fechaDia, fechaMes);
     if (!rango) {
-      error("Selecciona una fecha para el borrado");
+      error(t("Selecciona una fecha para el borrado"));
       return;
     }
     setLimpiandoHistorial(true);
@@ -170,14 +172,14 @@ export default function SyncSection({ refreshKey }) {
 
   async function handleSavePin() {
     if (!consultaPin) {
-      error("Ingresa un PIN de al menos 4 dígitos");
+      error(t("Ingresa un PIN de al menos 4 dígitos"));
       return;
     }
     setSavingPin(true);
     try {
       await invoke("remote_set_pin", { pin: consultaPin });
       setConsultaPin("");
-      success("PIN de consulta guardado");
+      success(t("PIN de consulta guardado"));
     } catch (e) {
       error(String(e));
     } finally {
@@ -189,7 +191,7 @@ export default function SyncSection({ refreshKey }) {
     setSavingPanelUrl(true);
     try {
       await invoke("set_panel_url", { url: panelUrl.trim() });
-      success("URL del panel web guardada");
+      success(t("URL del panel web guardada"));
     } catch (e) {
       error(String(e));
     } finally {
@@ -198,20 +200,20 @@ export default function SyncSection({ refreshKey }) {
   }
 
   return (
-    <SectionCard title="Supabase · Acceso Online" icon={Cloud}>
+    <SectionCard title={t("Supabase · Acceso Online")} icon={Cloud}>
       <div className="space-y-5">
         <p className="text-sm text-surface-400">
-          Sincroniza los datos del negocio a la nube (Supabase) para consultarlos desde el celular o cualquier navegador con un PIN. La app sigue funcionando 100% local; la nube es solo lectura.
+          {t("Sincroniza los datos del negocio a la nube (Supabase) para consultarlos desde el celular o cualquier navegador con un PIN. La app sigue funcionando 100% local; la nube es solo lectura.")}
         </p>
 
         <div className="rounded-xl bg-surface-800/50 border border-surface-700 p-4 space-y-4">
           <h4 className="text-sm font-medium text-surface-200 flex items-center gap-2">
             <Globe size={16} className="text-primary-500" />
-            Credenciales del proyecto
+            {t("Credenciales del proyecto")}
           </h4>
           <div className="grid gap-4">
             <Input
-              label="URL del proyecto"
+              label={t("URL del proyecto")}
               value={supabaseUrl}
               onChange={(e) => setSupabaseUrl(e.target.value)}
               placeholder="https://abcdefg.supabase.co"
@@ -219,7 +221,7 @@ export default function SyncSection({ refreshKey }) {
             />
             <div className="flex gap-2 items-end">
               <Input
-                label="Clave de servicio (service_role)"
+                label={t("Clave de servicio (service_role)")}
                 type={showKey ? "text" : "password"}
                 value={supabaseKey}
                 onChange={(e) => setSupabaseKey(e.target.value)}
@@ -234,16 +236,16 @@ export default function SyncSection({ refreshKey }) {
                 onClick={() => setShowKey(!showKey)}
                 className="text-surface-500"
               >
-                {showKey ? "Ocultar" : "Ver"}
+                {showKey ? t("Ocultar") : t("Ver")}
               </Button>
             </div>
             {auth.modo === "gerente" ? (
               <Button onClick={handleSaveSupabase} isLoading={savingSync} icon={CheckCircle2} disabled={savingSync || !supabaseUrl.trim() || !supabaseKey.trim()}>
-                Probar y Guardar
+                {t("Probar y Guardar")}
               </Button>
             ) : (
               <p className="text-xs text-surface-500 flex items-center gap-1">
-                <Lock size={12} /> Solo el gerente puede modificar las credenciales
+                <Lock size={12} /> {t("Solo el gerente puede modificar las credenciales")}
               </p>
             )}
           </div>
@@ -254,12 +256,12 @@ export default function SyncSection({ refreshKey }) {
             <RefreshCw size={20} className={syncState?.enabled ? "text-primary-500" : "text-surface-500"} />
             <div>
               <p className="text-sm font-medium text-surface-200">
-                {syncState?.enabled ? "Sincronización automática activa" : "Sincronización automática desactivada"}
+                {syncState?.enabled ? t("Sincronización automática activa") : t("Sincronización automática desactivada")}
               </p>
               <p className="text-xs text-surface-500">
                 {syncState?.enabled
-                  ? `Se sube lo modificado cada ${Math.round((syncState.interval_secs || 300) / 60)} minutos`
-                  : "Los datos solo se subirán al pulsar 'Sincronizar ahora'"}
+                  ? t("Se sube lo modificado cada {n} minutos", { n: Math.round((syncState.interval_secs || 300) / 60) })
+                  : t("Los datos solo se subirán al pulsar 'Sincronizar ahora'")}
               </p>
             </div>
           </div>
@@ -271,7 +273,7 @@ export default function SyncSection({ refreshKey }) {
             icon={syncState?.enabled ? RefreshCw : CheckCircle2}
             disabled={!syncState?.configured}
           >
-            {syncState?.enabled ? "Desactivar" : "Activar"}
+            {syncState?.enabled ? t("Desactivar") : t("Activar")}
           </Button>
         </div>
 
@@ -279,15 +281,15 @@ export default function SyncSection({ refreshKey }) {
           <div className="flex flex-wrap items-end gap-3">
             <div className="flex-1 min-w-[180px]">
               <Select
-                label="Frecuencia de sincronización"
+                label={t("Frecuencia de sincronización")}
                 value={syncInterval}
                 onChange={handleIntervalChange}
                 options={[
-                  { value: 60, label: "Cada 1 minuto" },
-                  { value: 300, label: "Cada 5 minutos" },
-                  { value: 900, label: "Cada 15 minutos" },
-                  { value: 1800, label: "Cada 30 minutos" },
-                  { value: 3600, label: "Cada 1 hora" },
+                  { value: 60, label: t("Cada 1 minuto") },
+                  { value: 300, label: t("Cada 5 minutos") },
+                  { value: 900, label: t("Cada 15 minutos") },
+                  { value: 1800, label: t("Cada 30 minutos") },
+                  { value: 3600, label: t("Cada 1 hora") },
                 ]}
               />
             </div>
@@ -298,7 +300,7 @@ export default function SyncSection({ refreshKey }) {
                 isLoading={syncingNow}
                 disabled={syncingNow}
               >
-                Sincronizar ahora
+                {t("Sincronizar ahora")}
               </Button>
             </div>
           )}
@@ -307,19 +309,19 @@ export default function SyncSection({ refreshKey }) {
             <div className="flex flex-wrap items-end gap-3 rounded-xl bg-surface-900/50 border border-danger-500/20 p-4">
               <div className="flex-1 min-w-[160px]">
                 <Select
-                  label="Borrar historial de"
+                  label={t("Borrar historial de")}
                   value={periodo}
                   onChange={(e) => setPeriodo(e.target.value)}
                   options={[
-                    { value: "dia", label: "Un día" },
-                    { value: "mes", label: "Un mes" },
-                    { value: "todo", label: "Todo el historial" },
+                    { value: "dia", label: t("Un día") },
+                    { value: "mes", label: t("Un mes") },
+                    { value: "todo", label: t("Todo el historial") },
                   ]}
                 />
               </div>
               {periodo === "dia" && (
                 <Input
-                  label="Día"
+                  label={t("Día")}
                   type="date"
                   value={fechaDia}
                   onChange={(e) => setFechaDia(e.target.value)}
@@ -328,7 +330,7 @@ export default function SyncSection({ refreshKey }) {
               )}
               {periodo === "mes" && (
                 <Input
-                  label="Mes"
+                  label={t("Mes")}
                   type="month"
                   value={fechaMes}
                   onChange={(e) => setFechaMes(e.target.value)}
@@ -341,7 +343,7 @@ export default function SyncSection({ refreshKey }) {
                 onClick={() => setConfirmarLimpieza(true)}
 disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
               >
-                Limpiar historial
+                {t("Limpiar historial")}
               </Button>
             </div>
           )}
@@ -364,10 +366,10 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
               )}
               <span className="font-medium">
                 {syncState.last_ok
-                  ? `Sincronizado: ${syncState.last_sync || "—"} · ${syncState.synced_rows} registros en la nube`
+                  ? t("Sincronizado: {fecha} · {n} registros en la nube", { fecha: syncState.last_sync || "—", n: syncState.synced_rows })
                   : syncState.last_error
-                  ? `Error de sincronización: ${syncState.last_error}`
-                  : "Sin sincronizar aún — pulsa 'Sincronizar ahora' para subir los datos a la nube"}
+                  ? t("Error de sincronización: {error}", { error: syncState.last_error })
+                  : t("Sin sincronizar aún — pulsa 'Sincronizar ahora' para subir los datos a la nube")}
               </span>
             </div>
           </div>
@@ -376,7 +378,7 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
         <div className="border-t border-surface-700 pt-4 space-y-4">
           <h4 className="text-sm font-medium text-surface-200 flex items-center gap-2">
             <KeyRound size={16} className="text-primary-500" />
-            PIN de consulta (celular)
+            {t("PIN de consulta (celular)")}
           </h4>
 
           {syncState?.pin_guardado && syncState?.pin_actual && (
@@ -386,19 +388,19 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
                   type={showPin ? "text" : "password"}
                   value={syncState.pin_actual}
                   readOnly
-                  placeholder="PIN actual"
+                  placeholder={t("PIN actual")}
                   className="flex-1 pr-10"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPin(!showPin)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-surface-400 hover:text-surface-200"
-                  aria-label={showPin ? "Ocultar PIN" : "Ver PIN"}
+                  aria-label={showPin ? t("Ocultar PIN") : t("Ver PIN")}
                 >
                   {showPin ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
               </div>
-              <span className="text-xs text-success-400 whitespace-nowrap">PIN actual</span>
+              <span className="text-xs text-success-400 whitespace-nowrap">{t("PIN actual")}</span>
             </div>
           )}
 
@@ -407,32 +409,32 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
               type="password"
               value={consultaPin}
               onChange={(e) => setConsultaPin(e.target.value)}
-              placeholder="Mínimo 4 dígitos (nuevo PIN)"
+              placeholder={t("Mínimo 4 dígitos (nuevo PIN)")}
               disabled={auth.modo !== "gerente"}
               className="flex-1"
             />
             <Button onClick={handleSavePin} isLoading={savingPin} disabled={!consultaPin || auth.modo !== "gerente"}>
-              Guardar PIN
+              {t("Guardar PIN")}
             </Button>
           </div>
           {syncState?.pin_guardado && (
             <p className="text-xs text-success-400 flex items-center gap-1">
-              <CheckCircle2 size={12} /> PIN de consulta configurado
+              <CheckCircle2 size={12} /> {t("PIN de consulta configurado")}
             </p>
           )}
           <p className="text-xs text-surface-500">
-            El celular abrirá el panel web y pedirá este PIN para ver inventario, ventas y movimientos.
+            {t("El celular abrirá el panel web y pedirá este PIN para ver inventario, ventas y movimientos.")}
           </p>
         </div>
 
         <div className="border-t border-surface-700 pt-4 space-y-4">
           <h4 className="text-sm font-medium text-surface-200 flex items-center gap-2">
             <QrCode size={16} className="text-primary-500" />
-            Panel web (acceso desde el celular)
+            {t("Panel web (acceso desde el celular)")}
           </h4>
           <div className="flex gap-2 items-end">
             <Input
-              label="URL del panel desplegado"
+              label={t("URL del panel desplegado")}
               value={panelUrl}
               onChange={(e) => setPanelUrl(e.target.value)}
               placeholder="https://tu-panel.netlify.app"
@@ -440,7 +442,7 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
               className="flex-1"
             />
             <Button onClick={handleSavePanelUrl} isLoading={savingPanelUrl} disabled={!panelUrl.trim() || auth.modo !== "gerente"}>
-              Guardar
+              {t("Guardar")}
             </Button>
           </div>
           {panelUrl && (
@@ -450,12 +452,12 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
               </div>
               <p className="text-xs text-surface-400 text-center break-all max-w-xs">{panelUrl}</p>
               <p className="text-xs text-surface-500 text-center">
-                Escanea con el celular para abrir el panel de consulta
+                {t("Escanea con el celular para abrir el panel de consulta")}
               </p>
             </div>
           )}
           <p className="text-xs text-surface-500">
-            Despliega la carpeta <span className="font-mono text-primary-400">panel/</span> en Netlify o Vercel (gratis) y pega aquí su URL.
+            {t("Despliega la carpeta {panel} en Netlify o Vercel (gratis) y pega aquí su URL.", { panel: "panel/" })}
           </p>
         </div>
       </div>
@@ -463,24 +465,23 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
       <Modal
         isOpen={confirmarLimpieza}
         onClose={() => setConfirmarLimpieza(false)}
-        title="Limpiar historial en la nube"
-        description="Esta acción no se puede deshacer."
+        title={t("Limpiar historial en la nube")}
+        description={t("Esta acción no se puede deshacer.")}
         closeOnOverlayClick={false}
         size="sm"
       >
         <div className="space-y-4">
           <p className="text-sm text-surface-300">
-            Se borrarán <strong>en la nube (Supabase) y en la app</strong> {rangoLimpieza(periodo, fechaDia, fechaMes)?.etiqueta || "del periodo seleccionado"}:
-            ventas, movimientos, mermas y cierres de día. Los productos y los inventarios
-            de tienda y almacén <strong>se conservan</strong>.
+            {t("Se borrarán en la nube (Supabase) y en la app")}{" "}
+            <strong>{t(rangoLimpieza(periodo, fechaDia, fechaMes)?.etiqueta || "del periodo seleccionado", rangoLimpieza(periodo, fechaDia, fechaMes)?.params)}</strong>:{" "}
+            {t("ventas, movimientos, mermas y cierres de día.")} {t("Los productos y los inventarios de tienda y almacén se conservan.")}
           </p>
           <p className="text-sm text-surface-400">
-            La app dejará de subir el historial eliminado, aliviando la base de datos
-            en la nube.
+            {t("La app dejará de subir el historial eliminado, aliviando la base de datos en la nube.")}
           </p>
           <div className="flex justify-end gap-3">
             <Button variant="outline" onClick={() => setConfirmarLimpieza(false)}>
-              Cancelar
+              {t("Cancelar")}
             </Button>
             <Button
               variant="danger"
@@ -489,7 +490,7 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
               isLoading={limpiandoHistorial}
               disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
             >
-              Sí, limpiar historial
+              {t("Sí, limpiar historial")}
             </Button>
           </div>
         </div>
