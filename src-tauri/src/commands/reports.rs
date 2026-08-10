@@ -35,9 +35,10 @@ fn fecha_inicio(periodo: &str) -> String {
     match periodo {
         "day" => now.format("%Y-%m-%d 00:00:00").to_string(),
         "week" => {
-            let days_from_monday = now.weekday().num_days_from_monday();
-            let monday = now - chrono::Duration::days(days_from_monday as i64);
-            monday.format("%Y-%m-%d 00:00:00").to_string()
+            // La semana empieza el domingo (0 = domingo en num_days_from_sunday).
+            let days_from_sunday = now.weekday().num_days_from_sunday();
+            let sunday = now - chrono::Duration::days(days_from_sunday as i64);
+            sunday.format("%Y-%m-%d 00:00:00").to_string()
         }
         "month" => {
             format!("{}-{:02}-01 00:00:00", now.year(), now.month())

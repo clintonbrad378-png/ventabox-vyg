@@ -75,101 +75,120 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
     let mut imported: i64 = 0;
     let mut errors: Vec<String> = vec![];
 
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let total_filas = rows.len() as i64;
 
-    for (i, row) in rows.iter().enumerate() {
-        let fila = i + 1;
-        let nombre_header = col_map.get("nombre").unwrap();
-        let precio_header = col_map.get("precio_unitario").unwrap();
-        let nombre_raw = row.get(*nombre_header).map(|s| s.trim()).unwrap_or("");
-        let precio_raw = row.get(*precio_header).map(|s| s.trim()).unwrap_or("");
+    db.with_transaction(|conn| {
+        for (i, row) in rows.iter().enumerate() {
+            let fila = i + 1;
+            let nombre_header = col_map.get("nombre").unwrap();
+            let precio_header = col_map.get("precio_unitario").unwrap();
+            let nombre_raw = row.get(*nombre_header).map(|s| s.trim()).unwrap_or("");
+            let precio_raw = row.get(*precio_header).map(|s| s.trim()).unwrap_or("");
 
-        if nombre_raw.is_empty() {
-            errors.push(format!("Fila {}: nombre vacío", fila));
-            continue;
-        }
+            if nombre_raw.is_empty() {
+                errors.push(format!("Fila {}: nombre vacío", fila));
+                continue;
+            }
 
-        let precio: f64 = match precio_raw.trim().replace(',', ".").parse() {
-            Ok(v) if v > 0.0 => v,
-            _ => { errors.push(format!("Fila {}: precio_unitario inválido '{}'", fila, precio_raw)); continue; }
-        };
-
-        let nombre = capitalize_first(nombre_raw);
-
-        if let Err(e) = check_nombre_duplicado(&conn, &nombre, None) {
-            errors.push(format!("Fila {}: {} - '{}'", fila, e, nombre_raw));
-            continue;
-        }
-
-        let categoria = col_map.get("categoria")
-            .and_then(|k| row.get(*k))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_default();
-
-        let unidad_medida = col_map.get("unidad_medida")
-            .and_then(|k| row.get(*k))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Unidades".to_string());
-
-        let cantidad: f64 = col_map.get("cantidad")
-            .and_then(|k| row.get(*k))
-            .and_then(|s| s.trim().replace(',', ".").parse().ok())
-            .unwrap_or(0.0);
-
-        let stock_minimo: f64 = col_map.get("stock_minimo")
-            .and_then(|k| row.get(*k))
-            .and_then(|s| s.trim().replace(',', ".").parse().ok())
-            .unwrap_or(0.0);
-
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-
-        let result = conn.execute(
-            "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, activo, created_at, updated_at)
-             VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
-            rusqlite::params![nombre, categoria, precio, cantidad, unidad_medida, stock_minimo, now, now],
-        );
-
-        if let Err(e) = result {
-            errors.push(format!("Fila {}: error al insertar '{}': {}", fila, nombre_raw, e));
-            continue;
-        }
-
-        let product_id = conn.last_insert_rowid();
-
-        if destino == "tienda" {
-            let precio_venta_header = col_map.get("precio_venta").unwrap();
-            let pv_raw = row.get(*precio_venta_header).map(|s| s.trim()).unwrap_or("");
-            let precio_venta: f64 = match pv_raw.trim().replace(',', ".").parse() {
+            let precio: f64 = match precio_raw.trim().replace(',', ".").parse() {
                 Ok(v) if v > 0.0 => v,
-                _ => { errors.push(format!("Fila {}: precio_venta inválido '{}'", fila, pv_raw)); continue; }
+                _ => { errors.push(format!("Fila {}: precio_unitario inválido '{}'", fila, precio_raw)); continue; }
             };
 
-            if cantidad > 0.0 {
-                if let Err(e) = conn.execute(
-                    "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
-                    rusqlite::params![product_id, cantidad, stock_minimo, precio_venta, unidad_medida, now],
-                ) {
-                    errors.push(format!("Fila {}: error al insertar en tienda '{}': {}", fila, nombre_raw, e));
-                    continue;
+            let nombre = capitalize_first(nombre_raw);
+
+            if let Err(e) = check_nombre_duplicado(conn, &nombre, None) {
+                errors.push(format!("Fila {}: {} - '{}'", fila, e, nombre_raw));
+                continue;
+            }
+
+            let categoria = col_map.get("categoria")
+                .and_then(|k| row.get(*k))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+
+            let unidad_medida = col_map.get("unidad_medida")
+                .and_then(|k| row.get(*k))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Unidades".to_string());
+
+            let cantidad: f64 = col_map.get("cantidad")
+                .and_then(|k| row.get(*k))
+                .and_then(|s| s.trim().replace(',', ".").parse().ok())
+                .unwrap_or(0.0);
+
+            let stock_minimo: f64 = col_map.get("stock_minimo")
+                .and_then(|k| row.get(*k))
+                .and_then(|s| s.trim().replace(',', ".").parse().ok())
+                .unwrap_or(0.0);
+
+            // Validar precio_venta ANTES de insertar el producto para no dejar
+            // productos huérfanos de filas que luego fallan.
+            let mut precio_venta: Option<f64> = None;
+            if destino == "tienda" {
+                let precio_venta_header = col_map.get("precio_venta").unwrap();
+                let pv_raw = row.get(*precio_venta_header).map(|s| s.trim()).unwrap_or("");
+                match pv_raw.trim().replace(',', ".").parse() {
+                    Ok(v) if v > 0.0 => precio_venta = Some(v),
+                    _ => { errors.push(format!("Fila {}: precio_venta inválido '{}'", fila, pv_raw)); continue; }
                 }
             }
+
+            let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+            let result = conn.execute(
+                "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, activo, created_at, updated_at)
+                 VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
+                rusqlite::params![nombre, categoria, precio, cantidad, unidad_medida, stock_minimo, now, now],
+            );
+
+            if let Err(e) = result {
+                errors.push(format!("Fila {}: error al insertar '{}': {}", fila, nombre_raw, e));
+                continue;
+            }
+
+            let product_id = conn.last_insert_rowid();
+
+            if destino == "tienda" {
+                if let Some(pv) = precio_venta {
+                    if cantidad > 0.0 {
+                        if let Err(e) = conn.execute(
+                            "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
+                            rusqlite::params![product_id, cantidad, stock_minimo, pv, unidad_medida, now],
+                        ) {
+                            errors.push(format!("Fila {}: error al insertar en tienda '{}': {}", fila, nombre_raw, e));
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            if let Err(e) = conn.execute(
+                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+                 VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![format!("Importado: '{}' desde archivo", nombre), product_id, cantidad, unidad_medida, now],
+            ) {
+                errors.push(format!("Fila {}: error al registrar movimiento: {}", fila, e));
+            }
+
+            imported += 1;
         }
 
-        if let Err(e) = conn.execute(
-            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-             VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![format!("Importado: '{}' desde archivo", nombre), product_id, cantidad, unidad_medida, now],
-        ) {
-            errors.push(format!("Fila {}: error al registrar movimiento: {}", fila, e));
+        // Si TODAS las filas fallaron, la importación no tiene sentido:
+        // rollback completo para no dejar datos parciales.
+        if (errors.len() as i64) >= total_filas {
+            return Err(format!(
+                "La importación falló en todas las {} filas. No se importó nada. Primer error: {}",
+                total_filas,
+                errors.first().cloned().unwrap_or_default()
+            ));
         }
 
-        imported += 1;
-    }
-
-    Ok(ImportResult { imported, errors })
+        Ok(ImportResult { imported, errors })
+    })
 }
 
 fn read_csv(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {

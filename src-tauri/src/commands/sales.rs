@@ -99,6 +99,15 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         if !(monto_efectivo >= 0.0) {
             return Err("El monto en efectivo no puede ser negativo".to_string());
         }
+        if modo_pago == "mixto" {
+            let suma = monto_transferencia + monto_efectivo;
+            if (suma - total).abs() > 0.01 {
+                return Err(format!(
+                    "Los montos de pago ({:.2}) no coinciden con el total ({:.2})",
+                    suma, total
+                ));
+            }
+        }
 
         conn.execute(
             "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

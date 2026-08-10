@@ -12,6 +12,9 @@ export default function Merma() {
   const { t, lang } = useLang();
   const [mermas, setMermas] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [pageSize] = useState(50);
   const [showModal, setShowModal] = useState(false);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -26,15 +29,22 @@ export default function Merma() {
   const cargar = useCallback(async () => {
     setLoading(true);
     try {
-      setMermas(await invoke("listar_mermas"));
+      const st = await invoke("listar_mermas", { page, pageSize });
+      setMermas(st.items);
+      setTotal(st.total);
+      if (st.items.length === 0 && st.total > 0 && page > 1) {
+        setPage(Math.max(1, Math.ceil(st.total / pageSize)));
+      }
     } catch (e) {
       error(String(e));
     } finally {
       setLoading(false);
     }
-  }, [error]);
+  }, [error, page, pageSize]);
 
   useEffect(() => { cargar(); }, [cargar]);
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   const handlePrint = () => {
     setPrinting(true);
@@ -195,7 +205,7 @@ export default function Merma() {
         </div>
       )}
 
-      <div className="flex-1 min-h-0">
+      <div className="flex-1 min-h-0 flex flex-col">
         {loading ? (
           <div className="space-y-3">
             {[1,2,3].map(i => (
@@ -209,7 +219,7 @@ export default function Merma() {
             <p className="text-surface-600 text-sm mt-1">{t("Haz clic en \"Registrar Merma\" para comenzar")}</p>
           </div>
         ) : (
-          <div className="overflow-y-auto h-full">
+          <div className="overflow-y-auto flex-1 min-h-0">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -242,6 +252,37 @@ export default function Merma() {
             </Table>
           </div>
         )}
+
+        <div className="flex items-center justify-between pt-2 pb-1 shrink-0">
+          <p className="text-xs text-surface-500">
+            {t("Mostrando {desde}-{hasta} de {total} registros", {
+              desde: total === 0 ? 0 : (page - 1) * pageSize + 1,
+              hasta: Math.min(page * pageSize, total),
+              total,
+            })}
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page <= 1 || loading}
+              onClick={() => setPage(p => Math.max(1, p - 1))}
+            >
+              {t("Anterior")}
+            </Button>
+            <span className="text-xs text-surface-400">
+              {t("Página {page} de {totalPages}", { page, totalPages })}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page >= totalPages || loading}
+              onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+            >
+              {t("Siguiente")}
+            </Button>
+          </div>
+        </div>
       </div>
 
       <Modal

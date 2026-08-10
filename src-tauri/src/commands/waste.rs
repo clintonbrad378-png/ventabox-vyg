@@ -109,17 +109,35 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
     })
 }
 
+#[derive(Debug, Serialize)]
+pub struct WastePage {
+    pub items: Vec<WasteEntry>,
+    pub total: i64,
+    pub page: i64,
+    pub page_size: i64,
+}
+
 #[tauri::command]
-pub fn listar_mermas(db: State<Database>) -> Result<Vec<WasteEntry>, String> {
+pub fn listar_mermas(db: State<Database>, page: Option<i64>, page_size: Option<i64>) -> Result<WastePage, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let page = page.unwrap_or(1).max(1);
+    let page_size = page_size.unwrap_or(50).clamp(1, 500);
+    let offset = (page - 1) * page_size;
+
+    let total: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM waste",
+        [],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+
     let mut stmt = conn.prepare(
         "SELECT w.id, w.product_id, p.nombre, w.cantidad, w.precio_costo, w.destino, w.tipo_origen, w.created_at
          FROM waste w
          JOIN products p ON p.id = w.product_id
          ORDER BY w.created_at DESC
-         LIMIT 100"
+         LIMIT ?1 OFFSET ?2"
     ).map_err(|e| e.to_string())?;
-    let items = stmt.query_map([], |row| {
+    let items = stmt.query_map(rusqlite::params![page_size, offset], |row| {
         Ok(WasteEntry {
             id: row.get(0)?,
             product_id: row.get(1)?,
@@ -133,5 +151,6 @@ pub fn listar_mermas(db: State<Database>) -> Result<Vec<WasteEntry>, String> {
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
     .collect();
-    Ok(items)
+
+    Ok(WastePage { items, total, page, page_size })
 }

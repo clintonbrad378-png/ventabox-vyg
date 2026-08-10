@@ -71,11 +71,34 @@ pub fn crear_almacen(db: State<Database>, nombre: String) -> Result<Warehouse, S
 #[tauri::command]
 pub fn eliminar_almacen(db: State<Database>, id: i64) -> Result<(), String> {
     db.licencia.validar()?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
+        let (nombre_almacen,): (String,) = conn.query_row(
+            "SELECT nombre FROM warehouses WHERE id=?1",
+            rusqlite::params![id],
+            |row| Ok((row.get(0)?,)),
+        ).map_err(|_| "Almacén no encontrado".to_string())?;
+
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM warehouse_inventory WHERE warehouse_id=?1 AND cantidad > 0",
+            rusqlite::params![id],
+            |row| row.get(0),
+        ).unwrap_or(0);
+
         conn.execute("DELETE FROM warehouse_inventory WHERE warehouse_id=?1", rusqlite::params![id])
             .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM warehouses WHERE id=?1", rusqlite::params![id])
             .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, created_at)
+             VALUES ('delete', ?1, ?2)",
+            rusqlite::params![
+                format!("Se eliminó el almacén '{}' con {} producto(s) con stock", nombre_almacen, count),
+                now
+            ],
+        ).map_err(|e| e.to_string())?;
+
         Ok(())
     })
 }

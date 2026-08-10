@@ -1,8 +1,27 @@
-import { Component } from "react";
+import { Component, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n";
 
 function ErrorScreen({ error, onRetry }) {
   const { t } = useLang();
+  const navigate = useNavigate();
+  const [copiado, setCopiado] = useState(false);
+
+  async function copiarError() {
+    try {
+      await navigator.clipboard.writeText(error);
+      setCopiado(true);
+      setTimeout(() => setCopiado(false), 2000);
+    } catch {
+      setCopiado(false);
+    }
+  }
+
+  function volverInicio() {
+    onRetry();
+    navigate("/");
+  }
+
   return (
     <div className="flex items-center justify-center h-full p-8">
       <div className="max-w-lg rounded-2xl border border-danger-500/30 bg-danger-500/10 p-6 text-center">
@@ -10,12 +29,29 @@ function ErrorScreen({ error, onRetry }) {
         <p className="text-surface-400 text-sm font-mono break-all mb-4">
           {error}
         </p>
-        <button
-          onClick={onRetry}
-          className="px-4 py-2 rounded-xl bg-surface-700 text-surface-200 text-sm hover:bg-surface-600 transition-colors"
-        >
-          {t("Reintentar")}
-        </button>
+        <div className="flex flex-wrap justify-center gap-3">
+          <button
+            onClick={onRetry}
+            className="px-4 py-2 rounded-xl bg-surface-700 text-surface-200 text-sm hover:bg-surface-600 transition-colors"
+          >
+            {t("Reintentar")}
+          </button>
+          <button
+            onClick={volverInicio}
+            className="px-4 py-2 rounded-xl bg-primary-500/10 border border-primary-500/30 text-primary-400 text-sm hover:bg-primary-500/20 transition-colors"
+          >
+            {t("Volver al inicio")}
+          </button>
+          <button
+            onClick={copiarError}
+            className="px-4 py-2 rounded-xl bg-surface-800 border border-surface-600 text-surface-300 text-sm hover:bg-surface-700 transition-colors"
+          >
+            {copiado ? t("Error copiado") : t("Copiar error")}
+          </button>
+        </div>
+        <p className="text-surface-600 text-xs mt-4">
+          {t("Si el problema persiste, copia el error y repórtalo.")}
+        </p>
       </div>
     </div>
   );

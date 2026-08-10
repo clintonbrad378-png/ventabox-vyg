@@ -11,7 +11,6 @@ const CONFIG_KEY_SERVICE: &str = "supabase_service_key";
 const CONFIG_KEY_ENABLED: &str = "sync_enabled";
 const CONFIG_KEY_INTERVAL: &str = "sync_interval_secs";
 const CONFIG_KEY_PIN_HASH: &str = "consulta_pin_hash";
-const CONFIG_KEY_PIN_PLAIN: &str = "consulta_pin_plain";
 const CONFIG_KEY_PANEL_URL: &str = "panel_url";
 
 #[derive(Debug, Serialize)]
@@ -25,7 +24,6 @@ pub struct SyncStateView {
     pub synced_rows: u64,
     pub last_ok: bool,
     pub pin_guardado: bool,
-    pub pin_actual: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,6 +34,12 @@ pub struct SupabaseConfigInput {
 
 fn view(db: &Database, manager: &SyncManager) -> Result<SyncStateView, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    // Limpieza residual: en versiones anteriores se guardaba el PIN en texto
+    // plano. Se borra si existe para no dejar datos sensibles en disco.
+    let _ = conn.execute(
+        "DELETE FROM app_config WHERE key='consulta_pin_plain'",
+        [],
+    );
     let get = |k: &str| read_config(&conn, k);
     let st = manager.status();
     Ok(SyncStateView {
@@ -51,7 +55,6 @@ fn view(db: &Database, manager: &SyncManager) -> Result<SyncStateView, String> {
         synced_rows: st.synced_rows,
         last_ok: st.last_ok,
         pin_guardado: get(CONFIG_KEY_PIN_HASH).is_some(),
-        pin_actual: get(CONFIG_KEY_PIN_PLAIN),
     })
 }
 
@@ -236,7 +239,12 @@ pub async fn remote_set_pin(
     {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         write_config(&conn, CONFIG_KEY_PIN_HASH, &hash)?;
-        write_config(&conn, CONFIG_KEY_PIN_PLAIN, &pin)?;
+        // Limpieza: nunca se guarda el PIN en texto plano. Se borra el
+        // residuo de versiones anteriores si existiera.
+        conn.execute(
+            "DELETE FROM app_config WHERE key='consulta_pin_plain'",
+            [],
+        ).map_err(|e| e.to_string())?;
     }
 
     let cfg = manager.config();

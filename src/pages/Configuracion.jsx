@@ -8,6 +8,7 @@ import SyncSection from "./configuracion/SyncSection";
 import AccessModeSection from "./configuracion/AccessModeSection";
 import BankSection from "./configuracion/BankSection";
 import ImportSection from "./configuracion/ImportSection";
+import NegocioSection from "./configuracion/NegocioSection";
 
 export default function Configuracion() {
   const { t } = useLang();
@@ -24,6 +25,7 @@ export default function Configuracion() {
       </div>
 
       <PasswordSection />
+      <NegocioSection />
       <ShortcutsSection />
       <BackupSection onRestored={() => setSyncRefreshKey(k => k + 1)} />
       <SyncSection refreshKey={syncRefreshKey} />

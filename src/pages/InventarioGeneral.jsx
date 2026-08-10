@@ -218,6 +218,26 @@ export default function InventarioGeneral() {
     }
   }
 
+  async function descontinuarSinStock() {
+    if (almacenId) {
+      error(t("Esta acción aplica solo al inventario general"));
+      return;
+    }
+    const sinStock = productos.filter(p => (p.cantidad_general ?? 0) === 0);
+    if (sinStock.length === 0) {
+      success(t("No hay productos sin stock que descontinuar"));
+      return;
+    }
+    if (!confirm(t("Se descontinuarán {n} producto(s) sin stock del inventario general. ¿Continuar?", { n: sinStock.length }))) return;
+    try {
+      const count = await invoke("descontinuar_sin_stock");
+      success(t("{n} producto(s) descontinuado(s)", { n: count }));
+      cargar();
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
   const almacenOptions = [
     { value: "", label: t("Inventario General") },
     ...almacenes.map(a => ({ value: String(a.id), label: a.nombre })),
@@ -236,6 +256,9 @@ export default function InventarioGeneral() {
         <div className="flex gap-2">
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
             {t("Imprimir / PDF")}
+          </Button>
+          <Button variant="outline" icon={Trash2} onClick={descontinuarSinStock} disabled={loading}>
+            {t("Descontinuar sin stock")}
           </Button>
           <Button onClick={abrirNuevo} icon={Plus}>
             {t("Nuevo Producto")}

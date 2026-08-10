@@ -47,7 +47,6 @@ export default function SyncSection({ refreshKey }) {
   const [showKey, setShowKey] = useState(false);
   const [syncInterval, setSyncInterval] = useState(300);
   const [consultaPin, setConsultaPin] = useState("");
-  const [showPin, setShowPin] = useState(false);
   const [savingSync, setSavingSync] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
   const [savingPin, setSavingPin] = useState(false);
@@ -381,40 +380,17 @@ disabled={limpiandoHistorial || !rangoLimpieza(periodo, fechaDia, fechaMes)}
             {t("PIN de consulta (celular)")}
           </h4>
 
-          {syncState?.pin_guardado && syncState?.pin_actual && (
-            <div className="flex gap-2 items-end max-w-sm">
-              <div className="flex-1 relative">
-                <Input
-                  type={showPin ? "text" : "password"}
-                  value={syncState.pin_actual}
-                  readOnly
-                  placeholder={t("PIN actual")}
-                  className="flex-1 pr-10"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPin(!showPin)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-surface-400 hover:text-surface-200"
-                  aria-label={showPin ? t("Ocultar PIN") : t("Ver PIN")}
-                >
-                  {showPin ? <EyeOff size={18} /> : <Eye size={18} />}
-                </button>
-              </div>
-              <span className="text-xs text-success-400 whitespace-nowrap">{t("PIN actual")}</span>
-            </div>
-          )}
-
           <div className="flex gap-2 items-end max-w-sm">
             <Input
               type="password"
               value={consultaPin}
               onChange={(e) => setConsultaPin(e.target.value)}
-              placeholder={t("Mínimo 4 dígitos (nuevo PIN)")}
+              placeholder={syncState?.pin_guardado ? t("Mínimo 4 dígitos (cambiar PIN)") : t("Mínimo 4 dígitos (nuevo PIN)")}
               disabled={auth.modo !== "gerente"}
               className="flex-1"
             />
             <Button onClick={handleSavePin} isLoading={savingPin} disabled={!consultaPin || auth.modo !== "gerente"}>
-              {t("Guardar PIN")}
+              {syncState?.pin_guardado ? t("Cambiar PIN") : t("Guardar PIN")}
             </Button>
           </div>
           {syncState?.pin_guardado && (

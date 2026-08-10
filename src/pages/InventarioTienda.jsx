@@ -121,22 +121,15 @@ export default function InventarioTienda() {
     if (!(cant > 0)) { error(t("La cantidad debe ser mayor a 0")); return; }
 
     try {
-      const prod = await invoke("crear_producto", {
+      const sm = stock_minimo ? parseNum(stock_minimo) : null;
+      await invoke("crear_producto_y_transferir_a_tienda", {
         input: {
           nombre: nombre.trim(),
           descripcion: descripcion.trim() || null,
           categoria: categoria.trim() || null,
           precio_unitario: pc,
-          cantidad_general: cant,
-          unidad_medida,
-          stock_minimo: stock_minimo ? parseNum(stock_minimo) : null,
-        },
-      });
-      const sm = stock_minimo ? parseNum(stock_minimo) : null;
-      await invoke("transferir_a_tienda", {
-        input: {
-          product_id: prod.id,
           cantidad: cant,
+          unidad_medida,
           precio_venta: pv,
           stock_minimo: sm,
         },
@@ -278,10 +271,14 @@ export default function InventarioTienda() {
     try {
       const pv = ajustePrecio.trim() ? parseNum(ajustePrecio) : undefined;
       const sm = ajusteStockMin.trim() ? parseNum(ajusteStockMin) : null;
-      await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: nuevaCant, precioVenta: pv, stockMinimo: sm });
+      const result = await invoke("ajustar_stock_tienda", { id: showAjuste.id, cantidad: nuevaCant, precioVenta: pv, stockMinimo: sm });
+      if (result === null) {
+        setItems(prev => prev.filter(i => i.id !== showAjuste.id));
+      } else {
+        setItems(prev => prev.map(i => i.id === showAjuste.id ? result : i));
+      }
       success(t("Stock ajustado correctamente"));
       setShowAjuste(null);
-      cargar();
     } catch (e) {
       error(String(e));
     }

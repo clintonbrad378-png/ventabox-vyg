@@ -1,4 +1,5 @@
 use sha2::{Sha256, Digest};
+use bcrypt::{hash, verify, DEFAULT_COST};
 use tauri::State;
 use serde::{Deserialize, Serialize};
 use crate::database::Database;
@@ -19,10 +20,19 @@ fn set_config_str(conn: &rusqlite::Connection, key: &str, value: &str) -> Result
     Ok(())
 }
 
-fn hash_password(password: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(password.as_bytes());
-    format!("{:x}", hasher.finalize())
+/// Verifica la contraseña contra un hash bcrypt (`$2b$...`). Si el hash es
+/// legacy (SHA-256 sin salt de versiones anteriores), se compara con SHA-256
+/// y se devuelve `(true, true)` para que el llamador lo migre a bcrypt.
+fn verify_password_hash(password: &str, stored: &str) -> Result<(bool, bool), String> {
+    if stored.starts_with("$2") {
+        verify(password, stored).map(|ok| (ok, false)).map_err(|e| e.to_string())
+    } else {
+        // Legacy SHA-256: migrar a bcrypt si coincide.
+        let mut hasher = Sha256::new();
+        hasher.update(password.as_bytes());
+        let input_hash = format!("{:x}", hasher.finalize());
+        Ok((input_hash == stored, true))
+    }
 }
 
 #[tauri::command]
@@ -64,11 +74,11 @@ pub fn set_password(db: State<Database>, password: String) -> Result<(), String>
     if password.len() < 4 {
         return Err("La contraseña debe tener al menos 4 caracteres".to_string());
     }
-    let hash = hash_password(&password);
+    let hashed = hash(&password, DEFAULT_COST).map_err(|e| e.to_string())?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT OR REPLACE INTO app_config (key, value) VALUES ('password_hash', ?1)",
-        rusqlite::params![hash],
+        rusqlite::params![hashed],
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -76,15 +86,25 @@ pub fn set_password(db: State<Database>, password: String) -> Result<(), String>
 #[tauri::command]
 pub fn verify_password(db: State<Database>, password: String) -> Result<bool, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let hash: Option<String> = conn.query_row(
+    let stored: Option<String> = conn.query_row(
         "SELECT value FROM app_config WHERE key='password_hash'",
         [],
         |row| row.get(0),
     ).ok();
-    match hash {
+    match stored {
         Some(stored_hash) => {
-            let input_hash = hash_password(&password);
-            Ok(input_hash == stored_hash)
+            let (ok, legacy) = verify_password_hash(&password, &stored_hash)?;
+            // Migración automática: si era un hash SHA-256 legacy y la
+            // contraseña coincide, se re-hashea con bcrypt y se guarda.
+            if ok && legacy {
+                if let Ok(new_hash) = hash(&password, DEFAULT_COST) {
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO app_config (key, value) VALUES ('password_hash', ?1)",
+                        rusqlite::params![new_hash],
+                    );
+                }
+            }
+            Ok(ok)
         }
         None => Ok(false),
     }
@@ -152,4 +172,24 @@ pub fn set_transferencia_limite(db: State<Database>, limite: i64) -> Result<(), 
     }
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     set_config_str(&conn, "transferencia_limite", &limite.to_string())
+}
+
+#[tauri::command]
+pub fn get_business_name(db: State<Database>) -> Result<String, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    Ok(get_config_str(&conn, "business_name").unwrap_or_else(|| "VentaBox Inventario".to_string()))
+}
+
+#[tauri::command]
+pub fn set_business_name(db: State<Database>, name: String) -> Result<(), String> {
+    db.licencia.validar()?;
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("El nombre del negocio no puede estar vacío".to_string());
+    }
+    if trimmed.len() > 60 {
+        return Err("El nombre del negocio no puede superar los 60 caracteres".to_string());
+    }
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    set_config_str(&conn, "business_name", trimmed)
 }

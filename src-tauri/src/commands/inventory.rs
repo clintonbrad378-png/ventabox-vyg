@@ -39,8 +39,10 @@ pub struct GeneralInventoryItem {
 #[tauri::command]
 pub fn listar_inventario_general_disponible(db: State<Database>) -> Result<Vec<GeneralInventoryItem>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    // p.id se selecciona dos veces con alias: el frontend usa `product_id`,
+    // pero el struct expone ambos campos y antes ambos leían row.get(0).
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
+        "SELECT p.id as id, p.id as product_id, p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
          FROM products p
          WHERE p.activo = 1 AND p.cantidad_general > 0
          ORDER BY p.nombre COLLATE NOCASE"
@@ -48,11 +50,11 @@ pub fn listar_inventario_general_disponible(db: State<Database>) -> Result<Vec<G
     let items = stmt.query_map([], |row| {
         Ok(GeneralInventoryItem {
             id: row.get(0)?,
-            product_id: row.get(0)?,
-            nombre: row.get(1)?,
-            cantidad_general: row.get(2)?,
-            unidad_medida: row.get(3)?,
-            precio_unitario: row.get(4)?,
+            product_id: row.get(1)?,
+            nombre: row.get(2)?,
+            cantidad_general: row.get(3)?,
+            unidad_medida: row.get(4)?,
+            precio_unitario: row.get(5)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -180,7 +182,7 @@ pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<
 }
 
 #[tauri::command]
-pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_venta: Option<f64>, stock_minimo: Option<f64>) -> Result<StoreItem, String> {
+pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_venta: Option<f64>, stock_minimo: Option<f64>) -> Result<Option<StoreItem>, String> {
     db.licencia.validar()?;
     if !(cantidad >= 0.0) {
         return Err("La cantidad no puede ser negativa".to_string());
@@ -194,12 +196,13 @@ pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        let (cantidad_anterior, precio_anterior, nombre, product_id, um): (f64, f64, String, i64, String) = conn.query_row(
-            "SELECT si.cantidad, COALESCE(si.precio_venta, p.precio_unitario), p.nombre, si.product_id, COALESCE(si.unidad_medida, p.unidad_medida)
+        let (cantidad_anterior, precio_anterior, nombre, product_id, um, _categoria, _origen_almacen): (f64, f64, String, i64, String, String, String) = conn.query_row(
+            "SELECT si.cantidad, COALESCE(si.precio_venta, p.precio_unitario), p.nombre, si.product_id, COALESCE(si.unidad_medida, p.unidad_medida),
+                    COALESCE(p.categoria, ''), COALESCE(si.origen_almacen, '')
              FROM store_inventory si JOIN products p ON p.id = si.product_id
              WHERE si.id=?1",
             rusqlite::params![id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         ).map_err(|e| e.to_string())?;
 
         let delta = cantidad - cantidad_anterior;
@@ -215,6 +218,29 @@ pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_
                 "UPDATE store_inventory SET stock_minimo=?1, updated_at=?2 WHERE id=?3",
                 rusqlite::params![sm, now, id],
             ).map_err(|e| e.to_string())?;
+        }
+
+        let mut desc = format!("Se ajustó stock de '{}': {} → {} {} ({:+} {})", nombre, cantidad_anterior, cantidad, um, delta, um);
+        if let Some(pv) = precio_venta {
+            if (pv - precio_anterior).abs() > f64::EPSILON {
+                desc.push_str(&format!(" | Precio: ${:.2} → ${:.2}", precio_anterior, pv));
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('stock_adjust', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![desc, product_id, delta, um, now],
+        ).map_err(|e| e.to_string())?;
+
+        // Si el stock queda en 0, la fila ya no debe aparecer en tienda:
+        // se elimina y se devuelve None para que el frontend la quite del estado local.
+        if cantidad == 0.0 {
+            conn.execute(
+                "DELETE FROM store_inventory WHERE id=?1",
+                rusqlite::params![id],
+            ).map_err(|e| e.to_string())?;
+            return Ok(None);
         }
 
         let row = conn.query_row(
@@ -241,20 +267,7 @@ pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_
             }),
         ).map_err(|e| e.to_string())?;
 
-        let mut desc = format!("Se ajustó stock de '{}': {} → {} {} ({:+} {})", nombre, cantidad_anterior, cantidad, um, delta, um);
-        if let Some(pv) = precio_venta {
-            if (pv - precio_anterior).abs() > f64::EPSILON {
-                desc.push_str(&format!(" | Precio: ${:.2} → ${:.2}", precio_anterior, pv));
-            }
-        }
-
-        conn.execute(
-            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-             VALUES ('stock_adjust', ?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![desc, product_id, delta, um, now],
-        ).map_err(|e| e.to_string())?;
-
-        Ok(row)
+        Ok(Some(row))
     })
 }
 
@@ -440,5 +453,110 @@ pub fn eliminar_de_tienda(db: State<Database>, product_id: i64) -> Result<(), St
         ).map_err(|e| e.to_string())?;
 
         Ok(())
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateProductAndTransferInput {
+    pub nombre: String,
+    pub descripcion: Option<String>,
+    pub categoria: Option<String>,
+    pub precio_unitario: f64,
+    pub cantidad: f64,
+    pub unidad_medida: String,
+    pub precio_venta: f64,
+    pub stock_minimo: Option<f64>,
+}
+
+/// Crea un producto y lo transfiere a tienda en una sola transacción.
+/// Si algo falla a mitad, no queda el producto creado sin transferir
+/// (antes eran dos comandos separados y podía quedar huérfano).
+#[tauri::command]
+pub fn crear_producto_y_transferir_a_tienda(db: State<Database>, input: CreateProductAndTransferInput) -> Result<StoreItem, String> {
+    db.licencia.validar()?;
+    if !(input.cantidad > 0.0) {
+        return Err("La cantidad debe ser mayor a 0".to_string());
+    }
+    if !(input.precio_venta > 0.0) {
+        return Err("El precio de venta debe ser mayor a 0".to_string());
+    }
+
+    let product_input = crate::commands::products::ProductInput {
+        nombre: input.nombre.clone(),
+        descripcion: input.descripcion.clone(),
+        categoria: input.categoria.clone(),
+        precio_unitario: input.precio_unitario,
+        cantidad_general: input.cantidad,
+        unidad_medida: input.unidad_medida.clone(),
+        stock_minimo: input.stock_minimo,
+    };
+    crate::commands::products::validate_product_input(&product_input)?;
+
+    db.with_transaction(|conn| {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::products::check_nombre_duplicado(conn, &input.nombre.trim(), None)?;
+
+        conn.execute(
+            "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![input.nombre.trim(), input.descripcion.unwrap_or_default(), input.categoria.unwrap_or_default(), input.precio_unitario, input.cantidad, input.unidad_medida, input.stock_minimo.unwrap_or(0.0), now, now],
+        ).map_err(|e| e.to_string())?;
+
+        let product_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Se creó el producto '{}' ({})", input.nombre, input.unidad_medida),
+                product_id, input.cantidad, input.unidad_medida, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id=?3",
+            rusqlite::params![input.cantidad, now, product_id],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
+            rusqlite::params![product_id, input.cantidad, input.stock_minimo.unwrap_or(0.0), input.precio_venta, input.unidad_medida, now],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('transfer', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Se transfirieron {} {} de '{}' a tienda (P.Venta: ${:.2})", input.cantidad, input.unidad_medida, input.nombre, input.precio_venta),
+                product_id, input.cantidad, input.unidad_medida, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        let row = conn.query_row(
+            "SELECT si.id, si.product_id, p.nombre, p.precio_unitario,
+                    COALESCE(si.precio_venta, p.precio_unitario), si.cantidad, si.stock_minimo,
+                    COALESCE(si.unidad_medida, p.unidad_medida), si.updated_at,
+                    COALESCE(p.categoria, ''),
+                    COALESCE(si.origen_almacen, '')
+             FROM store_inventory si JOIN products p ON p.id = si.product_id
+             WHERE si.product_id=?1",
+            rusqlite::params![product_id],
+            |row| Ok(StoreItem {
+                id: row.get(0)?,
+                product_id: row.get(1)?,
+                nombre: row.get(2)?,
+                categoria: row.get(9)?,
+                precio_unitario: row.get(3)?,
+                precio_venta: row.get(4)?,
+                cantidad: row.get(5)?,
+                stock_minimo: row.get(6)?,
+                unidad_medida: row.get(7)?,
+                updated_at: row.get(8)?,
+                origen_almacen: row.get(10)?,
+            }),
+        ).map_err(|e| e.to_string())?;
+
+        Ok(row)
     })
 }

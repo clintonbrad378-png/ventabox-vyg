@@ -4,7 +4,7 @@ import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Prin
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
-import { Button, Input, Select, SectionCard, Badge, Modal } from "../components/ui";
+import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog } from "../components/ui";
 import { parseNum, redondear } from "../utils/numbers";
 
 function calcularPago(total, limite, modo) {
@@ -37,20 +37,28 @@ export default function Ventas() {
   const [processing, setProcessing] = useState(false);
   const [showFactura, setShowFactura] = useState(false);
   const [ultimaVenta, setUltimaVenta] = useState(null);
+  const [ultimoCambio, setUltimoCambio] = useState(null);
   const [enterAction, setEnterAction] = useState("cobrar");
   const [printing, setPrinting] = useState(false);
   const [modoPago, setModoPago] = useState("efectivo");
   const [tarjetaCodigo, setTarjetaCodigo] = useState("");
   const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
   const [pagoRecibido, setPagoRecibido] = useState(false);
+  const [efectivoRecibido, setEfectivoRecibido] = useState("");
   const [qrImagePath, setQrImagePath] = useState(null);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [showConfirmMixto, setShowConfirmMixto] = useState(false);
+  const [businessName, setBusinessName] = useState("VentaBox Inventario");
+  const accionPendienteRef = useRef("normal");
   const busquedaRef = useRef(null);
   const processingRef = useRef(false);
   const [cantDraft, setCantDraft] = useState({});
 
   const total = carrito.reduce((sum, p) => sum + (p.precio_unitario ?? 0) * (p.cantidad ?? 0), 0);
   const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago), [total, transferenciaLimite, modoPago]);
+  const efectivoNum = efectivoRecibido.trim() === "" ? null : parseNum(efectivoRecibido);
+  const cambio = efectivoNum === null ? null : redondear(efectivoNum - total);
+  const cambioInsuficiente = cambio !== null && cambio < 0;
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -73,6 +81,7 @@ export default function Ventas() {
     invoke("get_tarjeta_codigo").then(v => { if (v) setTarjetaCodigo(v); }).catch(() => {});
     invoke("get_transferencia_limite").then(v => setTransferenciaLimite(v)).catch(() => {});
     invoke("get_qr_image").then(path => { if (path) setQrImagePath(path); }).catch(() => {});
+    invoke("get_business_name").then(v => { if (v) setBusinessName(v); }).catch(() => {});
   }, []);
 
   useEffect(() => { cargar(); }, [cargar]);
@@ -185,6 +194,10 @@ export default function Ventas() {
       error(t("Confirma que recibiste el pago antes de cobrar"));
       return;
     }
+    if (modoPago === "efectivo" && cambioInsuficiente) {
+      error(t("El efectivo recibido es menor que el total"));
+      return;
+    }
     processingRef.current = true;
     setProcessing(true);
     try {
@@ -198,10 +211,16 @@ export default function Ventas() {
           monto_efectivo: pago.efectivo,
         }
       });
-      success(t("Venta registrada. Total: {monto}", { monto: `$${(total ?? 0).toFixed(2)}` }));
+      if (cambio !== null && !cambioInsuficiente) {
+        success(t("Venta registrada. Cambio: {cambio}", { cambio: `$${cambio.toFixed(2)}` }));
+      } else {
+        success(t("Venta registrada. Total: {monto}", { monto: `$${(total ?? 0).toFixed(2)}` }));
+      }
       setUltimaVenta(result);
+      setUltimoCambio(cambio !== null && !cambioInsuficiente ? cambio : null);
       setCarrito([]);
       setPagoRecibido(false);
+      setEfectivoRecibido("");
       if (!dependienteFijo) setDependiente("");
       cargar();
       return result;
@@ -217,6 +236,34 @@ export default function Ventas() {
     const result = await cobrar();
     if (result) {
       setShowFactura(true);
+    }
+  }
+
+  function iniciarCobro(accion) {
+    if (carrito.length === 0 || processing) return;
+    if (modoPago === "mixto" && !pagoRecibido) {
+      error(t("Confirma que recibiste el pago antes de cobrar"));
+      return;
+    }
+    if (modoPago === "mixto") {
+      accionPendienteRef.current = accion;
+      setShowConfirmMixto(true);
+      return;
+    }
+    if (accion === "factura") {
+      cobrarYFacturar();
+    } else {
+      cobrar();
+    }
+  }
+
+  async function confirmarCobroMixto() {
+    setShowConfirmMixto(false);
+    const accion = accionPendienteRef.current;
+    if (accion === "factura") {
+      await cobrarYFacturar();
+    } else {
+      await cobrar();
     }
   }
 
@@ -391,7 +438,7 @@ export default function Ventas() {
             <Button
               variant={modoPago === "efectivo" ? "primary" : "outline"}
               size="sm"
-              onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); }}
+              onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); setEfectivoRecibido(""); }}
               className="flex-1 justify-center"
               icon={Banknote}
             >
@@ -400,7 +447,7 @@ export default function Ventas() {
             <Button
               variant={modoPago === "mixto" ? "primary" : "outline"}
               size="sm"
-              onClick={() => setModoPago("mixto")}
+              onClick={() => { setModoPago("mixto"); setEfectivoRecibido(""); }}
               disabled={!tarjetaCodigo}
               className="flex-1 justify-center"
               icon={Smartphone}
@@ -451,13 +498,48 @@ export default function Ventas() {
             </div>
           )}
 
+          {modoPago === "efectivo" && (
+            <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-surface-400">{t("Efectivo recibido")}</label>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="0.01"
+                    value={efectivoRecibido}
+                    onChange={(e) => setEfectivoRecibido(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full mt-1 bg-surface-800 border border-surface-600 rounded-lg px-3 py-2 text-sm text-surface-50 font-mono focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-surface-400">{t("Cambio")}</label>
+                  <div className={`mt-1 px-3 py-2 rounded-lg text-sm font-bold font-mono ${
+                    cambio === null
+                      ? "bg-surface-800 text-surface-500"
+                      : cambio < 0
+                      ? "bg-danger-500/10 text-danger-400"
+                      : "bg-success-500/10 text-success-400"
+                  }`}>
+                    ${cambio === null ? "0.00" : cambio.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+              {cambioInsuficiente && (
+                <p className="text-xs text-danger-400">{t("Faltan: {monto}", { monto: `$${Math.abs(cambio).toFixed(2)}` })}</p>
+              )}
+            </div>
+          )}
+
           <div className="flex justify-between text-lg">
             <span className="text-surface-300 font-medium">{t("Total")}</span>
             <span className="text-primary-500 font-bold font-mono">${(total ?? 0).toFixed(2)}</span>
           </div>
           <Button
-            onClick={cobrar}
-            disabled={carrito.length === 0 || processing || (modoPago === "mixto" && !pagoRecibido)}
+            onClick={() => iniciarCobro("normal")}
+            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido)}
             className="w-full justify-center text-sm py-3 font-bold"
             icon={modoPago === "mixto" ? Smartphone : CreditCard}
             isLoading={processing}
@@ -465,8 +547,8 @@ export default function Ventas() {
             {modoPago === "mixto" ? t("Cobrar Mixto") : t("Cobrar")}
           </Button>
           <Button
-            onClick={cobrarYFacturar}
-            disabled={carrito.length === 0 || processing || (modoPago === "mixto" && !pagoRecibido)}
+            onClick={() => iniciarCobro("factura")}
+            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido)}
             variant="secondary"
             className="w-full justify-center text-sm py-3"
             icon={Printer}
@@ -485,7 +567,7 @@ export default function Ventas() {
         {ultimaVenta && (
           <div className="print-area-factura">
             <div className="text-center mb-6">
-              <h2 className="text-xl font-bold text-surface-50">{t("VentaBox Inventario")}</h2>
+              <h2 className="text-xl font-bold text-surface-50">{businessName || t("VentaBox Inventario")}</h2>
               <p className="text-surface-400 text-sm">{ultimaVenta.sale.created_at}</p>
               <p className="text-primary-500 font-bold mt-1">{t("Venta #{id}", { id: ultimaVenta.sale.id })}</p>
               {ultimaVenta.sale.dependiente && (
@@ -497,6 +579,11 @@ export default function Ventas() {
                   <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_transferencia ?? 0).toFixed(2)}` })}</p>
                   <p className="text-surface-400">{t("Efectivo: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_efectivo ?? 0).toFixed(2)}` })}</p>
                 </div>
+              )}
+              {ultimoCambio !== null && (
+                <p className="mt-2 text-sm text-success-400 font-bold">
+                  {t("Cambio: {cambio}", { cambio: `$${ultimoCambio.toFixed(2)}` })}
+                </p>
               )}
             </div>
             <table className="w-full text-sm mb-4">
@@ -550,6 +637,20 @@ export default function Ventas() {
           {t("Código:")} <span className="font-mono text-surface-300 ml-1">{tarjetaCodigo}</span>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        isOpen={showConfirmMixto}
+        onClose={() => setShowConfirmMixto(false)}
+        onConfirm={confirmarCobroMixto}
+        title={t("Confirmar pago mixto")}
+        message={t("Vas a cobrar {transferencia} por transferencia y {efectivo} en efectivo. Total: {total}. ¿Confirmas?", {
+          transferencia: `$${(pago.transferencia ?? 0).toFixed(2)}`,
+          efectivo: `$${(pago.efectivo ?? 0).toFixed(2)}`,
+          total: `$${(total ?? 0).toFixed(2)}`,
+        })}
+        confirmText={t("Confirmar y Cobrar")}
+        variant="info"
+      />
     </div>
   );
 }

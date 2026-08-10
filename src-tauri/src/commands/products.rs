@@ -37,7 +37,7 @@ fn capitalize_first(s: &str) -> String {
     }
 }
 
-fn validate_product_input(input: &ProductInput) -> Result<(), String> {
+pub fn validate_product_input(input: &ProductInput) -> Result<(), String> {
     if input.nombre.trim().is_empty() {
         return Err("El nombre del producto es obligatorio".to_string());
     }
@@ -216,25 +216,26 @@ pub fn eliminar_producto(db: State<Database>, id: i64) -> Result<(), String> {
 pub fn descontinuar_sin_stock(db: State<Database>) -> Result<i64, String> {
     db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM products WHERE activo = 1 AND cantidad_general = 0",
-        [],
-        |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
-    if count == 0 {
-        return Ok(0);
-    }
-    conn.execute(
-        "UPDATE products SET activo = 0, updated_at = ?1 WHERE activo = 1 AND cantidad_general = 0",
-        rusqlite::params![now],
-    ).map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT INTO movements (tipo, descripcion, created_at)
-         VALUES ('bulk_delete', ?1, ?2)",
-        rusqlite::params![format!("Descontinuados automáticamente {} producto(s) sin stock", count), now],
-    ).map_err(|e| e.to_string())?;
-    Ok(count)
+    db.with_transaction(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM products WHERE activo = 1 AND cantidad_general = 0",
+            [],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if count == 0 {
+            return Ok(0);
+        }
+        conn.execute(
+            "UPDATE products SET activo = 0, updated_at = ?1 WHERE activo = 1 AND cantidad_general = 0",
+            rusqlite::params![now],
+        ).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, created_at)
+             VALUES ('bulk_delete', ?1, ?2)",
+            rusqlite::params![format!("Descontinuados automáticamente {} producto(s) sin stock", count), now],
+        ).map_err(|e| e.to_string())?;
+        Ok(count)
+    })
 }
 
 #[tauri::command]
