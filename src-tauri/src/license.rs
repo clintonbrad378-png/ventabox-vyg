@@ -182,7 +182,16 @@ impl LicenseGuard {
 
         if let Some(max_anterior) = previa {
             if max_anterior > tope {
-                return Err("El reloj del sistema fue retrocedido. Ajusta la fecha y hora del equipo y reinicia la aplicación".to_string());
+                let dias = (max_anterior - tope).num_days();
+                let tiempo = if dias == 1 {
+                    "en 1 día".to_string()
+                } else {
+                    format!("en {} días", dias)
+                };
+                return Err(format!(
+                    "El reloj del sistema fue retrocedido. La licencia se desbloqueará automáticamente {} (o restablece la fecha correcta). Ajusta la fecha y hora del equipo y reinicia la aplicación",
+                    tiempo
+                ));
             }
         }
 

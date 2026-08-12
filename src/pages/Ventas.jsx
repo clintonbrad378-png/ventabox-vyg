@@ -5,7 +5,7 @@ import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog } from "../components/ui";
-import { parseNum, redondear, fmt2 } from "../utils/numbers";
+import { parseNum, redondear, a2, fmt2 } from "../utils/numbers";
 
 function calcularPago(total, limite, modo) {
   if (modo === "efectivo") {
@@ -38,6 +38,7 @@ export default function Ventas() {
   const [showFactura, setShowFactura] = useState(false);
   const [ultimaVenta, setUltimaVenta] = useState(null);
   const [ultimoCambio, setUltimoCambio] = useState(null);
+  const [ultimoRecibido, setUltimoRecibido] = useState(null);
   const [enterAction, setEnterAction] = useState("cobrar");
   const [printing, setPrinting] = useState(false);
   const [modoPago, setModoPago] = useState("efectivo");
@@ -54,7 +55,7 @@ export default function Ventas() {
   const processingRef = useRef(false);
   const [cantDraft, setCantDraft] = useState({});
 
-  const total = carrito.reduce((sum, p) => sum + (p.precio_unitario ?? 0) * (p.cantidad ?? 0), 0);
+  const total = carrito.reduce((sum, p) => sum + a2((p.precio_unitario ?? 0) * (p.cantidad ?? 0)), 0);
   const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago), [total, transferenciaLimite, modoPago]);
   const efectivoNum = efectivoRecibido.trim() === "" ? null : parseNum(efectivoRecibido);
   const cambio = efectivoNum === null ? null : redondear(efectivoNum - total);
@@ -157,7 +158,7 @@ export default function Ventas() {
       return resto;
     });
     if (draft === undefined || draft === "") return;
-    const n = redondear(parseNum(draft));
+    const n = a2(parseNum(draft));
     if (!(n > 0)) return;
     const prod = carrito.find((p) => p.product_id === id);
     if (prod && n > prod.stock) {
@@ -218,6 +219,7 @@ export default function Ventas() {
       }
       setUltimaVenta(result);
       setUltimoCambio(cambio !== null && !cambioInsuficiente ? cambio : null);
+      setUltimoRecibido(modoPago === "efectivo" && efectivoNum !== null ? efectivoNum : null);
       setCarrito([]);
       setPagoRecibido(false);
       setEfectivoRecibido("");
@@ -382,7 +384,7 @@ export default function Ventas() {
               <div key={p.product_id} className="bg-surface-900/50 rounded-xl p-3 flex items-center justify-between border border-surface-700/50">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium truncate">{p.nombre}</p>
-                  <p className="text-primary-500 font-mono text-xs">${((p.precio_unitario ?? 0) * (p.cantidad ?? 0)).toFixed(2)}</p>
+                  <p className="text-primary-500 font-mono text-xs">${a2((p.precio_unitario ?? 0) * (p.cantidad ?? 0)).toFixed(2)}</p>
                 </div>
                 <div className="flex items-center gap-2 ml-3">
                   <Button
@@ -573,11 +575,21 @@ export default function Ventas() {
               {ultimaVenta.sale.dependiente && (
                 <p className="text-surface-500 text-xs">{t("Dependiente: {nombre}", { nombre: ultimaVenta.sale.dependiente })}</p>
               )}
-              {ultimaVenta.sale.modo_pago === "mixto" && (
+              {(ultimaVenta.sale.monto_transferencia > 0 || ultimaVenta.sale.monto_efectivo > 0) && (
                 <div className="mt-2 text-xs space-y-0.5">
-                  <p className="text-primary-400">{t("Pago mixto")}</p>
-                  <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_transferencia ?? 0).toFixed(2)}` })}</p>
-                  <p className="text-surface-400">{t("Efectivo: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_efectivo ?? 0).toFixed(2)}` })}</p>
+                  {ultimaVenta.sale.modo_pago === "mixto" && (
+                    <p className="text-primary-400">{t("Pago mixto")}</p>
+                  )}
+                  {ultimaVenta.sale.monto_transferencia > 0 && (
+                    <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_transferencia ?? 0).toFixed(2)}` })}</p>
+                  )}
+                  {ultimaVenta.sale.monto_efectivo > 0 && (
+                    <p className="text-surface-400">
+                      {ultimoRecibido !== null && ultimoRecibido > 0
+                        ? t("Recibido: {monto} MN", { monto: `$${ultimoRecibido.toFixed(2)}` })
+                        : t("Efectivo: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_efectivo ?? 0).toFixed(2)}` })}
+                    </p>
+                  )}
                 </div>
               )}
               {ultimoCambio !== null && (

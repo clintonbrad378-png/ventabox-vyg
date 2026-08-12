@@ -193,3 +193,20 @@ pub fn set_business_name(db: State<Database>, name: String) -> Result<(), String
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     set_config_str(&conn, "business_name", trimmed)
 }
+
+#[tauri::command]
+pub fn get_print_width(db: State<Database>) -> Result<i64, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let val = get_config_str(&conn, "print_width");
+    Ok(val.and_then(|v| v.parse().ok()).unwrap_or(80))
+}
+
+#[tauri::command]
+pub fn set_print_width(db: State<Database>, width: i64) -> Result<(), String> {
+    db.licencia.validar()?;
+    if width != 58 && width != 80 {
+        return Err("El ancho del papel debe ser 58mm u 80mm".to_string());
+    }
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    set_config_str(&conn, "print_width", &width.to_string())
+}

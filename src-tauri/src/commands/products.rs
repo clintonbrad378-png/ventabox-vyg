@@ -102,21 +102,27 @@ pub fn listar_productos(db: State<Database>) -> Result<Vec<Product>, String> {
 #[tauri::command]
 pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Product, String> {
     db.licencia.validar()?;
-    validate_product_input(&input)?;
-    let nombre_normalizado = capitalize_first(&input.nombre);
+    let valid_input = ProductInput {
+        precio_unitario: r2(input.precio_unitario),
+        cantidad_general: r2(input.cantidad_general),
+        stock_minimo: input.stock_minimo.map(r2),
+        ..input
+    };
+    validate_product_input(&valid_input)?;
+    let nombre_normalizado = capitalize_first(&valid_input.nombre);
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let desc = input.descripcion.unwrap_or_default();
-    let cat = input.categoria.unwrap_or_default();
-    let precio_unitario = r2(input.precio_unitario);
-    let cantidad_general = r2(input.cantidad_general);
+    let desc = valid_input.descripcion.unwrap_or_default();
+    let cat = valid_input.categoria.unwrap_or_default();
+    let precio_unitario = valid_input.precio_unitario;
+    let cantidad_general = valid_input.cantidad_general;
 
-    let sm = r2(input.stock_minimo.unwrap_or(0.0));
+    let sm = valid_input.stock_minimo.unwrap_or(0.0);
     db.with_transaction(|conn| {
         check_nombre_duplicado(conn, &nombre_normalizado, None)?;
         conn.execute(
             "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![nombre_normalizado, desc, cat, precio_unitario, cantidad_general, input.unidad_medida, sm, now, now],
+            rusqlite::params![nombre_normalizado, desc, cat, precio_unitario, cantidad_general, valid_input.unidad_medida, sm, now, now],
         ).map_err(|e| e.to_string())?;
 
         let id = conn.last_insert_rowid();
@@ -125,8 +131,8 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
             "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
              VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
-                format!("Se creó el producto '{}' ({})", input.nombre, input.unidad_medida),
-                id, cantidad_general, input.unidad_medida, now
+                format!("Se creó el producto '{}' ({})", valid_input.nombre, valid_input.unidad_medida),
+                id, cantidad_general, valid_input.unidad_medida, now
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -137,7 +143,7 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
             categoria: cat,
             precio_unitario,
             cantidad_general,
-            unidad_medida: input.unidad_medida,
+            unidad_medida: valid_input.unidad_medida,
             stock_minimo: sm,
             created_at: now.clone(),
             updated_at: now,
@@ -148,15 +154,21 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
 #[tauri::command]
 pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Result<Product, String> {
     db.licencia.validar()?;
-    validate_product_input(&input)?;
-    let nombre_normalizado = capitalize_first(&input.nombre);
+    let valid_input = ProductInput {
+        precio_unitario: r2(input.precio_unitario),
+        cantidad_general: r2(input.cantidad_general),
+        stock_minimo: input.stock_minimo.map(r2),
+        ..input
+    };
+    validate_product_input(&valid_input)?;
+    let nombre_normalizado = capitalize_first(&valid_input.nombre);
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let desc = input.descripcion.unwrap_or_default();
-    let cat = input.categoria.unwrap_or_default();
-    let precio_unitario = r2(input.precio_unitario);
-    let cantidad_general = r2(input.cantidad_general);
+    let desc = valid_input.descripcion.unwrap_or_default();
+    let cat = valid_input.categoria.unwrap_or_default();
+    let precio_unitario = valid_input.precio_unitario;
+    let cantidad_general = valid_input.cantidad_general;
 
-    let sm = r2(input.stock_minimo.unwrap_or(0.0));
+    let sm = valid_input.stock_minimo.unwrap_or(0.0);
     db.with_transaction(|conn| {
         let (old_created_at, _old_sm): (String, f64) = conn.query_row(
             "SELECT created_at, COALESCE(stock_minimo,0) FROM products WHERE id=?1", rusqlite::params![id],
@@ -167,7 +179,7 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
 
         conn.execute(
             "UPDATE products SET nombre=?1, descripcion=?2, categoria=?3, precio_unitario=?4, cantidad_general=?5, unidad_medida=?6, stock_minimo=?7, updated_at=?8 WHERE id=?9",
-            rusqlite::params![nombre_normalizado, desc, cat, precio_unitario, cantidad_general, input.unidad_medida, sm, now, id],
+            rusqlite::params![nombre_normalizado, desc, cat, precio_unitario, cantidad_general, valid_input.unidad_medida, sm, now, id],
         ).map_err(|e| e.to_string())?;
 
         conn.execute(
@@ -175,7 +187,7 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
              VALUES ('edit', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
                 format!("Se editó el producto '{}'", nombre_normalizado),
-                id, cantidad_general, input.unidad_medida, now
+                id, cantidad_general, valid_input.unidad_medida, now
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -186,7 +198,7 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
             categoria: cat,
             precio_unitario,
             cantidad_general,
-            unidad_medida: input.unidad_medida,
+            unidad_medida: valid_input.unidad_medida,
             stock_minimo: sm,
             created_at: old_created_at,
             updated_at: now,

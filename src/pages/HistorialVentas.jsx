@@ -496,11 +496,17 @@ export default function HistorialVentas() {
               {showSalePrint.dependiente && (
                 <p className="text-surface-500 text-xs">{t("Dependiente: {nombre}", { nombre: showSalePrint.dependiente })}</p>
               )}
-              {showSalePrint.modo_pago === "mixto" && (
+              {(showSalePrint.monto_transferencia > 0 || showSalePrint.monto_efectivo > 0) && (
                 <div className="mt-2 text-xs space-y-0.5">
-                  <p className="text-warning-400 font-medium">{t("Pago mixto")}</p>
-                  <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(showSalePrint.monto_transferencia ?? 0).toFixed(2)}` })}</p>
-                  <p className="text-surface-400">{t("Efectivo: {monto} MN", { monto: `$${(showSalePrint.monto_efectivo ?? 0).toFixed(2)}` })}</p>
+                  {showSalePrint.modo_pago === "mixto" && (
+                    <p className="text-warning-400 font-medium">{t("Pago mixto")}</p>
+                  )}
+                  {showSalePrint.monto_transferencia > 0 && (
+                    <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(showSalePrint.monto_transferencia ?? 0).toFixed(2)}` })}</p>
+                  )}
+                  {showSalePrint.monto_efectivo > 0 && (
+                    <p className="text-surface-400">{t("Efectivo: {monto} MN", { monto: `$${(showSalePrint.monto_efectivo ?? 0).toFixed(2)}` })}</p>
+                  )}
                 </div>
               )}
             </div>

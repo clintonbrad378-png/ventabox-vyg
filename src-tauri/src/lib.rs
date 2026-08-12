@@ -77,6 +77,8 @@ pub fn run() {
             commands::settings::set_transferencia_limite,
             commands::settings::get_business_name,
             commands::settings::set_business_name,
+            commands::settings::get_print_width,
+            commands::settings::set_print_width,
             commands::pdf::exportar_pdf,
             commands::backup::crear_respaldo,
             commands::backup::restaurar_respaldo,

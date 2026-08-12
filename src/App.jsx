@@ -23,6 +23,7 @@ import LanguageSwitcher from "./components/LanguageSwitcher";
 import { useLang } from "./i18n";
 import { Lock, UserRound, Info } from "lucide-react";
 import { toggleFullscreen } from "./hooks/useKeyboardShortcuts";
+import { applyPrintWidth } from "./utils/print";
 
 function PasswordGate() {
   const { verificarPassword, passwordEnabled, loading, setModo } = useAuth();
@@ -176,6 +177,10 @@ function App() {
     const intervalo = setInterval(verificarLicencia, 60 * 60 * 1000);
     return () => clearInterval(intervalo);
   }, [verificarLicencia]);
+
+  useEffect(() => {
+    invoke("get_print_width").then(w => applyPrintWidth(w)).catch(() => applyPrintWidth(80));
+  }, []);
 
   useEffect(() => {
     function onKeyDown(e) {

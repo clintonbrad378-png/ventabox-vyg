@@ -5,6 +5,7 @@ use std::path::Path;
 use tauri::State;
 use crate::database::Database;
 use crate::commands::products::check_nombre_duplicado;
+use crate::util::r2;
 
 #[derive(Debug, Serialize)]
 pub struct ImportResult {
@@ -91,7 +92,7 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
             }
 
             let precio: f64 = match precio_raw.trim().replace(',', ".").parse() {
-                Ok(v) if v > 0.0 => v,
+                Ok(v) if v > 0.0 => r2(v),
                 _ => { errors.push(format!("Fila {}: precio_unitario inválido '{}'", fila, precio_raw)); continue; }
             };
 
@@ -117,11 +118,13 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
             let cantidad: f64 = col_map.get("cantidad")
                 .and_then(|k| row.get(*k))
                 .and_then(|s| s.trim().replace(',', ".").parse().ok())
+                .map(r2)
                 .unwrap_or(0.0);
 
             let stock_minimo: f64 = col_map.get("stock_minimo")
                 .and_then(|k| row.get(*k))
                 .and_then(|s| s.trim().replace(',', ".").parse().ok())
+                .map(r2)
                 .unwrap_or(0.0);
 
             // Validar precio_venta ANTES de insertar el producto para no dejar
@@ -131,7 +134,7 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
                 let precio_venta_header = col_map.get("precio_venta").unwrap();
                 let pv_raw = row.get(*precio_venta_header).map(|s| s.trim()).unwrap_or("");
                 match pv_raw.trim().replace(',', ".").parse() {
-                    Ok(v) if v > 0.0 => precio_venta = Some(v),
+                    Ok(v) if v > 0.0 => precio_venta = Some(r2(v)),
                     _ => { errors.push(format!("Fila {}: precio_venta inválido '{}'", fila, pv_raw)); continue; }
                 }
             }
