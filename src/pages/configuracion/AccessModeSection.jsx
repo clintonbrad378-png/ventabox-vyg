@@ -18,7 +18,7 @@ export default function AccessModeSection() {
         <p className="text-xs text-surface-500">
           {auth.modo === "gerente"
             ? t("Tienes acceso completo a todas las secciones del sistema.")
-            : t("Solo puedes acceder a la sección de Ventas.")}
+            : t("Puedes acceder a Ventas, Entrantes y Mermas. El resto requiere el PIN del gerente.")}
         </p>
       </div>
     </SectionCard>

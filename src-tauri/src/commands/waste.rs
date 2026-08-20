@@ -90,11 +90,11 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
         let id = conn.last_insert_rowid();
 
         conn.execute(
-            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-             VALUES ('waste', ?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at)
+             VALUES ('waste', ?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 format!("Merma: {} {} de '{}' con destino '{}' (costo: ${:.2})", cantidad, um, nombre, destino, precio_costo),
-                input.product_id, cantidad, um, now
+                input.product_id, cantidad, um, id, now
             ],
         ).map_err(|e| e.to_string())?;
 

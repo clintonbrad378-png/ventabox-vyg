@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText } from "lucide-react";
+import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText, Undo2 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
+import { useAuth } from "../context/AuthContext";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -10,6 +11,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as 
 export default function HistorialVentas() {
   const { success, error } = useToast();
   const { t, lang } = useLang();
+  const { modo } = useAuth();
   const [dias, setDias] = useState([]);
   const [expandido, setExpandido] = useState(null);
   const [ventasDia, setVentasDia] = useState([]);
@@ -214,6 +216,19 @@ export default function HistorialVentas() {
     }
   }
 
+  async function deshacerVenta(v) {
+    if (!confirm(t("¿Deshacer la venta #{id}? Se restaurará el stock de tienda y se retirarán {monto} de la caja.", { id: v.id, monto: `$${v.total.toFixed(2)}` }))) return;
+    try {
+      const res = await invoke("deshacer_venta", { saleId: v.id });
+      success(res);
+      setExpandido(null);
+      setVentasDia([]);
+      cargar();
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
   return (
     <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -337,6 +352,18 @@ export default function HistorialVentas() {
                             >
                               PDF
                             </Button>
+                            {modo === "gerente" && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                icon={Undo2}
+                                onClick={() => deshacerVenta(v)}
+                                aria-label={t("Deshacer venta")}
+                                className="text-danger-500 hover:bg-danger-500/10 hover:text-danger-400"
+                              >
+                                {t("Deshacer venta")}
+                              </Button>
+                            )}
                             <div className="text-right ml-4">
                               <span className="text-surface-500 text-xs block">{v.created_at}</span>
                               <span className="text-primary-500 font-bold font-mono">${v.total.toFixed(2)}</span>

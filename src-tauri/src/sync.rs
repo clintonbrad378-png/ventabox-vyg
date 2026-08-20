@@ -223,7 +223,7 @@ impl SyncManager {
         let sql = match table {
             "products" => "SELECT id, nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, COALESCE(stock_minimo,0) AS stock_minimo, activo, created_at, updated_at FROM products",
             "store_inventory" => "SELECT id, product_id, cantidad, COALESCE(stock_minimo,0) AS stock_minimo, COALESCE(precio_venta,0) AS precio_venta, COALESCE(unidad_medida,'') AS unidad_medida, COALESCE(origen_almacen,'') AS origen_almacen, updated_at FROM store_inventory",
-            "movements" => "SELECT id, tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at FROM movements",
+            "movements" => "SELECT id, tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, COALESCE(data,'') AS data, created_at FROM movements",
             "sales" => "SELECT id, total, COALESCE(dependiente,'') AS dependiente, modo_pago, COALESCE(monto_transferencia,0) AS monto_transferencia, COALESCE(monto_efectivo,0) AS monto_efectivo, created_at FROM sales",
             "sale_items" => "SELECT id, sale_id, product_id, cantidad, precio_unitario, subtotal, COALESCE(precio_costo,0) AS precio_costo, COALESCE(ganancia,0) AS ganancia FROM sale_items",
             "day_closures" => "SELECT fecha, created_at FROM day_closures",

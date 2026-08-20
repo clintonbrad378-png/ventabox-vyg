@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { History, Trash2, Search, RefreshCw, Printer, Download } from "lucide-react";
+import { History, Trash2, Search, RefreshCw, Printer, Download, Undo2 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
@@ -98,6 +98,21 @@ export default function Movimientos() {
     return matchTipo && matchBusq;
   });
 
+  const esDeshacible = (m) => m.tipo === "stock_entry" || m.tipo === "waste";
+
+  async function deshacer(m) {
+    const esEntrada = m.tipo === "stock_entry";
+    const accion = esEntrada ? t("deshacer esta entrada") : t("deshacer esta merma");
+    if (!confirm(t("¿Seguro que quieres {accion}? El stock se restaurará y el registro se eliminará.", { accion }))) return;
+    try {
+      const res = await invoke("deshacer_movimiento", { movementId: m.id });
+      success(res);
+      cargar();
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
   return (
     <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -168,12 +183,13 @@ export default function Movimientos() {
                 <Th className="text-left">{t("Tipo")}</Th>
                 <Th className="text-left">{t("Descripción")}</Th>
                 <Th className="text-right">{t("Cantidad")}</Th>
+                <Th className="text-right">{t("Acción")}</Th>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
                 <TableRow>
-                  <Td colSpan={4} className="py-8 text-center text-surface-500">
+                  <Td colSpan={5} className="py-8 text-center text-surface-500">
                     <div className="flex items-center justify-center gap-2">
                       <div className="animate-spin w-5 h-5 border-2 border-primary-500 border-t-transparent rounded-full" />
                       Cargando...
@@ -182,7 +198,7 @@ export default function Movimientos() {
                 </TableRow>
               ) : filtrados.length === 0 ? (
                 <TableRow>
-                  <Td colSpan={4} className="py-8 text-center text-surface-500">
+                  <Td colSpan={5} className="py-8 text-center text-surface-500">
                     {t("No hay movimientos registrados")}
                   </Td>
                 </TableRow>
@@ -198,6 +214,17 @@ export default function Movimientos() {
                     <Td className="text-surface-300">{tr(m.descripcion)}</Td>
                     <Td className="text-right font-mono text-surface-400">
                       {m.cantidad != null && m.cantidad !== 0 ? `${fmt2(m.cantidad)} ${m.unidad_medida || ""}` : "—"}
+                    </Td>
+                    <Td className="text-right">
+                      {esDeshacible(m) ? (
+                        <button
+                          onClick={() => deshacer(m)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-warning-400 hover:text-warning-300 transition-colors px-2 py-1 rounded-lg hover:bg-warning-500/10"
+                          title={t("Deshacer")}
+                        >
+                          <Undo2 size={14} /> {t("Deshacer")}
+                        </button>
+                      ) : "—"}
                     </Td>
                   </TableRow>
                 ))

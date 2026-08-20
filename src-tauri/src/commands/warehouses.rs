@@ -1,5 +1,6 @@
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tauri::State;
 use crate::database::Database;
 use crate::commands::products::ProductInput;
@@ -253,10 +254,10 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
             |row| Ok((row.get(0)?,)),
         ).map_err(|_| "Almacén no encontrado".to_string())?;
 
-        let (nombre, um): (String, String) = conn.query_row(
-            "SELECT nombre, unidad_medida FROM products WHERE id=?1 AND activo=1",
+        let (nombre, um, costo_anterior): (String, String, f64) = conn.query_row(
+            "SELECT nombre, unidad_medida, precio_unitario FROM products WHERE id=?1 AND activo=1",
             rusqlite::params![input.product_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
 
         if let Some(costo) = nuevo_costo {
@@ -285,12 +286,18 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
             ).map_err(|e| e.to_string())?;
         }
 
+        let data = json!({
+            "destino": "almacen",
+            "warehouse_id": input.warehouse_id,
+            "costo_anterior": costo_anterior,
+        });
+
         conn.execute(
-            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-             VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, data, created_at)
+             VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 format!("Entraron {} {} de '{}' al almacén '{}'", cantidad, um, nombre, nombre_almacen),
-                input.product_id, cantidad, um, now
+                input.product_id, cantidad, um, data.to_string(), now
             ],
         ).map_err(|e| e.to_string())?;
 

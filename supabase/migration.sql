@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS movements (
     cantidad DOUBLE PRECISION,
     unidad_medida TEXT,
     referencia_id BIGINT,
+    data TEXT DEFAULT '',
     created_at TEXT NOT NULL
 );
 

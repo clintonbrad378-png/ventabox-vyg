@@ -86,12 +86,12 @@ function PasswordGate() {
           className="w-full justify-center"
           onClick={() => setModo("dependiente")}
         >
-          {t("Entrar como dependiente (solo ventas)")}
+          {t("Entrar como dependiente")}
         </Button>
         <p className="mt-3 flex items-start gap-1.5 text-xs text-surface-500">
           <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
           <span>
-            {t("Modo dependiente: solo disponible la venta. El resto de funciones requieren el PIN del gerente.")}
+            {t("Modo dependiente: ventas, entrantes y mermas. El resto de funciones requieren el PIN del gerente.")}
           </span>
         </p>
         <div className="mt-4 pt-4 border-t border-surface-700 flex justify-center">
@@ -131,17 +131,17 @@ function AppContent() {
           {!restricted && (
             <>
               <Route path="/inventario-general" element={<ErrorBoundary><InventarioGeneral /></ErrorBoundary>} />
-              <Route path="/entrantes" element={<ErrorBoundary><Entrantes /></ErrorBoundary>} />
               <Route path="/inventario-tienda" element={<ErrorBoundary><InventarioTienda /></ErrorBoundary>} />
               <Route path="/movimientos" element={<ErrorBoundary><Movimientos /></ErrorBoundary>} />
               <Route path="/historial" element={<ErrorBoundary><HistorialVentas /></ErrorBoundary>} />
               <Route path="/reportes" element={<ErrorBoundary><Reportes /></ErrorBoundary>} />
               <Route path="/menu-venta" element={<ErrorBoundary><MenuVenta /></ErrorBoundary>} />
               <Route path="/almacenes" element={<ErrorBoundary><Almacenes /></ErrorBoundary>} />
-              <Route path="/merma" element={<ErrorBoundary><Merma /></ErrorBoundary>} />
               <Route path="/configuracion" element={<ErrorBoundary><Configuracion /></ErrorBoundary>} />
             </>
           )}
+          <Route path="/entrantes" element={<ErrorBoundary><Entrantes /></ErrorBoundary>} />
+          <Route path="/merma" element={<ErrorBoundary><Merma /></ErrorBoundary>} />
           <Route path="/ventas" element={<ErrorBoundary><Ventas /></ErrorBoundary>} />
           {restricted && <Route path="*" element={<Navigate to="/ventas" replace />} />}
         </Routes>

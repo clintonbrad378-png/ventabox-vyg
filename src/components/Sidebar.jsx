@@ -27,6 +27,8 @@ const linksGerente = [
 
 const linksDependiente = [
   { to: "/ventas", label: "Ventas", icon: ShoppingCart },
+  { to: "/entrantes", label: "Entrantes", icon: PackagePlus },
+  { to: "/merma", label: "Mermas", icon: Archive },
 ];
 
 export default function Sidebar() {

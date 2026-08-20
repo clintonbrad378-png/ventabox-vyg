@@ -1,5 +1,6 @@
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tauri::State;
 use crate::database::Database;
 use crate::util::r2;
@@ -295,7 +296,7 @@ pub struct EntryInput {
 pub struct StoreEntryInput {
     pub product_id: i64,
     pub cantidad: f64,
-    pub precio_venta: f64,
+    pub precio_venta: Option<f64>,
     pub nuevo_costo: Option<f64>,
     pub stock_minimo: Option<f64>,
 }
@@ -304,24 +305,40 @@ pub struct StoreEntryInput {
 pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<String, String> {
     db.licencia.validar()?;
     let cantidad = r2(input.cantidad);
-    let precio_venta = r2(input.precio_venta);
+    let precio_venta = input.precio_venta.map(r2);
     let nuevo_costo = input.nuevo_costo.map(r2);
     let stock_minimo = input.stock_minimo.map(r2);
     if !(cantidad > 0.0) {
         return Err("La cantidad debe ser mayor a 0".to_string());
     }
-    if !(precio_venta > 0.0) {
-        return Err("El precio de venta debe ser mayor a 0".to_string());
+    if let Some(pv) = precio_venta {
+        if !(pv > 0.0) {
+            return Err("El precio de venta debe ser mayor a 0".to_string());
+        }
     }
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        let (nombre, um): (String, String) = conn.query_row(
-            "SELECT nombre, unidad_medida FROM products WHERE id=?1 AND activo=1",
+        let (nombre, um, costo_anterior, pv_actual): (String, String, f64, f64) = conn.query_row(
+            "SELECT p.nombre, p.unidad_medida, p.precio_unitario,
+                    COALESCE(si.precio_venta, p.precio_unitario)
+             FROM products p
+             LEFT JOIN store_inventory si ON si.product_id = p.id
+             WHERE p.id=?1 AND p.activo=1",
             rusqlite::params![input.product_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
+
+        let precio_venta = precio_venta.unwrap_or(pv_actual);
+        let pv_anterior = {
+            let exists: bool = conn.query_row(
+                "SELECT COUNT(*) FROM store_inventory WHERE product_id=?1",
+                rusqlite::params![input.product_id],
+                |row| row.get::<_, i64>(0),
+            ).unwrap_or(0) > 0;
+            if exists { Some(pv_actual) } else { None }
+        };
 
         if let Some(costo) = nuevo_costo {
             conn.execute(
@@ -355,12 +372,18 @@ pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<St
             ).map_err(|e| e.to_string())?;
         }
 
+        let data = json!({
+            "destino": "tienda",
+            "costo_anterior": costo_anterior,
+            "precio_venta_anterior": pv_anterior,
+        });
+
         conn.execute(
-            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-             VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, data, created_at)
+             VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 format!("Entraron {} {} de '{}' al inventario de tienda (P.Venta: ${:.2})", cantidad, um, nombre, precio_venta),
-                input.product_id, cantidad, um, now
+                input.product_id, cantidad, um, data.to_string(), now
             ],
         ).map_err(|e| e.to_string())?;
 
@@ -380,10 +403,10 @@ pub fn entrar_producto(db: State<Database>, input: EntryInput) -> Result<String,
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        let (nombre, um): (String, String) = conn.query_row(
-            "SELECT nombre, unidad_medida FROM products WHERE id=?1 AND activo=1",
+        let (nombre, um, costo_anterior): (String, String, f64) = conn.query_row(
+            "SELECT nombre, unidad_medida, precio_unitario FROM products WHERE id=?1 AND activo=1",
             rusqlite::params![input.product_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
 
         conn.execute(
@@ -398,12 +421,17 @@ pub fn entrar_producto(db: State<Database>, input: EntryInput) -> Result<String,
             ).map_err(|e| e.to_string())?;
         }
 
+        let data = json!({
+            "destino": "general",
+            "costo_anterior": costo_anterior,
+        });
+
         conn.execute(
-            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-             VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, data, created_at)
+             VALUES ('stock_entry', ?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 format!("Entraron {} {} de '{}' al inventario general", cantidad, um, nombre),
-                input.product_id, cantidad, um, now
+                input.product_id, cantidad, um, data.to_string(), now
             ],
         ).map_err(|e| e.to_string())?;
 

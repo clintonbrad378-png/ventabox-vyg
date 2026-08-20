@@ -312,6 +312,7 @@ impl Database {
             "ALTER TABLE store_inventory ADD COLUMN precio_venta REAL DEFAULT 0",
             "ALTER TABLE store_inventory ADD COLUMN unidad_medida TEXT DEFAULT 'Unidades'",
             "ALTER TABLE movements ADD COLUMN unidad_medida TEXT DEFAULT ''",
+            "ALTER TABLE movements ADD COLUMN data TEXT DEFAULT ''",
             "ALTER TABLE sales ADD COLUMN dependiente TEXT DEFAULT ''",
             "ALTER TABLE sale_items ADD COLUMN precio_costo REAL DEFAULT 0",
             "ALTER TABLE sale_items ADD COLUMN ganancia REAL DEFAULT 0",

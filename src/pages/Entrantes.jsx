@@ -4,6 +4,7 @@ import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search, Trash2 } from "
 import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
+import { useAuth } from "../context/AuthContext";
 import {
   Button, Input, Select, SectionCard,
 } from "../components/ui";
@@ -19,6 +20,8 @@ function parseWarehouseId(destino) {
 export default function Entrantes() {
   const { success, error } = useToast();
   const { t } = useLang();
+  const { modo } = useAuth();
+  const esDependiente = modo === "dependiente";
   const [productos, setProductos] = useState([]);
   const [almacenes, setAlmacenes] = useState([]);
   const [destino, setDestino] = useState("");
@@ -101,14 +104,21 @@ export default function Entrantes() {
       error(t("La cantidad debe ser mayor a 0"));
       return;
     }
-    if (esTienda && !precioVenta) {
-      error(t("Ingresa el precio de venta para la tienda"));
-      return;
+    let pv = null;
+    if (esTienda) {
+      if (esDependiente) {
+        pv = prod.precio_venta > 0 ? prod.precio_venta : null;
+      } else {
+        if (!precioVenta) {
+          error(t("Ingresa el precio de venta para la tienda"));
+          return;
+        }
+        pv = a2(parseNum(precioVenta));
+      }
     }
     setEntrando(true);
     try {
-      const costo = nuevoCosto ? a2(parseNum(nuevoCosto)) : null;
-      const pv = a2(parseNum(precioVenta));
+      const costo = esDependiente ? null : (nuevoCosto ? a2(parseNum(nuevoCosto)) : null);
       if (destino && destino !== DESTINO_TIENDA) {
         const warehouseId = parseWarehouseId(destino);
         if (!warehouseId) {
@@ -181,7 +191,7 @@ export default function Entrantes() {
           <p className="text-surface-500 text-sm mt-1">{t("Agrega stock a productos existentes")}</p>
         </div>
         <div className="flex gap-2">
-          {esDestinoEspecifico && (
+          {esDestinoEspecifico && !esDependiente && (
             <Button
               variant="outline"
               icon={Trash2}
@@ -264,7 +274,7 @@ export default function Entrantes() {
               onChange={(e) => setCantidad(e.target.value)}
               placeholder="0"
             />
-            {esTienda && (
+            {esTienda && !esDependiente && (
               <Input
                 label={t("Precio de Venta")}
                 type="number"
@@ -276,15 +286,17 @@ export default function Entrantes() {
                 required
               />
             )}
-            <Input
-              label={t("Nuevo Precio Costo (opcional)")}
-              type="number"
-              step="0.01"
-              min="0"
-              value={nuevoCosto}
-              onChange={(e) => setNuevoCosto(e.target.value)}
-              placeholder={t("Dejar vacío para mantener actual")}
-            />
+            {!esDependiente && (
+              <Input
+                label={t("Nuevo Precio Costo (opcional)")}
+                type="number"
+                step="0.01"
+                min="0"
+                value={nuevoCosto}
+                onChange={(e) => setNuevoCosto(e.target.value)}
+                placeholder={t("Dejar vacío para mantener actual")}
+              />
+            )}
             <Button
               onClick={handleEntrar}
               disabled={!productId || !cantidad || entrando}
@@ -338,7 +350,7 @@ export default function Entrantes() {
                           ${p.precio_venta != null ? p.precio_venta.toFixed(2) : "—"}
                         </Td>
                       )}
-                      {esDestinoEspecifico && (
+                      {esDestinoEspecifico && !esDependiente && (
                         <Td className="text-right">
                           <button
                             onClick={(e) => { e.stopPropagation(); descontinuar(p.id); }}
