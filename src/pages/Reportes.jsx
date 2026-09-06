@@ -1,16 +1,24 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FileText, Calendar, Sun, CalendarDays, Printer, Download, RefreshCw, Warehouse, Banknote, Smartphone } from "lucide-react";
+import { FileText, Calendar, Sun, CalendarDays, CalendarRange, Printer, Download, RefreshCw, Warehouse, Banknote, Smartphone, TrendingUp, PieChart as PieChartIcon } from "lucide-react";
+import {
+  Bar, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+  ComposedChart, Line, PieChart,
+} from "recharts";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
-import { Button, SectionCard, Badge, Modal, Select } from "../components/ui";
+import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
+import NegocioTopProductos from "./components/NegocioTopProductos";
+import { rellenarDias } from "./components/CadenaCharts";
 
 const tabs = [
   { key: "day", label: "Hoy", icon: Sun },
   { key: "week", label: "Esta Semana", icon: CalendarDays },
   { key: "month", label: "Este Mes", icon: Calendar },
+  { key: "year", label: "Este Año", icon: CalendarRange },
+  { key: "custom", label: "Personalizado", icon: Calendar },
 ];
 
 export default function Reportes() {
@@ -26,9 +34,13 @@ export default function Reportes() {
   const [printing, setPrinting] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
+  const [fechaDesde, setFechaDesde] = useState("");
+  const [fechaHasta, setFechaHasta] = useState("");
   const cargarToken = useRef(0);
 
-  const cargar = useCallback(async (p, cat, whId) => {
+  const hoy = new Date().toISOString().split("T")[0];
+
+  const cargar = useCallback(async (p, cat, whId, desde = "", hasta = "") => {
     const token = ++cargarToken.current;
     setLoading(true);
     try {
@@ -36,6 +48,10 @@ export default function Reportes() {
       const params = { periodo: p };
       if (cat) params.categoria = cat;
       if (whId) params.warehouse_id = parseInt(whId);
+      if (p === "custom" && desde && hasta) {
+        params.desde = desde;
+        params.hasta = hasta;
+      }
       const result = await invoke("obtener_reporte", { params });
       if (token === cargarToken.current) setData(result);
     } catch (e) {
@@ -50,7 +66,7 @@ export default function Reportes() {
     invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
   }, []);
 
-  useEffect(() => { cargar(periodo, categoria, warehouseId); }, [cargar, periodo, categoria, warehouseId]);
+  useEffect(() => { cargar(periodo, categoria, warehouseId, fechaDesde, fechaHasta); }, [cargar, periodo, categoria, warehouseId]);
 
   const handlePrint = () => {
     setPrinting(true);
@@ -68,10 +84,21 @@ export default function Reportes() {
     if (!data?.items) return;
     setExportando(true);
     try {
+      const rows = data.items.map(item => [
+        item.nombre,
+        item.unidad_medida || "—",
+        String(item.cantidad_vendida),
+        `$${item.total_recaudado.toFixed(2)}`,
+        `$${item.ganancia_neta.toFixed(2)}`,
+      ]);
+      rows.push(
+        [t("Gastos Operativos"), "", "", "", `-$${(data.gastos || 0).toFixed(2)}`],
+        [t("Mermas"), "", "", "", `-$${(data.mermas || 0).toFixed(2)}`],
+      );
       const path = await invoke("exportar_pdf", {
         input: {
           title: t("Reporte de Ventas"),
-          subtitle: `${t(currentTab?.label || periodo)} — ${new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}`,
+          subtitle: `${etiquetaPeriodo} — ${new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}`,
           columns: [
             { header: t("Producto"), align: "left", width: 0.3 },
             { header: t("Unidad"), align: "left", width: 0.15 },
@@ -79,14 +106,8 @@ export default function Reportes() {
             { header: t("Total"), align: "right", width: 0.2 },
             { header: t("Ganancia"), align: "right", width: 0.2 },
           ],
-          rows: data.items.map(item => [
-            item.nombre,
-            item.unidad_medida || "—",
-            String(item.cantidad_vendida),
-            `$${item.total_recaudado.toFixed(2)}`,
-            `$${item.ganancia_neta.toFixed(2)}`,
-          ]),
-          footer: [t("Totales"), "", "", `$${data.total_recaudado.toFixed(2)}`, `$${data.total_ganancia.toFixed(2)}`],
+          rows,
+          footer: [t("Ganancia Neta Real"), "", "", "", `$${(data.ganancia_neta_real ?? data.total_ganancia).toFixed(2)}`],
         },
       });
       success(t("PDF guardado en: {ruta}", { ruta: path }));
@@ -99,6 +120,47 @@ export default function Reportes() {
   }
 
   const currentTab = tabs.find(t => t.key === periodo);
+
+  const etiquetaPeriodo = periodo === "custom" && fechaDesde && fechaHasta
+    ? `${fechaDesde} — ${fechaHasta}`
+    : t(currentTab?.label || periodo);
+
+  // Evolución con días rellenos (continuidad en el gráfico).
+  const evolucionReporte = useMemo(() => {
+    if (!data?.evolucion?.length) return [];
+    const ini = data.evolucion[0].fecha;
+    const fin = data.evolucion[data.evolucion.length - 1].fecha;
+    return rellenarDias(ini, fin, data.evolucion.map((d) => ({
+      fecha: d.fecha, ventas: d.total, gastos: 0,
+      ganancia: d.ganancia, efectivo: 0, transferencia: 0,
+    })));
+  }, [data]);
+
+  const pagosReporte = useMemo(() => {
+    if (!data?.pago) return [];
+    return [
+      { tipo: t("Efectivo"), total: data.pago.total_efectivo_cobrado || 0, color: "#22c55e" },
+      { tipo: t("Transferencia"), total: data.pago.total_transferido || 0, color: "#3b82f6" },
+    ].filter((p) => p.total > 0);
+  }, [data, t]);
+
+  const CustomTooltip = ({ active, payload, label }) => {
+    if (active && payload && payload.length) {
+      return (
+        <div className="bg-surface-900 border border-surface-700 rounded-lg p-3 shadow-lg">
+          <p className="font-medium text-surface-50 mb-2">{label}</p>
+          {payload.map((entry, index) => (
+            <p key={index} className="flex items-center gap-2 text-sm" style={{ color: entry.color }}>
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.color }} />
+              <span className="text-surface-300">{entry.name}: </span>
+              <span className="font-mono font-semibold text-primary-500">${fmt2(entry.value)}</span>
+            </p>
+          ))}
+        </div>
+      );
+    }
+    return null;
+  };
 
   return (
     <div className="space-y-6 print-area h-[calc(100vh-120px)] flex flex-col">
@@ -153,6 +215,17 @@ export default function Reportes() {
           className="w-full sm:w-44"
         />
       </div>
+      {periodo === "custom" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-surface-400">{t("Desde:")}</span>
+          <Input type="date" value={fechaDesde} onChange={(e) => setFechaDesde(e.target.value)} max={hoy} className="w-40" />
+          <span className="text-sm text-surface-400">{t("Hasta:")}</span>
+          <Input type="date" value={fechaHasta} onChange={(e) => setFechaHasta(e.target.value)} max={hoy} className="w-40" />
+          <Button variant="outline" size="sm" onClick={() => cargar(periodo, categoria, warehouseId, fechaDesde, fechaHasta)} disabled={loading || !fechaDesde || !fechaHasta}>
+            {t("Aplicar")}
+          </Button>
+        </div>
+      )}
 
       <SectionCard className="flex flex-col flex-1 min-h-0" contentClassName="flex-1 min-h-0 flex flex-col p-6">
         {loading ? (
@@ -228,7 +301,7 @@ export default function Reportes() {
             <div className="mt-6 pt-6 border-t border-surface-700 grid grid-cols-1 md:grid-cols-3 gap-4 shrink-0">
               <div className="bg-surface-800/50 rounded-xl p-4 border border-surface-700">
                 <p className="text-surface-500 text-xs font-medium uppercase tracking-wider">{t("Período")}</p>
-                <p className="text-lg font-semibold text-surface-50 mt-1 capitalize">{t(currentTab?.label || periodo)}</p>
+                <p className="text-lg font-semibold text-surface-50 mt-1 capitalize">{etiquetaPeriodo}</p>
               </div>
               <div className="bg-primary-500/10 rounded-xl p-4 border border-primary-500/20">
                 <p className="text-primary-400 text-xs font-medium uppercase tracking-wider">{t("Total Recaudado")}</p>
@@ -237,6 +310,21 @@ export default function Reportes() {
               <div className="bg-success-500/10 rounded-xl p-4 border border-success-500/20">
                 <p className="text-success-400 text-xs font-medium uppercase tracking-wider">{t("Ganancia Neta")}</p>
                 <p className="text-2xl font-bold text-success-500 mt-1">${data.total_ganancia.toFixed(2)}</p>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4 shrink-0">
+              <div className="bg-surface-800/50 rounded-xl p-4 border border-surface-700">
+                <p className="text-surface-500 text-xs font-medium uppercase tracking-wider">{t("Gastos Operativos")}</p>
+                <p className="text-2xl font-bold text-warning-500 mt-1">${(data.gastos || 0).toFixed(2)}</p>
+              </div>
+              <div className="bg-surface-800/50 rounded-xl p-4 border border-surface-700">
+                <p className="text-surface-500 text-xs font-medium uppercase tracking-wider">{t("Mermas")}</p>
+                <p className="text-2xl font-bold text-danger-500 mt-1">${(data.mermas || 0).toFixed(2)}</p>
+              </div>
+              <div className="bg-success-500/10 rounded-xl p-4 border border-success-500/20">
+                <p className="text-success-400 text-xs font-medium uppercase tracking-wider">{t("Ganancia Neta Real")}</p>
+                <p className="text-2xl font-bold text-success-500 mt-1">${(data.ganancia_neta_real ?? data.total_ganancia).toFixed(2)}</p>
               </div>
             </div>
 
@@ -281,20 +369,70 @@ export default function Reportes() {
                 </div>
               </div>
             </div>
+
+            <div className="mt-6 pt-6 border-t border-surface-700 shrink-0 space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <SectionCard title={t("Evolución de Ventas")} icon={TrendingUp}>
+                  <div className="h-72">
+                    {evolucionReporte.length === 0 ? (
+                      <p className="text-center text-surface-500 text-sm py-8">{t("Sin datos para mostrar")}</p>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <ComposedChart data={evolucionReporte}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
+                          <XAxis dataKey="fecha" tick={{ fill: "#9ca3af", fontSize: 11 }} axisLine={{ stroke: "#374151" }} tickLine={{ stroke: "#374151" }} minTickGap={30} />
+                          <YAxis tick={{ fill: "#9ca3af", fontSize: 11 }} axisLine={{ stroke: "#374151" }} tickLine={{ stroke: "#374151" }} tickFormatter={(value) => `$${fmt2(value)}`} />
+                          <Tooltip content={<CustomTooltip />} />
+                          <Legend wrapperStyle={{ paddingTop: 10 }} formatter={(value) => value} />
+                          <Bar dataKey="ventas" name={t("Ventas")} fill="#22c55e" radius={[4, 4, 0, 0]} />
+                          <Line type="monotone" dataKey="ganancia" name={t("Ganancia")} stroke="#3b82f6" strokeWidth={3} dot={false} activeDot={{ r: 6 }} />
+                        </ComposedChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                </SectionCard>
+                <SectionCard title={t("Efectivo vs Transferencia")} icon={PieChartIcon}>
+                  <div className="h-72">
+                    {pagosReporte.length === 0 ? (
+                      <p className="text-center text-surface-500 text-sm py-8">{t("Sin datos para mostrar")}</p>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={pagosReporte}
+                            cx="50%" cy="50%" innerRadius={60} outerRadius={100} paddingAngle={2}
+                            dataKey="total" nameKey="tipo"
+                            label={({ tipo, percent }) => `${tipo} ${(percent * 100).toFixed(0)}%`}
+                            labelLine={false} stroke="#0d1117" strokeWidth={2}
+                          >
+                            {pagosReporte.map((entry, index) => (
+                              <Cell key={`cell-${index}`} fill={entry.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip content={<CustomTooltip />} formatter={(value) => [`$${fmt2(value)}`, t("Total")]} />
+                          <Legend layout="vertical" align="right" verticalAlign="middle" wrapperStyle={{ paddingRight: 20 }} formatter={(value) => value} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                </SectionCard>
+              </div>
+              <NegocioTopProductos items={data.top || []} />
+            </div>
           </>
         )}
       </SectionCard>
       <Modal
         isOpen={showPreview}
         onClose={() => setShowPreview(false)}
-        title={t("Vista previa - {periodo}", { periodo: t(currentTab?.label || periodo) })}
+        title={t("Vista previa - {periodo}", { periodo: etiquetaPeriodo })}
         size="xl"
       >
         {data && (
           <div className="print-area">
             <div className="mb-6 text-center">
               <h2 className="text-xl font-bold text-surface-50">{t("Reporte de Ventas")}</h2>
-              <p className="text-surface-400 text-sm capitalize">{t(currentTab?.label || periodo)}</p>
+              <p className="text-surface-400 text-sm capitalize">{etiquetaPeriodo}</p>
             </div>
             <table className="w-full text-sm">
               <thead>

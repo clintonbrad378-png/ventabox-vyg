@@ -62,13 +62,14 @@ export default function Merma() {
           title: t("Registro de Mermas"),
           subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
           columns: [
-            { header: t("Producto"), align: "left", width: 0.2 },
-            { header: t("Cantidad"), align: "right", width: 0.12 },
-            { header: t("P. Costo"), align: "right", width: 0.14 },
-            { header: t("Total"), align: "right", width: 0.14 },
-            { header: t("Destino"), align: "left", width: 0.16 },
-            { header: t("Origen"), align: "left", width: 0.1 },
-            { header: t("Fecha"), align: "left", width: 0.14 },
+            { header: t("Producto"), align: "left", width: 0.18 },
+            { header: t("Cantidad"), align: "right", width: 0.1 },
+            { header: t("P. Costo"), align: "right", width: 0.12 },
+            { header: t("Total"), align: "right", width: 0.12 },
+            { header: t("Destino"), align: "left", width: 0.14 },
+            { header: t("Origen"), align: "left", width: 0.08 },
+            { header: t("Incluir"), align: "center", width: 0.08 },
+            { header: t("Fecha"), align: "left", width: 0.18 },
           ],
           rows: mermasFiltradas.map(m => [
             m.nombre,
@@ -77,6 +78,7 @@ export default function Merma() {
             `$${(m.cantidad * m.precio_costo).toFixed(2)}`,
             m.destino || "—",
             m.tipo_origen === "general" ? t("General") : t("Tienda"),
+            m.incluir_en_calculo === 1 ? "Sí" : "No",
             m.created_at,
           ]),
           footer: [
@@ -84,7 +86,7 @@ export default function Merma() {
             mermasFiltradas.reduce((s, m) => s + m.cantidad, 0).toFixed(2),
             "",
             `$${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}`,
-            "", "", "",
+            "", "", "", "",
           ],
         },
       });
@@ -98,7 +100,7 @@ export default function Merma() {
   }
 
   async function abrirRegistrar() {
-    setForm({ product_id: "", cantidad: "", destino: "" });
+    setForm({ product_id: "", cantidad: "", destino: "", incluir_en_calculo: 1 });
     setTipoOrigen("tienda");
     await cargarProductos("tienda");
     setShowModal(true);
@@ -142,6 +144,7 @@ export default function Merma() {
           cantidad: cant,
           destino: form.destino.trim() || null,
           tipo_origen: tipoOrigen,
+          incluir_en_calculo: form.incluir_en_calculo || 1,
         },
       });
       success(t("Merma registrada correctamente"));
@@ -229,6 +232,7 @@ export default function Merma() {
                   <Th className="text-right">{t("Total")}</Th>
                   <Th>{t("Destino")}</Th>
                   <Th>{t("Origen")}</Th>
+                  <Th>{t("Incluir")}</Th>
                   <Th>{t("Fecha")}</Th>
                 </TableRow>
               </TableHeader>
@@ -244,6 +248,16 @@ export default function Merma() {
                       <Badge variant={m.tipo_origen === "general" ? "primary" : "secondary"} size="sm">
                         {m.tipo_origen === "general" ? t("General") : t("Tienda")}
                       </Badge>
+                    </Td>
+                    <Td>
+                      <label className="flex items-center justify-center">
+                        <input
+                          type="checkbox"
+                          checked={m.incluir_en_calculo === 1}
+                          onChange={(e) => invoke("toggle_incluir_en_calculo_merma", { id: m.id, valor: e.target.checked ? 1 : 0 }).then(() => cargar()).catch(() => {})}
+                          className="accent-primary-500 w-4 h-4 cursor-pointer"
+                        />
+                      </label>
                     </Td>
                     <Td className="text-surface-500 text-xs">{m.created_at}</Td>
                   </TableRow>
@@ -305,6 +319,7 @@ export default function Merma() {
                 <th className="text-right py-2 text-surface-400 font-medium">{t("Total")}</th>
                 <th className="text-left py-2 text-surface-400 font-medium">{t("Destino")}</th>
                 <th className="text-left py-2 text-surface-400 font-medium">{t("Origen")}</th>
+                <th className="text-center py-2 text-surface-400 font-medium">{t("Incluir")}</th>
                 <th className="text-left py-2 text-surface-400 font-medium">{t("Fecha")}</th>
               </tr>
             </thead>
@@ -317,6 +332,7 @@ export default function Merma() {
                   <td className="py-2 text-right text-primary-500 font-mono">${(m.cantidad * m.precio_costo).toFixed(2)}</td>
                   <td className="py-2 text-surface-500">{m.destino || "—"}</td>
                   <td className="py-2 text-surface-500">{m.tipo_origen === "general" ? t("General") : t("Tienda")}</td>
+                  <td className="py-2 text-center">{m.incluir_en_calculo === 1 ? "✓" : "✗"}</td>
                   <td className="py-2 text-surface-500 text-xs">{m.created_at}</td>
                 </tr>
               ))}
@@ -326,7 +342,7 @@ export default function Merma() {
                 <td colSpan={2} className="py-3 text-right">{t("Totales")}</td>
                 <td></td>
                 <td className="py-3 text-right text-primary-500 font-mono">${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}</td>
-                <td colSpan={3}></td>
+                <td colSpan={4}></td>
               </tr>
             </tfoot>
           </table>
@@ -381,6 +397,15 @@ export default function Merma() {
             onChange={(e) => setForm({ ...form, destino: e.target.value })}
             placeholder={t("Ej: Desperdicio, Caducado, Rotura...")}
           />
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.incluir_en_calculo === 1}
+              onChange={(e) => setForm({ ...form, incluir_en_calculo: e.target.checked ? 1 : 0 })}
+              className="accent-primary-500 w-4 h-4"
+            />
+            <span className="text-sm text-surface-300">{t("Incluir en cálculo de gastos")}</span>
+          </label>
           <p className="text-xs text-surface-500">
             {t("Solo se contabiliza el precio de costo en esta operación.")}
           </p>

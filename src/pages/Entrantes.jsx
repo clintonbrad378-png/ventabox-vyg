@@ -11,9 +11,16 @@ import {
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 const DESTINO_TIENDA = "__tienda__";
+const PREFIJO_NEGOCIO = "__negocio_";
 
 function parseWarehouseId(destino) {
   const n = Number(destino);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function parseNegocioId(destino) {
+  if (typeof destino !== "string" || !destino.startsWith(PREFIJO_NEGOCIO) || !destino.endsWith("__")) return null;
+  const n = Number(destino.slice(PREFIJO_NEGOCIO.length, -2));
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
@@ -24,6 +31,8 @@ export default function Entrantes() {
   const esDependiente = modo === "dependiente";
   const [productos, setProductos] = useState([]);
   const [almacenes, setAlmacenes] = useState([]);
+  const [negocios, setNegocios] = useState([]);
+  const [catalogo, setCatalogo] = useState([]);
   const [destino, setDestino] = useState("");
   const [productId, setProductId] = useState("");
   const [cantidad, setCantidad] = useState("");
@@ -34,6 +43,9 @@ export default function Entrantes() {
   const [entrando, setEntrando] = useState(false);
   const cargarToken = useRef(0);
   const esTienda = destino === DESTINO_TIENDA;
+  const negocioId = parseNegocioId(destino);
+  const esNegocio = negocioId !== null;
+  const negocioActual = negocios.find((n) => n.id === negocioId) || null;
   const esDestinoEspecifico = destino !== "";
 
   const cargar = useCallback(async () => {
@@ -41,7 +53,26 @@ export default function Entrantes() {
     setLoading(true);
     try {
       let items;
-      if (destino && destino !== DESTINO_TIENDA) {
+      const negId = parseNegocioId(destino);
+      if (negId) {
+        // Inventario del negocio para la tabla + catálogo completo para el picker
+        // (el entrante puede ser un producto nuevo en ese negocio).
+        const [inv, cat] = await Promise.all([
+          invoke("listar_inventario_negocio", { negocioId: negId }),
+          invoke("listar_productos"),
+        ]);
+        if (token !== cargarToken.current) return;
+        setCatalogo(cat || []);
+        items = (inv || []).map(i => ({
+          id: i.product_id,
+          nombre: i.nombre,
+          categoria: i.categoria,
+          cantidad_general: i.cantidad,
+          unidad_medida: i.unidad_medida,
+          precio_unitario: i.precio_costo,
+          precio_venta: i.precio_venta,
+        }));
+      } else if (destino && destino !== DESTINO_TIENDA) {
         items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(destino) });
         items = items.map(i => ({
           id: i.product_id,
@@ -66,6 +97,7 @@ export default function Entrantes() {
         items = await invoke("listar_productos");
       }
       if (token === cargarToken.current) {
+        if (!negId) setCatalogo([]);
         setProductos(items);
       }
     } catch (e) {

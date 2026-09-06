@@ -14,3 +14,5 @@ pub mod waste;
 pub mod import;
 pub mod qr_image;
 pub mod sync;
+pub mod expenses;
+pub mod cadena;

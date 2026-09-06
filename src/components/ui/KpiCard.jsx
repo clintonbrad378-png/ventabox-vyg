@@ -9,9 +9,10 @@ const variants = {
   neutral: { border: "border-surface-600", iconBg: "bg-surface-700", iconColor: "text-surface-400" },
 };
 
-export default function KpiCard({ icon: Icon, label, value, variant = "info", disabled = false, trend, format = "currency" }) {
+export default function KpiCard({ icon: Icon, label, value, variant = "info", disabled = false, trend, format = "currency", size = "md" }) {
   const s = variants[variant];
   const { t } = useLang();
+  const lg = size === "lg";
 
   function formatted() {
     if (typeof value !== "number") return value;
@@ -21,21 +22,23 @@ export default function KpiCard({ icon: Icon, label, value, variant = "info", di
   
   return (
     <div
-      className={`relative rounded-2xl border-l-4 p-5 transition-colors duration-200 ${
+      className={`relative rounded-2xl border-l-4 transition-colors duration-200 ${
         s.border
-      } ${disabled ? "opacity-60" : ""} bg-surface-800/50 border-surface-700 shadow-sm`}
+      } ${disabled ? "opacity-60" : ""} bg-surface-800/50 border-surface-700 shadow-sm ${
+        lg ? "p-6" : "p-5"
+      }`}
     >
       <div className="flex items-start justify-between gap-4">
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-2">
-            <div className={`p-2 rounded-xl ${s.iconBg} ${s.iconColor} flex-shrink-0`}>
-              <Icon className="w-5 h-5" strokeWidth={1.8} />
+          <div className={`flex items-center gap-3 ${lg ? "mb-3" : "mb-2"}`}>
+            <div className={`rounded-xl ${s.iconBg} ${s.iconColor} flex-shrink-0 ${lg ? "p-3" : "p-2"}`}>
+              <Icon className={lg ? "w-6 h-6" : "w-5 h-5"} strokeWidth={1.8} />
             </div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-surface-500 dark:text-surface-400 truncate">
+            <span className={`font-semibold uppercase tracking-wider text-surface-500 dark:text-surface-400 truncate ${lg ? "text-sm" : "text-xs"}`}>
               {label}
             </span>
           </div>
-          <p className="text-2xl font-bold font-mono text-surface-50 dark:text-surface-100 tabular-nums">
+          <p className={`font-bold font-mono text-surface-50 dark:text-surface-100 tabular-nums ${lg ? "text-3xl" : "text-2xl"}`}>
             {formatted()}
           </p>
           {trend && (

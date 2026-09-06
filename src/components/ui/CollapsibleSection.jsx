@@ -1,0 +1,44 @@
+import { useState } from "react";
+import { ChevronDown } from "lucide-react";
+
+// Tarjeta desplegable: agrupa un bloque dentro de una sección
+// (p. ej. todo lo del negocio principal separado del resto).
+export default function CollapsibleSection({
+  title,
+  icon: Icon,
+  badge = null,
+  defaultOpen = true,
+  action = null,
+  className = "",
+  contentClassName = "p-6",
+  children,
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+
+  return (
+    <div className={`rounded-2xl bg-surface-800/50 border border-surface-700 shadow-sm ${className}`}>
+      <div className="flex items-center justify-between px-6 py-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-2 min-w-0 flex-1 text-left"
+          aria-expanded={open}
+        >
+          {Icon && <Icon className="w-5 h-5 text-primary-500 shrink-0" />}
+          {title && <h3 className="text-sm font-semibold text-surface-100 truncate">{title}</h3>}
+          {badge}
+          <ChevronDown
+            size={16}
+            className={`text-surface-500 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+          />
+        </button>
+        {action}
+      </div>
+      {open && (
+        <div className={`${contentClassName} pt-0`}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}

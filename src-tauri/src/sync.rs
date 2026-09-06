@@ -18,7 +18,7 @@ const CONFIG_KEY_ENABLED: &str = "sync_enabled";
 const CONFIG_KEY_INTERVAL: &str = "sync_interval_secs";
 
 /// Tablas que se actualizan con upsert (idempotente, nunca se borra histórico).
-const UPSERT_TABLES: [&str; 7] = [
+const UPSERT_TABLES: [&str; 8] = [
     "products",
     "movements",
     "sales",
@@ -26,6 +26,7 @@ const UPSERT_TABLES: [&str; 7] = [
     "day_closures",
     "warehouses",
     "waste",
+    "business_expenses",
 ];
 
 /// Tablas pequeñas que se reemplazan completas para reflejar borrados locales.
@@ -230,6 +231,7 @@ impl SyncManager {
             "warehouses" => "SELECT id, nombre, created_at FROM warehouses",
             "warehouse_inventory" => "SELECT id, warehouse_id, product_id, cantidad, created_at, updated_at FROM warehouse_inventory",
             "waste" => "SELECT id, product_id, cantidad, precio_costo, COALESCE(destino,'') AS destino, COALESCE(tipo_origen,'') AS tipo_origen, created_at FROM waste",
+            "business_expenses" => "SELECT id, tipo, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, activo, incluir_en_calculo, created_at, updated_at FROM business_expenses",
             _ => return Err("tabla desconocida".to_string()),
         };
 
@@ -255,7 +257,7 @@ impl SyncManager {
         Ok(out)
     }
 
-    /// Borra el historial (ventas, mermas, movimientos y cierres de día) en el
+    /// Borra el historial (ventas, mermas, movimientos, gastos y cierres de día) en el
     /// rango `[desde, hasta)` (fechas `YYYY-MM-DD`) en la nube y en la BD local.
     /// La nube se limpia PRIMERO: solo si todas las tablas se borraron bien se
     /// toca la local, así la siguiente sincronización no vuelve a subir el
@@ -283,6 +285,7 @@ impl SyncManager {
         nube_total += api.delete_all("sales", &filtro_fecha)?;
         nube_total += api.delete_all("movements", &filtro_fecha)?;
         nube_total += api.delete_all("waste", &filtro_fecha)?;
+        nube_total += api.delete_all("business_expenses", &filtro_fecha)?;
         nube_total += api.delete_all(
             "day_closures",
             &format!("?fecha=gte.{}&fecha=lt.{}", desde, hasta),
@@ -290,24 +293,24 @@ impl SyncManager {
 
         let conn = Connection::open(&self.inner.db_path).map_err(|e| e.to_string())?;
         let _ = conn.busy_timeout(Duration::from_secs(10));
-        let (items, sales, movements, waste, closures) =
+        let (items, sales, movements, waste, expenses, closures) =
             borrar_historial_local(&conn, desde, hasta)?;
 
         Ok(format!(
-            "Historial limpiado: {} registros en la nube y {} en la app ({} ventas, {} movimientos, {} mermas, {} cierres de día)",
-            nube_total, items + sales + movements + waste + closures, sales, movements, waste, closures
+            "Historial limpiado: {} registros en la nube y {} en la app ({} ventas, {} movimientos, {} mermas, {} gastos, {} cierres de día)",
+            nube_total, items + sales + movements + waste + expenses + closures, sales, movements, waste, expenses, closures
         ))
     }
 }
 
 /// Borra el historial local en el rango `[desde, hasta)` y devuelve cuántas
-/// filas se quitaron de `sale_items`, `sales`, `movements`, `waste` y
+/// filas se quitaron de `sale_items`, `sales`, `movements`, `waste`, `business_expenses` y
 /// `day_closures` (en ese orden).
 fn borrar_historial_local(
     conn: &Connection,
     desde: &str,
     hasta: &str,
-) -> Result<(usize, usize, usize, usize, usize), String> {
+) -> Result<(usize, usize, usize, usize, usize, usize), String> {
     fn del(conn: &Connection, sql: &str, desde: &str, hasta: &str) -> Result<usize, String> {
         conn.execute(sql, params![desde, hasta]).map_err(|e| e.to_string())
     }
@@ -332,12 +335,17 @@ fn borrar_historial_local(
         "DELETE FROM waste WHERE created_at >= ?1 AND created_at < ?2",
         desde, hasta,
     )?;
+    let expenses = del(
+        conn,
+        "DELETE FROM business_expenses WHERE created_at >= ?1 AND created_at < ?2",
+        desde, hasta,
+    )?;
     let closures = del(
         conn,
         "DELETE FROM day_closures WHERE fecha >= ?1 AND fecha < ?2",
         desde, hasta,
     )?;
-    Ok((items, sales, movements, waste, closures))
+    Ok((items, sales, movements, waste, expenses, closures))
 }
 
 /// Extrae el total EXACTO de filas afectadas del header `Content-Range` de

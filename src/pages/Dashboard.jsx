@@ -1,12 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart, AlertTriangle,
+  Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart, AlertTriangle, Wallet,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
-import { Button, KpiCard, SectionCard, Modal } from "../components/ui";
+import { Button, KpiCard, SectionCard, Modal, CollapsibleSection } from "../components/ui";
 
 const tipoLabels = {
   create: "Creación", edit: "Edición", delete: "Eliminación",
@@ -142,18 +142,22 @@ export default function Dashboard() {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [closingDay, setClosingDay] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [gananciaNetaHoy, setGananciaNetaHoy] = useState(null);
+  const [kpiPrincipal, setKpiPrincipal] = useState(null);
 
   const cargarTodo = useCallback(async () => {
     setLoading(true);
     try {
-      const [dash, movs, ventasHoy] = await Promise.all([
+      const [dash, movs, ventasHoy, dashCadena] = await Promise.all([
         invoke("obtener_dashboard"),
         invoke("listar_movimientos"),
         invoke("listar_ventas_hoy"),
+        invoke("obtener_dashboard_cadena"),
       ]);
       setData(dash);
       setMovements(movs.slice(0, 6));
       setTodaySales(dash.dia_cerrado ? [] : ventasHoy);
+      setKpiPrincipal((dashCadena?.negocios || []).find((n) => n.negocio_id === 0) || null);
     } catch (e) {
       error(String(e));
     } finally {
@@ -200,7 +204,7 @@ export default function Dashboard() {
     return (
       <div className="space-y-6 animate-pulse">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[1,2,3,4,5,6].map(i => (
+          {[1,2].map(i => (
             <div key={i} className="h-28 bg-surface-800/50 rounded-2xl border border-surface-700" />
           ))}
         </div>
@@ -212,13 +216,11 @@ export default function Dashboard() {
     );
   }
 
+  // Solo lo del almacén general: lo de tienda vive en la sección del negocio principal.
   const kpis = [
     { key: "valor_inventario_general", label: t("Valor Inventario General"), icon: Package, variant: "info" },
-    { key: "valor_inventario_tienda", label: t("Valor Inventario Tienda"), icon: Store, variant: "info" },
+    { key: "productos_almacen", label: t("Productos en Almacén"), icon: Package, variant: "info", format: "number" },
     { key: "bajo_stock_general", label: t("Stock Bajo (Gral)"), icon: AlertTriangle, variant: "danger" },
-    { key: "bajo_stock_tienda", label: t("Stock Bajo (Tienda)"), icon: AlertTriangle, variant: "danger" },
-    { key: "vendido_hoy", label: t("Vendido Hoy"), icon: DollarSign, variant: "success", disabled: data?.dia_cerrado },
-    { key: "ganancias_hoy", label: t("Ganancias de Hoy"), icon: TrendingUp, variant: "success", disabled: data?.dia_cerrado },
   ];
 
   return (
@@ -261,23 +263,39 @@ export default function Dashboard() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {kpis.map((k) => {
-          const isSales = k.key === "vendido_hoy" || k.key === "ganancias_hoy";
-          const isBajoStock = k.key === "bajo_stock_general" || k.key === "bajo_stock_tienda";
-          const valor = isSales && data?.dia_cerrado ? 0 : (data?.[k.key] || 0);
-          return (
-            <KpiCard
-              key={k.key}
-              icon={k.icon}
-              label={k.label}
-              value={valor}
-              variant={k.variant}
-              disabled={k.disabled}
-              format={isBajoStock ? "number" : "currency"}
-            />
-          );
-        })}
+        {kpis.map((k) => (
+          <KpiCard
+            key={k.key}
+            icon={k.icon}
+            label={k.label}
+            value={data?.[k.key] || 0}
+            variant={k.variant}
+            format={k.format || "currency"}
+          />
+        ))}
       </div>
+
+      {kpiPrincipal && (
+        <CollapsibleSection
+          title={kpiPrincipal.nombre || t("Tienda principal")}
+          icon={Store}
+          defaultOpen={true}
+          badge={<span className="text-[10px] px-1.5 py-0.5 rounded bg-primary-500/20 text-primary-400 font-medium">{t("Principal")}</span>}
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <KpiCard icon={DollarSign} label={t("Ventas Hoy")} value={kpiPrincipal.ventas_hoy} variant="success" format="currency" />
+            <KpiCard icon={TrendingUp} label={t("Ganancia Hoy")} value={kpiPrincipal.ganancia_hoy} variant="success" format="currency" />
+            <KpiCard icon={Wallet} label={t("Gastos Mes")} value={kpiPrincipal.gastos_mes} variant="warning" format="currency" />
+            <KpiCard icon={Wallet} label={t("Ganancia Neta Mes")} value={kpiPrincipal.ganancia_neta_mes} variant={kpiPrincipal.ganancia_neta_mes >= 0 ? "success" : "danger"} format="currency" />
+            <KpiCard icon={Package} label={t("Valor Inv. Costo")} value={kpiPrincipal.valor_inventario_costo ?? 0} variant="info" format="currency" />
+            <KpiCard icon={Package} label={t("Valor Inv. Venta")} value={kpiPrincipal.valor_inventario_venta ?? kpiPrincipal.valor_inventario} variant="info" format="currency" />
+            <KpiCard icon={TrendingUp} label={t("Ganancia Bruta Potencial")} value={kpiPrincipal.ganancia_bruta_potencial ?? 0} variant={(kpiPrincipal.ganancia_bruta_potencial ?? 0) >= 0 ? "success" : "danger"} format="currency" />
+            <KpiCard icon={Wallet} label={t("Ganancia Neta Potencial")} value={kpiPrincipal.ganancia_neta_potencial_mes ?? 0} variant={(kpiPrincipal.ganancia_neta_potencial_mes ?? 0) >= 0 ? "success" : "danger"} format="currency" />
+            <KpiCard icon={Package} label={t("Productos")} value={kpiPrincipal.num_productos ?? 0} variant="info" format="number" />
+            <KpiCard icon={AlertTriangle} label={t("Bajo Stock")} value={kpiPrincipal.productos_bajo_stock} variant="danger" format="number" />
+          </div>
+        </CollapsibleSection>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <SectionCard title={t("Ventas de Hoy")} icon={ShoppingCart}>

@@ -7,6 +7,7 @@ use crate::database::Database;
 pub struct DashboardData {
     pub valor_inventario_general: f64,
     pub valor_inventario_tienda: f64,
+    pub productos_almacen: i64,
     pub vendido_hoy: f64,
     pub ganancias_hoy: f64,
     pub dia_cerrado: bool,
@@ -154,9 +155,17 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
     .filter_map(|r| r.ok())
     .collect();
 
+    // Cantidad de productos con stock en el almacén general.
+    let productos_almacen: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM products WHERE activo = 1 AND cantidad_general > 0",
+        [],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+
     Ok(DashboardData {
         valor_inventario_general,
         valor_inventario_tienda,
+        productos_almacen,
         vendido_hoy,
         ganancias_hoy,
         dia_cerrado,

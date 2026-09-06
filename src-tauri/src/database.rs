@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 10] = [
+const EXPECTED_TABLES: [&str; 18] = [
     "products",
     "store_inventory",
     "movements",
@@ -15,6 +15,14 @@ const EXPECTED_TABLES: [&str; 10] = [
     "warehouse_inventory",
     "app_config",
     "waste",
+    "business_expenses",
+    "negocios",
+    "negocio_inventory",
+    "negocio_sales",
+    "negocio_sale_items",
+    "negocio_gastos",
+    "negocio_mermas",
+    "negocio_config",
 ];
 
 enum DatabaseHealth {
@@ -124,6 +132,7 @@ impl Database {
                     precio_costo REAL NOT NULL,
                     destino TEXT NOT NULL DEFAULT '',
                     tipo_origen TEXT NOT NULL DEFAULT 'tienda',
+                    incluir_en_calculo INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 )"
             ).map_err(|e| {
@@ -133,6 +142,138 @@ impl Database {
                     Some(format!("Failed to create waste table: {}", e)),
                 )
             })?;
+        } else {
+            // Ensure incluir_en_calculo column exists in existing waste table
+            let has_include_col: bool = conn
+                .prepare("PRAGMA table_info(waste)")
+                .and_then(|mut stmt| {
+                    let rows = stmt.query_map([], |row| {
+                        let name: String = row.get(1)?;
+                        Ok(name)
+                    })?;
+                    let mut found = false;
+                    for r in rows {
+                        if let Ok(name) = r {
+                            if name == "incluir_en_calculo" {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(found)
+                })
+                .unwrap_or(false);
+            if !has_include_col {
+                conn.execute(
+                    "ALTER TABLE waste ADD COLUMN incluir_en_calculo INTEGER NOT NULL DEFAULT 1",
+                    [],
+                ).ok();
+            }
+        }
+
+        // Ensure business_expenses table exists
+        let has_business_expenses: bool = conn
+            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='business_expenses'")
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+            .map(|count| count > 0)
+            .unwrap_or(false);
+        if !has_business_expenses {
+            conn.execute_batch(
+                "CREATE TABLE business_expenses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tipo TEXT NOT NULL,
+                    categoria TEXT NOT NULL,
+                    descripcion TEXT DEFAULT '',
+                    monto REAL NOT NULL,
+                    fecha TEXT NOT NULL,
+                    fecha_fin TEXT,
+                    frecuencia TEXT,
+                    activo INTEGER NOT NULL DEFAULT 1,
+                    incluir_en_calculo INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_business_expenses_fecha ON business_expenses(fecha);
+                CREATE INDEX IF NOT EXISTS idx_business_expenses_tipo ON business_expenses(tipo);
+                CREATE INDEX IF NOT EXISTS idx_business_expenses_categoria ON business_expenses(categoria);"
+            ).map_err(|e| {
+                eprintln!("Failed to create business_expenses table: {}", e);
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                    Some(format!("Failed to create business_expenses table: {}", e)),
+                )
+            })?;
+        }
+
+        // Ensure negocios tables exist (for databases created before Mi Cadena)
+        // Debe correr ANTES de check_database
+        for table_sql in [
+            "CREATE TABLE IF NOT EXISTS negocios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE,
+                descripcion TEXT NOT NULL DEFAULT '',
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS negocio_inventory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL DEFAULT 0,
+                precio_venta REAL NOT NULL DEFAULT 0,
+                stock_minimo REAL NOT NULL DEFAULT 0,
+                unidad_medida TEXT DEFAULT 'Unidades',
+                updated_at TEXT NOT NULL,
+                UNIQUE(negocio_id, product_id)
+            )",
+            "CREATE TABLE IF NOT EXISTS negocio_sales (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                total REAL NOT NULL,
+                dependiente TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                modo_pago TEXT NOT NULL DEFAULT 'efectivo',
+                monto_transferencia REAL NOT NULL DEFAULT 0,
+                monto_efectivo REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS negocio_sale_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_sale_id INTEGER NOT NULL REFERENCES negocio_sales(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_unitario REAL NOT NULL,
+                subtotal REAL NOT NULL,
+                precio_costo REAL NOT NULL DEFAULT 0,
+                ganancia REAL NOT NULL DEFAULT 0
+            )",
+            "CREATE TABLE IF NOT EXISTS negocio_gastos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                categoria TEXT NOT NULL DEFAULT 'General',
+                descripcion TEXT NOT NULL DEFAULT '',
+                monto REAL NOT NULL,
+                fecha TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS negocio_mermas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_costo REAL NOT NULL DEFAULT 0,
+                precio_venta REAL NOT NULL DEFAULT 0,
+                destino TEXT NOT NULL DEFAULT '',
+                gasto_id INTEGER,
+                created_at TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS negocio_config (
+                negocio_id INTEGER PRIMARY KEY REFERENCES negocios(id) ON DELETE CASCADE,
+                limite_transferencia REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )",
+        ] {
+            conn.execute(table_sql, []).ok();
         }
 
         match Self::check_database(&conn) {
@@ -294,7 +435,94 @@ impl Database {
                 precio_costo REAL NOT NULL,
                 destino TEXT NOT NULL DEFAULT '',
                 tipo_origen TEXT NOT NULL DEFAULT 'tienda',
+                incluir_en_calculo INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS business_expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tipo TEXT NOT NULL,
+                categoria TEXT NOT NULL,
+                descripcion TEXT DEFAULT '',
+                monto REAL NOT NULL,
+                fecha TEXT NOT NULL,
+                fecha_fin TEXT,
+                frecuencia TEXT,
+                activo INTEGER NOT NULL DEFAULT 1,
+                incluir_en_calculo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS negocios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE,
+                descripcion TEXT NOT NULL DEFAULT '',
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS negocio_inventory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL DEFAULT 0,
+                precio_venta REAL NOT NULL DEFAULT 0,
+                stock_minimo REAL NOT NULL DEFAULT 0,
+                unidad_medida TEXT DEFAULT 'Unidades',
+                updated_at TEXT NOT NULL,
+                UNIQUE(negocio_id, product_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS negocio_sales (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                total REAL NOT NULL,
+                dependiente TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                modo_pago TEXT NOT NULL DEFAULT 'efectivo',
+                monto_transferencia REAL NOT NULL DEFAULT 0,
+                monto_efectivo REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS negocio_sale_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_sale_id INTEGER NOT NULL REFERENCES negocio_sales(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_unitario REAL NOT NULL,
+                subtotal REAL NOT NULL,
+                precio_costo REAL NOT NULL DEFAULT 0,
+                ganancia REAL NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS negocio_gastos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                categoria TEXT NOT NULL DEFAULT 'General',
+                descripcion TEXT NOT NULL DEFAULT '',
+                monto REAL NOT NULL,
+                fecha TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS negocio_mermas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                negocio_id INTEGER NOT NULL REFERENCES negocios(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_costo REAL NOT NULL DEFAULT 0,
+                precio_venta REAL NOT NULL DEFAULT 0,
+                destino TEXT NOT NULL DEFAULT '',
+                gasto_id INTEGER,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS negocio_config (
+                negocio_id INTEGER PRIMARY KEY REFERENCES negocios(id) ON DELETE CASCADE,
+                limite_transferencia REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
             );
         ")?;
         Ok(())
@@ -322,6 +550,10 @@ impl Database {
             "ALTER TABLE sales ADD COLUMN modo_pago TEXT DEFAULT 'efectivo'",
             "ALTER TABLE sales ADD COLUMN monto_transferencia REAL DEFAULT 0",
             "ALTER TABLE sales ADD COLUMN monto_efectivo REAL DEFAULT 0",
+            "ALTER TABLE waste ADD COLUMN incluir_en_calculo INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE negocio_sales ADD COLUMN modo_pago TEXT NOT NULL DEFAULT 'efectivo'",
+            "ALTER TABLE negocio_sales ADD COLUMN monto_transferencia REAL NOT NULL DEFAULT 0",
+            "ALTER TABLE negocio_sales ADD COLUMN monto_efectivo REAL NOT NULL DEFAULT 0",
         ];
         for m in &migrations {
             if let Err(e) = conn.execute(m, []) {
@@ -378,10 +610,25 @@ impl Database {
                  WHERE id NOT IN (
                      SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
                  );
-                 CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_inventory_uniq
-                 ON warehouse_inventory (warehouse_id, product_id);"
+CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_inventory_uniq
+                  ON warehouse_inventory (warehouse_id, product_id);"
             ) {
                 eprintln!("Migración warehouse_inventory UNIQUE falló: {}", e);
+            }
+        }
+
+        // Indexes for business_expenses
+        let has_expense_idx: i64 = conn
+            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_business_expenses_fecha'")
+            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+            .unwrap_or(0);
+        if has_expense_idx == 0 {
+            if let Err(e) = conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_business_expenses_fecha ON business_expenses(fecha);
+                 CREATE INDEX IF NOT EXISTS idx_business_expenses_tipo ON business_expenses(tipo);
+                 CREATE INDEX IF NOT EXISTS idx_business_expenses_categoria ON business_expenses(categoria);"
+            ) {
+                eprintln!("Migración business_expenses indexes falló: {}", e);
             }
         }
         Ok(())
