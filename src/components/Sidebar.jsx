@@ -3,7 +3,7 @@ import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
   Warehouse, Settings, UserCog, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
-  DollarSign, Building2, ChevronDown,
+  DollarSign, Building2, ChevronDown, CreditCard,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAuth } from "../context/AuthContext";
@@ -13,23 +13,24 @@ import { Button, Badge } from "./ui";
 
 // Grupos del menú: todo lo del negocio principal separado de la cadena.
 const gruposGerente = [
-  {
-    key: "principal",
-    label: "Negocio principal",
-    icon: Store,
-    links: [
-      { to: "/", label: "Dashboard", icon: LayoutDashboard },
-      { to: "/inventario-tienda", label: "Inventario Tienda", icon: Store },
-      { to: "/gastos", label: "Gastos", icon: DollarSign },
-      { to: "/ventas", label: "Ventas", icon: ShoppingCart },
-      { to: "/movimientos", label: "Movimientos", icon: History },
-      { to: "/historial", label: "Historial Ventas", icon: BarChart3 },
-      { to: "/reportes", label: "Reportes", icon: FileText },
-      { to: "/merma", label: "Mermas", icon: Archive },
-      { to: "/menu-venta", label: "Menú Venta", icon: Printer },
-      { to: "/configuracion", label: "Configuración", icon: Settings },
-    ],
-  },
+{
+      key: "principal",
+      label: "Negocio principal",
+      icon: Store,
+      links: [
+        { to: "/", label: "Dashboard", icon: LayoutDashboard },
+        { to: "/inventario-tienda", label: "Inventario Tienda", icon: Store },
+        { to: "/gastos", label: "Gastos", icon: DollarSign },
+        { to: "/ventas", label: "Ventas", icon: ShoppingCart },
+        { to: "/ventas-credito", label: "Ventas a Crédito", icon: CreditCard },
+        { to: "/movimientos", label: "Movimientos", icon: History },
+        { to: "/historial", label: "Historial Ventas", icon: BarChart3 },
+        { to: "/reportes", label: "Reportes", icon: FileText },
+        { to: "/merma", label: "Mermas", icon: Archive },
+        { to: "/menu-venta", label: "Menú Venta", icon: Printer },
+        { to: "/configuracion", label: "Configuración", icon: Settings },
+      ],
+    },
   {
     key: "inventarios",
     label: "Inventarios",
@@ -53,6 +54,7 @@ const gruposGerente = [
 
 const linksDependiente = [
   { to: "/ventas", label: "Ventas", icon: ShoppingCart },
+  { to: "/ventas-credito", label: "Ventas a Crédito", icon: CreditCard },
   { to: "/entrantes", label: "Entrantes", icon: PackagePlus },
   { to: "/merma", label: "Mermas", icon: Archive },
 ];

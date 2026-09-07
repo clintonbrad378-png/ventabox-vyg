@@ -9,6 +9,7 @@ import InventarioGeneral from "./pages/InventarioGeneral";
 import Entrantes from "./pages/Entrantes";
 import InventarioTienda from "./pages/InventarioTienda";
 import Ventas from "./pages/Ventas";
+import VentasCredito from "./pages/VentasCredito";
 import Movimientos from "./pages/Movimientos";
 import HistorialVentas from "./pages/HistorialVentas";
 import Reportes from "./pages/Reportes";
@@ -151,6 +152,7 @@ function AppContent() {
           <Route path="/entrantes" element={<ErrorBoundary><Entrantes /></ErrorBoundary>} />
           <Route path="/merma" element={<ErrorBoundary><Merma /></ErrorBoundary>} />
           <Route path="/ventas" element={<ErrorBoundary><Ventas /></ErrorBoundary>} />
+          <Route path="/ventas-credito" element={<ErrorBoundary><VentasCredito /></ErrorBoundary>} />
           {restricted && <Route path="*" element={<Navigate to="/ventas" replace />} />}
         </Routes>
       </main>

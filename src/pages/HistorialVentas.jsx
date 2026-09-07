@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText, Undo2 } from "lucide-react";
+import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText, Undo2, Clock, CheckCircle, Filter } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { useAuth } from "../context/AuthContext";
 import { fmt2 } from "../utils/numbers";
-import { Button, SectionCard, Badge, Modal } from "../components/ui";
+import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function HistorialVentas() {
@@ -24,6 +24,7 @@ export default function HistorialVentas() {
   const [exportando, setExportando] = useState(false);
   const [ventasPorDia, setVentasPorDia] = useState({});
   const [businessName, setBusinessName] = useState("VentaBox Inventario");
+  const [filtroEstado, setFiltroEstado] = useState("todos"); // todos, completada, pendiente
   const cargaToken = useRef(0);
 
   const cargar = useCallback(async () => {
@@ -216,6 +217,18 @@ export default function HistorialVentas() {
     }
   }
 
+  const getVentasFiltradas = () => {
+    if (filtroEstado === "todos") return ventasDia;
+    return ventasDia.filter(v => (v.estado || "completada") === filtroEstado);
+  };
+
+  const getEstadoBadge = (estado) => {
+    if (estado === "pendiente") {
+      return <Badge variant="warning" size="sm" className="text-[10px] flex items-center gap-1"><Clock size={8} /> {t("Pendiente")}</Badge>;
+    }
+    return <Badge variant="success" size="sm" className="text-[10px] flex items-center gap-1"><CheckCircle size={8} /> {t("Completada")}</Badge>;
+  };
+
   async function deshacerVenta(v) {
     if (!confirm(t("¿Deshacer la venta #{id}? Se restaurará el stock de tienda y se retirarán {monto} de la caja.", { id: v.id, monto: `$${v.total.toFixed(2)}` }))) return;
     try {
@@ -239,7 +252,17 @@ export default function HistorialVentas() {
           </h2>
           <p className="text-surface-500 text-sm mt-1">{t("Ventas agrupadas por día con detalle de transacciones")}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-center">
+          <Select
+            value={filtroEstado}
+            onChange={(e) => setFiltroEstado(e.target.value)}
+            options={[
+              { value: "todos", label: t("Todos") },
+              { value: "completada", label: t("Completadas") },
+              { value: "pendiente", label: t("Pendientes (Crédito)") },
+            ]}
+            className="w-48"
+          />
           <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
             {t("Imprimir / PDF")}
           </Button>
@@ -320,11 +343,12 @@ export default function HistorialVentas() {
               {expandido === d.fecha && (
                 <div className="border-t border-surface-700 px-5 py-4 animate-fade-in">
                   <div className="space-y-3">
-                    {ventasDia.map((v) => (
+                    {getVentasFiltradas().map((v) => (
                       <div key={v.id} className="bg-surface-800/50 rounded-xl p-4 border border-surface-700/50">
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2">
                               <span className="text-primary-500 font-semibold">{t("Venta #{id}", { id: v.id })}</span>
+                              {getEstadoBadge(v.estado || "completada")}
                               {v.modo_pago === "mixto" && (
                                 <Badge variant="warning" size="sm" className="text-[10px]">{t("Mixto")}</Badge>
                               )}
@@ -446,6 +470,12 @@ export default function HistorialVentas() {
                           {v.modo_pago === "mixto" && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium">{t("Mixto")}</span>
                           )}
+                          {v.estado === "pendiente" && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium flex items-center gap-1"><Clock size={8} /> {t("Pendiente")}</span>
+                          )}
+                          {v.estado === "completada" && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-success-500/20 text-success-400 font-medium flex items-center gap-1"><CheckCircle size={8} /> {t("Completada")}</span>
+                          )}
                           {v.dependiente && (
                             <span className="text-surface-500 text-xs ml-1">{t("Dependiente: {nombre}", { nombre: v.dependiente })}</span>
                           )}
@@ -522,6 +552,12 @@ export default function HistorialVentas() {
               <p className="text-primary-500 font-bold mt-1">{t("Venta #{id}", { id: showSalePrint.id })}</p>
               {showSalePrint.dependiente && (
                 <p className="text-surface-500 text-xs">{t("Dependiente: {nombre}", { nombre: showSalePrint.dependiente })}</p>
+              )}
+              {showSalePrint.estado === "pendiente" && (
+                <p className="text-warning-400 text-xs font-medium flex items-center justify-center gap-1 mt-1"><Clock size={10} /> {t("Venta a Crédito - Pendiente de Cobro")}</p>
+              )}
+              {showSalePrint.estado === "completada" && (
+                <p className="text-success-400 text-xs font-medium flex items-center justify-center gap-1 mt-1"><CheckCircle size={10} /> {t("Completada")}</p>
               )}
               {(showSalePrint.monto_transferencia > 0 || showSalePrint.monto_efectivo > 0) && (
                 <div className="mt-2 text-xs space-y-0.5">

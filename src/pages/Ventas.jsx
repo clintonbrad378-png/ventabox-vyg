@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock, Check, Banknote, Smartphone } from "lucide-react";
+import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock, Check, Banknote, Smartphone, CreditCard as CreditCardIcon, ExternalLink, AlertCircle } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog } from "../components/ui";
 import { parseNum, redondear, a2, fmt2 } from "../utils/numbers";
+import { useNavigate } from "react-router-dom";
 
 function calcularPago(total, limite, modo) {
   if (modo === "efectivo") {
@@ -27,6 +28,7 @@ const STORAGE_KEY = "ventabox_dependiente_fijo";
 export default function Ventas() {
   const { success, error } = useToast();
   const { t } = useLang();
+  const navigate = useNavigate();
   const [inventario, setInventario] = useState([]);
   const [carrito, setCarrito] = useState([]);
   const [busqueda, setBusqueda] = useState("");
@@ -42,6 +44,7 @@ export default function Ventas() {
   const [enterAction, setEnterAction] = useState("cobrar");
   const [printing, setPrinting] = useState(false);
   const [modoPago, setModoPago] = useState("efectivo");
+  const [cliente, setCliente] = useState("");
   const [tarjetaCodigo, setTarjetaCodigo] = useState("");
   const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
   const [pagoRecibido, setPagoRecibido] = useState(false);
@@ -195,6 +198,10 @@ export default function Ventas() {
       error(t("Confirma que recibiste el pago antes de cobrar"));
       return;
     }
+    if (modoPago === "credito" && !cliente.trim()) {
+      error(t("El nombre del cliente es obligatorio para ventas a crédito"));
+      return;
+    }
     if (modoPago === "efectivo" && cambioInsuficiente) {
       error(t("El efectivo recibido es menor que el total"));
       return;
@@ -210,9 +217,12 @@ export default function Ventas() {
           modo_pago: modoPago,
           monto_transferencia: pago.transferencia,
           monto_efectivo: pago.efectivo,
+          cliente: modoPago === "credito" ? cliente.trim() : null,
         }
       });
-      if (cambio !== null && !cambioInsuficiente) {
+      if (modoPago === "credito") {
+        success(t("Venta a crédito registrada. Stock descontado. Cobrar después en 'Ventas a Crédito'."));
+      } else if (cambio !== null && !cambioInsuficiente) {
         success(t("Venta registrada. Cambio: {cambio}", { cambio: `$${cambio.toFixed(2)}` }));
       } else {
         success(t("Venta registrada. Total: {monto}", { monto: `$${(total ?? 0).toFixed(2)}` }));
@@ -223,6 +233,7 @@ export default function Ventas() {
       setCarrito([]);
       setPagoRecibido(false);
       setEfectivoRecibido("");
+      setCliente("");
       if (!dependienteFijo) setDependiente("");
       cargar();
       return result;
@@ -288,9 +299,14 @@ export default function Ventas() {
             </h2>
             <p className="text-surface-500 text-sm mt-1">{t("Punto de venta rápido")}</p>
           </div>
-          <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-            {t("Actualizar")}
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" icon={ExternalLink} onClick={() => navigate("/ventas-credito")} className="text-warning-500 hover:bg-warning-500/10">
+              {t("Ver Créditos")}
+            </Button>
+            <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
+              {t("Actualizar")}
+            </Button>
+          </div>
         </div>
 
         <div className="flex gap-3 mb-4 shrink-0">
@@ -440,7 +456,7 @@ export default function Ventas() {
             <Button
               variant={modoPago === "efectivo" ? "primary" : "outline"}
               size="sm"
-              onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); setEfectivoRecibido(""); }}
+              onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); setEfectivoRecibido(""); setCliente(""); }}
               className="flex-1 justify-center"
               icon={Banknote}
             >
@@ -449,14 +465,40 @@ export default function Ventas() {
             <Button
               variant={modoPago === "mixto" ? "primary" : "outline"}
               size="sm"
-              onClick={() => { setModoPago("mixto"); setEfectivoRecibido(""); }}
+              onClick={() => { setModoPago("mixto"); setEfectivoRecibido(""); setCliente(""); }}
               disabled={!tarjetaCodigo}
               className="flex-1 justify-center"
               icon={Smartphone}
             >
               {t("Mixto")}
             </Button>
+            <Button
+              variant={modoPago === "credito" ? "primary" : "outline"}
+              size="sm"
+              onClick={() => { setModoPago("credito"); setPagoRecibido(false); setEfectivoRecibido(""); }}
+              className="flex-1 justify-center"
+              icon={CreditCardIcon}
+            >
+              {t("Crédito")}
+            </Button>
           </div>
+
+          {modoPago === "credito" && (
+            <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-3">
+              <div>
+                <label className="text-xs text-surface-400 block mb-1">{t("Cliente")}</label>
+                <Input
+                  value={cliente}
+                  onChange={(e) => setCliente(e.target.value)}
+                  placeholder={t("Nombre del cliente")}
+                  className="w-full bg-surface-800 border border-surface-600 rounded-lg px-3 py-2 text-sm text-surface-50 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                />
+              </div>
+              <p className="text-xs text-warning-400 flex items-center gap-1">
+                <AlertCircle size={10} /> {t("El stock se descontará ahora. El cobro se hará después desde 'Ventas a Crédito'.")}
+              </p>
+            </div>
+          )}
 
           {modoPago === "mixto" && (
             <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-3 max-h-[180px] overflow-y-auto">

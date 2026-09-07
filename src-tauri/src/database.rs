@@ -389,6 +389,11 @@ impl Database {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 total REAL NOT NULL,
                 dependiente TEXT DEFAULT '',
+                modo_pago TEXT NOT NULL DEFAULT 'efectivo',
+                monto_transferencia REAL NOT NULL DEFAULT 0,
+                monto_efectivo REAL NOT NULL DEFAULT 0,
+                estado TEXT NOT NULL DEFAULT 'completada',
+                cliente TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
 
@@ -550,6 +555,8 @@ impl Database {
             "ALTER TABLE sales ADD COLUMN modo_pago TEXT DEFAULT 'efectivo'",
             "ALTER TABLE sales ADD COLUMN monto_transferencia REAL DEFAULT 0",
             "ALTER TABLE sales ADD COLUMN monto_efectivo REAL DEFAULT 0",
+            "ALTER TABLE sales ADD COLUMN estado TEXT NOT NULL DEFAULT 'completada'",
+            "ALTER TABLE sales ADD COLUMN cliente TEXT DEFAULT ''",
             "ALTER TABLE waste ADD COLUMN incluir_en_calculo INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE negocio_sales ADD COLUMN modo_pago TEXT NOT NULL DEFAULT 'efectivo'",
             "ALTER TABLE negocio_sales ADD COLUMN monto_transferencia REAL NOT NULL DEFAULT 0",

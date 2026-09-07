@@ -128,7 +128,7 @@ fn build_report_query(conn: &rusqlite::Connection, params: &ReporteParams) -> Re
          FROM sale_items si
          JOIN products p ON p.id = si.product_id
          JOIN sales s ON s.id = si.sale_id
-         WHERE {}
+         WHERE {} AND COALESCE(s.estado, 'completada') = 'completada'
          GROUP BY si.product_id
          ORDER BY cantidad_vendida DESC",
         where_clauses.join(" AND ")
@@ -186,7 +186,7 @@ fn build_pago_query(conn: &rusqlite::Connection, params: &ReporteParams) -> Resu
             FROM sales s
             JOIN sale_items si ON si.sale_id = s.id
             JOIN products p ON p.id = si.product_id
-            WHERE {}
+            WHERE {} AND COALESCE(s.estado, 'completada') = 'completada'
         )
         SELECT
             COUNT(*) as total_ventas,
@@ -228,7 +228,7 @@ pub fn obtener_reporte(db: State<Database>, params: ReporteParams) -> Result<Rep
         "SELECT DATE(s.created_at), COALESCE(SUM(si.subtotal), 0), COALESCE(SUM(si.ganancia), 0)
          FROM sale_items si
          JOIN sales s ON s.id = si.sale_id
-         WHERE s.created_at >= ?1 AND s.created_at <= ?2
+         WHERE s.created_at >= ?1 AND s.created_at <= ?2 AND COALESCE(s.estado, 'completada') = 'completada'
          GROUP BY DATE(s.created_at) ORDER BY DATE(s.created_at)"
     ).map_err(|e| e.to_string())?;
     let evolucion: Vec<ReporteDia> = stmt.query_map(
@@ -245,7 +245,7 @@ pub fn obtener_reporte(db: State<Database>, params: ReporteParams) -> Result<Rep
          FROM sale_items si
          JOIN sales s ON s.id = si.sale_id
          JOIN products p ON p.id = si.product_id
-         WHERE s.created_at >= ?1 AND s.created_at <= ?2
+         WHERE s.created_at >= ?1 AND s.created_at <= ?2 AND COALESCE(s.estado, 'completada') = 'completada'
          GROUP BY si.product_id
          ORDER BY SUM(si.cantidad) DESC
          LIMIT 20"

@@ -68,7 +68,7 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
         0.0
     } else {
         conn.query_row(
-            "SELECT COALESCE(SUM(total), 0) FROM sales WHERE DATE(created_at) = ?1",
+            "SELECT COALESCE(SUM(total), 0) FROM sales WHERE DATE(created_at) = ?1 AND COALESCE(estado, 'completada') = 'completada'",
             rusqlite::params![hoy],
             |row| row.get(0),
         ).map_err(|e| e.to_string())?
@@ -81,7 +81,7 @@ pub fn obtener_dashboard(db: State<Database>) -> Result<DashboardData, String> {
             "SELECT COALESCE(SUM(si.ganancia), 0)
              FROM sale_items si
              JOIN sales s ON s.id = si.sale_id
-             WHERE DATE(s.created_at) = ?1",
+             WHERE DATE(s.created_at) = ?1 AND COALESCE(s.estado, 'completada') = 'completada'",
             rusqlite::params![hoy],
             |row| row.get(0),
         ).map_err(|e| e.to_string())?
@@ -202,7 +202,7 @@ pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
 
         let ventas_ids: Vec<i64> = {
             let mut stmt = conn.prepare(
-                "SELECT id FROM sales WHERE DATE(created_at) = ?1"
+                "SELECT id FROM sales WHERE DATE(created_at) = ?1 AND COALESCE(estado, 'completada') = 'completada'"
             ).map_err(|e| e.to_string())?;
             let rows = stmt.query_map(rusqlite::params![hoy], |row| {
                 row.get::<_, i64>(0)
