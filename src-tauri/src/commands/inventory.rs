@@ -41,8 +41,11 @@ pub struct GeneralInventoryItem {
 #[tauri::command]
 pub fn listar_inventario_general_disponible(db: State<Database>) -> Result<Vec<GeneralInventoryItem>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    // p.id se selecciona dos veces con alias: el frontend usa `product_id`,
-    // pero el struct expone ambos campos y antes ambos leían row.get(0).
+    // NOTA: p.id se selecciona dos veces con alias (id, product_id) porque:
+    // - El struct GeneralInventoryItem expone ambos campos `id` y `product_id` por compatibilidad
+    // - El frontend usa `product_id` (p.id) para identificar el producto en transferencias
+    // - Históricamente ambos leían row.get(0). Se mantiene así para no romper la API.
+    // - Si se desacopla el struct en el futuro, se debe actualizar el frontend.
     let mut stmt = conn.prepare(
         "SELECT p.id as id, p.id as product_id, p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
          FROM products p

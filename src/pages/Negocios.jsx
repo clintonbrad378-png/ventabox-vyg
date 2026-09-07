@@ -13,56 +13,56 @@ function NegocioCard({ negocio, onClick, onEdit, onDelete }) {
   return (
     <div
       onClick={onClick}
-      className={`rounded-2xl border bg-surface-800/50 p-6 flex flex-col hover:border-primary-500/30 transition-colors cursor-pointer ${esPrincipal ? "border-primary-500/40" : "border-surface-700"}`}
+      className={`rounded-2xl border bg-surface-800/50 p-6 flex flex-col hover:border-primary-500/30 transition-colors cursor-pointer min-w-0 overflow-hidden ${esPrincipal ? "border-primary-500/40" : "border-surface-700"}`}
     >
-      <div className="flex items-start justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-primary-500/10 flex items-center justify-center">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <div className="w-10 h-10 rounded-xl bg-primary-500/10 flex items-center justify-center shrink-0">
             <Store size={20} strokeWidth={1.5} className="text-primary-500" />
           </div>
-          <div>
-            <h3 className="font-semibold text-surface-50">{esPrincipal ? (negocio.nombre || t("Tienda principal")) : negocio.nombre}</h3>
-            <p className="text-xs text-surface-500 mt-0.5">{t("Ventas hoy: {ventas} | Ganancia neta mes: {ganancia}", { ventas: fmt2(negocio.ventas_hoy), ganancia: fmt2(negocio.ganancia_neta_mes) })}</p>
+          <div className="min-w-0 flex-1">
+            <h3 className="font-semibold text-surface-50 truncate">{esPrincipal ? (negocio.nombre || t("Tienda principal")) : negocio.nombre}</h3>
+            <p className="text-xs text-surface-500 mt-0.5 break-words leading-snug">{t("Ventas hoy: {ventas} | Ganancia neta mes: {ganancia}", { ventas: fmt2(negocio.ventas_hoy), ganancia: fmt2(negocio.ganancia_neta_mes) })}</p>
           </div>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           {esPrincipal
             ? <Badge variant="info" size="xs">{t("Principal")}</Badge>
             : <Badge variant="success" size="xs">{t("Activo")}</Badge>}
         </div>
       </div>
       <div className="mt-5 grid grid-cols-2 gap-4 text-center">
-        <div className="bg-surface-900/50 rounded-xl p-4">
+        <div className="bg-surface-900/50 rounded-xl p-4 min-w-0 overflow-hidden">
           <p className="text-xs text-surface-500">{t("Ventas hoy")}</p>
-          <p className="text-xl font-bold text-success-500 font-mono mt-1">${fmt2(negocio.ventas_hoy)}</p>
+          <p className="text-lg xl:text-xl font-bold text-success-500 font-mono mt-1 break-all leading-tight tabular-nums" title={`$${fmt2(negocio.ventas_hoy)}`}>${fmt2(negocio.ventas_hoy)}</p>
         </div>
-        <div className="bg-surface-900/50 rounded-xl p-4">
+        <div className="bg-surface-900/50 rounded-xl p-4 min-w-0 overflow-hidden">
           <p className="text-xs text-surface-500">{t("Ganancia hoy")}</p>
-          <p className="text-xl font-bold text-primary-500 font-mono mt-1">${fmt2(negocio.ganancia_hoy)}</p>
+          <p className="text-lg xl:text-xl font-bold text-primary-500 font-mono mt-1 break-all leading-tight tabular-nums" title={`$${fmt2(negocio.ganancia_hoy)}`}>${fmt2(negocio.ganancia_hoy)}</p>
         </div>
-        <div className="bg-surface-900/50 rounded-xl p-4">
+        <div className="bg-surface-900/50 rounded-xl p-4 min-w-0 overflow-hidden">
           <p className="text-xs text-surface-500">{t("Gastos mes")}</p>
-          <p className="text-xl font-bold text-warning-500 font-mono mt-1">${fmt2(negocio.gastos_mes)}</p>
+          <p className="text-lg xl:text-xl font-bold text-warning-500 font-mono mt-1 break-all leading-tight tabular-nums" title={`$${fmt2(negocio.gastos_mes)}`}>${fmt2(negocio.gastos_mes)}</p>
         </div>
-        <div className="bg-surface-900/50 rounded-xl p-4">
+        <div className="bg-surface-900/50 rounded-xl p-4 min-w-0 overflow-hidden">
           <p className="text-xs text-surface-500">{t("Ganancia neta mes")}</p>
-          <p className={`text-xl font-bold font-mono mt-1 ${negocio.ganancia_neta_mes >= 0 ? "text-success-500" : "text-danger-500"}`}>
+          <p className={`text-lg xl:text-xl font-bold font-mono mt-1 break-all leading-tight tabular-nums ${negocio.ganancia_neta_mes >= 0 ? "text-success-500" : "text-danger-500"}`} title={`$${fmt2(negocio.ganancia_neta_mes)}`}>
             ${fmt2(negocio.ganancia_neta_mes)}
           </p>
         </div>
       </div>
-      <div className="mt-4 flex items-center justify-between pt-4 border-t border-surface-700">
-        <div className="flex items-center gap-4 text-xs text-surface-500">
-          <span className="flex items-center gap-1">
-            <Package size={12} /> {t("Inventario: {valor}", { valor: fmt2(negocio.valor_inventario) })}
+      <div className="mt-4 flex items-center justify-between gap-3 pt-4 border-t border-surface-700">
+        <div className="flex items-center gap-4 text-xs text-surface-500 min-w-0 flex-1">
+          <span className="flex items-center gap-1 min-w-0 truncate" title={fmt2(negocio.valor_inventario)}>
+            <Package size={12} className="shrink-0" /> <span className="truncate">{t("Inventario: {valor}", { valor: fmt2(negocio.valor_inventario) })}</span>
           </span>
           {negocio.productos_bajo_stock > 0 && (
-            <span className="flex items-center gap-1 text-danger-500">
+            <span className="flex items-center gap-1 text-danger-500 shrink-0">
               <AlertTriangle size={12} /> {t("{n} bajo stock", { n: negocio.productos_bajo_stock })}
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           {!esPrincipal && (
             <>
               <Button variant="ghost" size="sm" icon={Edit2} onClick={(e) => { e.stopPropagation(); onEdit(); }} aria-label={t("Editar negocio")} />
@@ -169,7 +169,7 @@ export default function Negocios() {
   if (loading) {
     return (
       <div className="space-y-6 animate-pulse">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {[1,2,3].map(i => <div key={i} className="h-72 bg-surface-800/50 rounded-2xl border border-surface-700" />)}
         </div>
       </div>
@@ -199,7 +199,7 @@ export default function Negocios() {
           defaultOpen={true}
           badge={<Badge variant="info" size="sm">{t("Principal")}</Badge>}
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {data.negocios.filter((n) => n.negocio_id === 0).map((negocio) => (
               <NegocioCard
                 key={negocio.negocio_id}
@@ -224,7 +224,7 @@ export default function Negocios() {
             </Button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {data.negocios.filter((n) => n.negocio_id !== 0).map((negocio) => (
               <NegocioCard
                 key={negocio.negocio_id}

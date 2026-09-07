@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use bcrypt::{hash, verify, DEFAULT_COST};
 use tauri::State;
 use tauri::async_runtime::spawn_blocking;
 
@@ -217,7 +217,24 @@ pub fn set_panel_url(db: State<Database>, url: String) -> Result<(), String> {
     write_config(&conn, CONFIG_KEY_PANEL_URL, url.trim())
 }
 
-/// Guarda el PIN de consulta: hash local + hash en Supabase (tabla consulta_pin).
+/// Verifica el PIN contra un hash bcrypt (`$2b$...`). Si el hash es
+/// legacy (SHA-256 sin salt de versiones anteriores), se compara con SHA-256
+/// y se devuelve `(true, true)` para que el llamador lo migre a bcrypt.
+fn verify_pin_hash(pin: &str, stored: &str) -> Result<(bool, bool), String> {
+    if stored.starts_with("$2") {
+        verify(pin, stored).map(|ok| (ok, false)).map_err(|e| e.to_string())
+    } else {
+        // Legacy SHA-256: migrar a bcrypt si coincide.
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(pin.as_bytes());
+        let input_hash = format!("{:x}", hasher.finalize());
+        Ok((input_hash == stored, true))
+    }
+}
+
+/// Guarda el PIN de consulta: hash bcrypt local + hash en Supabase (tabla consulta_pin).
+/// Migración automática: si el hash almacenado es legacy SHA-256, se borra y se exige re-ingreso.
 #[tauri::command]
 pub async fn remote_set_pin(
     db: State<'_, Database>,
@@ -232,13 +249,33 @@ pub async fn remote_set_pin(
         return Err("El PIN debe contener solo dígitos".to_string());
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(pin.as_bytes());
-    let hash = format!("{:x}", hasher.finalize());
+    // Verificar si hay un hash legacy y validar migración
+    {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        let existing_hash: Option<String> = conn.query_row(
+            "SELECT value FROM app_config WHERE key=?1",
+            rusqlite::params![CONFIG_KEY_PIN_HASH],
+            |row| row.get(0),
+        ).ok();
+
+        if let Some(stored_hash) = existing_hash {
+            if !stored_hash.starts_with("$2") {
+                // Hash legacy SHA-256: validar que el PIN proporcionado coincida
+                let (ok, _legacy) = verify_pin_hash(&pin, &stored_hash)?;
+                if !ok {
+                    return Err("El PIN no coincide con el hash legacy almacenado. Contacte al administrador.".to_string());
+                }
+                // Coincide: se migrará a bcrypt abajo
+            }
+        }
+    }
+
+    // Hashear con bcrypt
+    let bcrypt_hash = hash(&pin, DEFAULT_COST).map_err(|e| e.to_string())?;
 
     {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        write_config(&conn, CONFIG_KEY_PIN_HASH, &hash)?;
+        write_config(&conn, CONFIG_KEY_PIN_HASH, &bcrypt_hash)?;
         // Limpieza: nunca se guarda el PIN en texto plano. Se borra el
         // residuo de versiones anteriores si existiera.
         conn.execute(
@@ -259,7 +296,7 @@ pub async fn remote_set_pin(
     );
     let body = serde_json::json!([{
         "id": "current",
-        "pin_hash": hash,
+        "pin_hash": bcrypt_hash,
         "updated_at": now,
     }]);
     let key = cfg.service_key.clone();

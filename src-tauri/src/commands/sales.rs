@@ -186,17 +186,23 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
 /// Deshace una venta concreta: restaura el stock de tienda de cada ítem,
 /// elimina la venta (y sus movimientos `sale`) y retira su total de los
 /// registros de caja. Deja un movement `undo` como auditoría.
+/// No permite deshacer ventas a crédito que ya han sido cobradas (estado = 'completada').
 #[tauri::command]
 pub fn deshacer_venta(db: State<Database>, sale_id: i64) -> Result<String, String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        let (total, created_at): (f64, String) = conn.query_row(
-            "SELECT total, created_at FROM sales WHERE id=?1",
+        let (total, created_at, modo_pago, estado): (f64, String, String, String) = conn.query_row(
+            "SELECT total, created_at, COALESCE(modo_pago, 'efectivo'), COALESCE(estado, 'completada') FROM sales WHERE id=?1",
             rusqlite::params![sale_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).map_err(|_| "La venta no existe o ya fue deshecha".to_string())?;
+
+        // Bloquear deshacer ventas a crédito ya cobradas
+        if modo_pago == "credito" && estado == "completada" {
+            return Err("No se puede deshacer una venta a crédito ya cobrada. Use la función de cancelar crédito si está pendiente.".to_string());
+        }
 
         let items: Vec<(i64, f64, String)> = {
             let mut stmt = conn.prepare(
@@ -503,7 +509,7 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
             current_map.insert(product_id, (item_id, cantidad));
         }
 
-        let mut new_items_data: Vec<(i64, f64, f64, f64, f64, f64, String)> = Vec::new();
+        let mut new_items_data: Vec<(i64, f64, f64, f64, f64, f64, f64, String)> = Vec::new();
         let mut total = 0.0;
 
         for item in &input.items {
@@ -537,7 +543,8 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
             let ganancia = r2((precio_venta - precio_costo) * cantidad);
             total = r2(total + subtotal);
 
-            new_items_data.push((item.product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia, nombre));
+            // Store: product_id, cantidad_nueva, precio_venta, subtotal, precio_costo, ganancia, diff, nombre
+            new_items_data.push((item.product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia, diff, nombre));
         }
 
         for (product_id, (item_id, cant_anterior)) in current_map {
@@ -567,7 +574,7 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
             ).map_err(|e| e.to_string())?;
         }
 
-        for (product_id, cantidad, precio, subtotal, precio_costo, ganancia, nombre) in &new_items_data {
+        for (product_id, cantidad_nueva, precio, subtotal, precio_costo, ganancia, diff, nombre) in &new_items_data {
             let existing = conn.query_row(
                 "SELECT id FROM sale_items WHERE sale_id=?1 AND product_id=?2",
                 rusqlite::params![input.sale_id, product_id],
@@ -577,42 +584,51 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
             if let Some(item_id) = existing {
                 conn.execute(
                     "UPDATE sale_items SET cantidad=?1, precio_unitario=?2, subtotal=?3, precio_costo=?4, ganancia=?5 WHERE id=?6",
-                    rusqlite::params![cantidad, precio, subtotal, precio_costo, ganancia, item_id],
+                    rusqlite::params![cantidad_nueva, precio, subtotal, precio_costo, ganancia, item_id],
                 ).map_err(|e| e.to_string())?;
 
-                if *cantidad > 0.0 {
+                // Only adjust stock by the delta (diff), not the full quantity
+                if *diff != 0.0 {
                     conn.execute(
                         "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
-                        rusqlite::params![cantidad, now, product_id],
+                        rusqlite::params![diff, now, product_id],
                     ).map_err(|e| e.to_string())?;
                 }
 
+                let action_desc = if *diff > 0.0 {
+                    format!("Edición crédito #{}: aumentado {}x '{}' (total: {})", input.sale_id, diff, nombre, cantidad_nueva)
+                } else if *diff < 0.0 {
+                    format!("Edición crédito #{}: reducido {}x '{}' (total: {})", input.sale_id, diff.abs(), nombre, cantidad_nueva)
+                } else {
+                    format!("Edición crédito #{}: sin cambio en cantidad '{}' (total: {})", input.sale_id, nombre, cantidad_nueva)
+                };
                 conn.execute(
                     "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
                      VALUES ('credit_edit', ?1, ?2, ?3, ?4, ?5)",
                     rusqlite::params![
-                        format!("Edición crédito #{}: actualizado {}x '{}'", input.sale_id, cantidad, nombre),
-                        product_id, cantidad, input.sale_id, now
+                        action_desc,
+                        product_id, diff, input.sale_id, now
                     ],
                 ).map_err(|e| e.to_string())?;
             } else {
                 conn.execute(
                     "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    rusqlite::params![input.sale_id, product_id, cantidad, precio, subtotal, precio_costo, ganancia],
+                    rusqlite::params![input.sale_id, product_id, cantidad_nueva, precio, subtotal, precio_costo, ganancia],
                 ).map_err(|e| e.to_string())?;
 
+                // New item: subtract full quantity
                 conn.execute(
                     "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
-                    rusqlite::params![cantidad, now, product_id],
+                    rusqlite::params![cantidad_nueva, now, product_id],
                 ).map_err(|e| e.to_string())?;
 
                 conn.execute(
                     "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
                      VALUES ('credit_edit', ?1, ?2, ?3, ?4, ?5)",
                     rusqlite::params![
-                        format!("Edición crédito #{}: agregado {}x '{}'", input.sale_id, cantidad, nombre),
-                        product_id, cantidad, input.sale_id, now
+                        format!("Edición crédito #{}: agregado {}x '{}'", input.sale_id, cantidad_nueva, nombre),
+                        product_id, cantidad_nueva, input.sale_id, now
                     ],
                 ).map_err(|e| e.to_string())?;
             }

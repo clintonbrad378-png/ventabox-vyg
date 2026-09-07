@@ -433,6 +433,11 @@ impl Database {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS waste (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 product_id INTEGER NOT NULL REFERENCES products(id),
@@ -538,107 +543,226 @@ impl Database {
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
             Some("Mutex poisoned".into())
         ))?;
-        let migrations = [
-            "ALTER TABLE products ADD COLUMN categoria TEXT DEFAULT ''",
-            "ALTER TABLE products ADD COLUMN cantidad_general REAL NOT NULL DEFAULT 0",
-            "ALTER TABLE products ADD COLUMN unidad_medida TEXT NOT NULL DEFAULT 'Unidades'",
-            "ALTER TABLE store_inventory ADD COLUMN precio_venta REAL DEFAULT 0",
-            "ALTER TABLE store_inventory ADD COLUMN unidad_medida TEXT DEFAULT 'Unidades'",
-            "ALTER TABLE movements ADD COLUMN unidad_medida TEXT DEFAULT ''",
-            "ALTER TABLE movements ADD COLUMN data TEXT DEFAULT ''",
-            "ALTER TABLE sales ADD COLUMN dependiente TEXT DEFAULT ''",
-            "ALTER TABLE sale_items ADD COLUMN precio_costo REAL DEFAULT 0",
-            "ALTER TABLE sale_items ADD COLUMN ganancia REAL DEFAULT 0",
-            "ALTER TABLE products ADD COLUMN activo INTEGER DEFAULT 1",
-            "ALTER TABLE store_inventory ADD COLUMN origen_almacen TEXT DEFAULT ''",
-            "ALTER TABLE products ADD COLUMN stock_minimo REAL NOT NULL DEFAULT 0",
-            "ALTER TABLE sales ADD COLUMN modo_pago TEXT DEFAULT 'efectivo'",
-            "ALTER TABLE sales ADD COLUMN monto_transferencia REAL DEFAULT 0",
-            "ALTER TABLE sales ADD COLUMN monto_efectivo REAL DEFAULT 0",
-            "ALTER TABLE sales ADD COLUMN estado TEXT NOT NULL DEFAULT 'completada'",
-            "ALTER TABLE sales ADD COLUMN cliente TEXT DEFAULT ''",
-            "ALTER TABLE waste ADD COLUMN incluir_en_calculo INTEGER NOT NULL DEFAULT 1",
-            "ALTER TABLE negocio_sales ADD COLUMN modo_pago TEXT NOT NULL DEFAULT 'efectivo'",
-            "ALTER TABLE negocio_sales ADD COLUMN monto_transferencia REAL NOT NULL DEFAULT 0",
-            "ALTER TABLE negocio_sales ADD COLUMN monto_efectivo REAL NOT NULL DEFAULT 0",
+
+        // Create schema_migrations table if it doesn't exist
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            );"
+        ).ok();
+
+        // Get current applied version
+        let current_version: i64 = conn
+            .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |row| row.get(0))
+            .unwrap_or(0);
+
+        // Define all migrations with version numbers
+        // Versions 1-23: existing ALTER TABLE migrations
+        // Version 24: products UNIQUE constraint removal
+        // Version 25: warehouse_inventory UNIQUE index
+        // Version 26: business_expenses indexes
+        // Version 27: movements indexes
+        // Version 28: sales indexes
+        // Version 29: negocio_sales indexes
+
+        let migrations: Vec<(i64, &str)> = vec![
+            (1, "ALTER TABLE products ADD COLUMN categoria TEXT DEFAULT ''"),
+            (2, "ALTER TABLE products ADD COLUMN cantidad_general REAL NOT NULL DEFAULT 0"),
+            (3, "ALTER TABLE products ADD COLUMN unidad_medida TEXT NOT NULL DEFAULT 'Unidades'"),
+            (4, "ALTER TABLE store_inventory ADD COLUMN precio_venta REAL DEFAULT 0"),
+            (5, "ALTER TABLE store_inventory ADD COLUMN unidad_medida TEXT DEFAULT 'Unidades'"),
+            (6, "ALTER TABLE movements ADD COLUMN unidad_medida TEXT DEFAULT ''"),
+            (7, "ALTER TABLE movements ADD COLUMN data TEXT DEFAULT ''"),
+            (8, "ALTER TABLE sales ADD COLUMN dependiente TEXT DEFAULT ''"),
+            (9, "ALTER TABLE sale_items ADD COLUMN precio_costo REAL DEFAULT 0"),
+            (10, "ALTER TABLE sale_items ADD COLUMN ganancia REAL DEFAULT 0"),
+            (11, "ALTER TABLE products ADD COLUMN activo INTEGER DEFAULT 1"),
+            (12, "ALTER TABLE store_inventory ADD COLUMN origen_almacen TEXT DEFAULT ''"),
+            (13, "ALTER TABLE products ADD COLUMN stock_minimo REAL NOT NULL DEFAULT 0"),
+            (14, "ALTER TABLE sales ADD COLUMN modo_pago TEXT DEFAULT 'efectivo'"),
+            (15, "ALTER TABLE sales ADD COLUMN monto_transferencia REAL DEFAULT 0"),
+            (16, "ALTER TABLE sales ADD COLUMN monto_efectivo REAL DEFAULT 0"),
+            (17, "ALTER TABLE sales ADD COLUMN estado TEXT NOT NULL DEFAULT 'completada'"),
+            (18, "ALTER TABLE sales ADD COLUMN cliente TEXT DEFAULT ''"),
+            (19, "ALTER TABLE waste ADD COLUMN incluir_en_calculo INTEGER NOT NULL DEFAULT 1"),
+            (20, "ALTER TABLE negocio_sales ADD COLUMN modo_pago TEXT NOT NULL DEFAULT 'efectivo'"),
+            (21, "ALTER TABLE negocio_sales ADD COLUMN monto_transferencia REAL NOT NULL DEFAULT 0"),
+            (22, "ALTER TABLE negocio_sales ADD COLUMN monto_efectivo REAL NOT NULL DEFAULT 0"),
+            (23, "ALTER TABLE movements ADD COLUMN created_at TEXT DEFAULT ''"), // existing migration in some versions
         ];
-        for m in &migrations {
-            if let Err(e) = conn.execute(m, []) {
-                eprintln!("Migración omitida ({}): {}", m, e);
+
+        // Run new versioned migrations
+        for (version, sql) in migrations {
+            if version > current_version {
+                if let Err(e) = conn.execute(sql, []) {
+                    eprintln!("Migración v{} omitida ({}): {}", version, sql, e);
+                } else {
+                    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                    conn.execute(
+                        "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                        rusqlite::params![version, now],
+                    ).ok();
+                }
             }
         }
 
-        // Remove UNIQUE constraint from products.nombre if present
-        let has_unique: bool = conn
-            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='products' AND sql LIKE '%UNIQUE%'")
-            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-            .map(|count| count > 0)
-            .unwrap_or(false);
-        if has_unique {
-            conn.execute_batch("PRAGMA foreign_keys=OFF").ok();
-            conn.execute_batch(
-                "CREATE TABLE products_new (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    nombre TEXT NOT NULL,
-                    descripcion TEXT DEFAULT '',
-                    categoria TEXT DEFAULT '',
-                    precio_unitario REAL NOT NULL,
-                    cantidad_general REAL NOT NULL DEFAULT 0,
-                    unidad_medida TEXT NOT NULL DEFAULT 'Unidades',
-                    stock_minimo REAL NOT NULL DEFAULT 0,
-                    activo INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                INSERT INTO products_new SELECT id, nombre, descripcion, COALESCE(categoria,''), precio_unitario, COALESCE(cantidad_general,0), COALESCE(unidad_medida,'Unidades'), COALESCE(stock_minimo,0), COALESCE(activo,1), created_at, updated_at FROM products;
-                DROP TABLE products;
-                ALTER TABLE products_new RENAME TO products;"
+        // Check if we need to run the products UNIQUE constraint migration (v24)
+        if current_version < 24 {
+            let has_unique: bool = conn
+                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='products' AND sql LIKE '%UNIQUE%'")
+                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+                .map(|count| count > 0)
+                .unwrap_or(false);
+            if has_unique {
+                conn.execute_batch("PRAGMA foreign_keys=OFF").ok();
+                conn.execute_batch(
+                    "CREATE TABLE products_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        nombre TEXT NOT NULL,
+                        descripcion TEXT DEFAULT '',
+                        categoria TEXT DEFAULT '',
+                        precio_unitario REAL NOT NULL,
+                        cantidad_general REAL NOT NULL DEFAULT 0,
+                        unidad_medida TEXT NOT NULL DEFAULT 'Unidades',
+                        stock_minimo REAL NOT NULL DEFAULT 0,
+                        activo INTEGER NOT NULL DEFAULT 1,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    INSERT INTO products_new SELECT id, nombre, descripcion, COALESCE(categoria,''), precio_unitario, COALESCE(cantidad_general,0), COALESCE(unidad_medida,'Unidades'), COALESCE(stock_minimo,0), COALESCE(activo,1), created_at, updated_at FROM products;
+                    DROP TABLE products;
+                    ALTER TABLE products_new RENAME TO products;"
+                ).ok();
+                conn.execute_batch("PRAGMA foreign_keys=ON").ok();
+            }
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (24, ?1)",
+                rusqlite::params![now],
             ).ok();
-            conn.execute_batch("PRAGMA foreign_keys=ON").ok();
         }
 
-        // Deduplicate warehouse_inventory and enforce UNIQUE(warehouse_id, product_id)
-        let has_index: i64 = conn
-            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_warehouse_inventory_uniq'")
-            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-            .unwrap_or(0);
-        if has_index == 0 {
-            if let Err(e) = conn.execute_batch(
-                "UPDATE warehouse_inventory
-                 SET cantidad = (
-                     SELECT SUM(w2.cantidad) FROM warehouse_inventory w2
-                     WHERE w2.warehouse_id = warehouse_inventory.warehouse_id
-                       AND w2.product_id = warehouse_inventory.product_id
-                 )
-                 WHERE id IN (
-                     SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
-                 );
-                 DELETE FROM warehouse_inventory
-                 WHERE id NOT IN (
-                     SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
-                 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_inventory_uniq
-                  ON warehouse_inventory (warehouse_id, product_id);"
-            ) {
-                eprintln!("Migración warehouse_inventory UNIQUE falló: {}", e);
+        // Deduplicate warehouse_inventory and enforce UNIQUE(warehouse_id, product_id) - v25
+        if current_version < 25 {
+            let has_index: i64 = conn
+                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_warehouse_inventory_uniq'")
+                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+                .unwrap_or(0);
+            if has_index == 0 {
+                if let Err(e) = conn.execute_batch(
+                    "UPDATE warehouse_inventory
+                     SET cantidad = (
+                         SELECT SUM(w2.cantidad) FROM warehouse_inventory w2
+                         WHERE w2.warehouse_id = warehouse_inventory.warehouse_id
+                           AND w2.product_id = warehouse_inventory.product_id
+                     )
+                     WHERE id IN (
+                         SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
+                     );
+                     DELETE FROM warehouse_inventory
+                     WHERE id NOT IN (
+                         SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
+                     );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_inventory_uniq
+                         ON warehouse_inventory (warehouse_id, product_id);"
+                ) {
+                    eprintln!("Migración v25 warehouse_inventory UNIQUE falló: {}", e);
+                }
             }
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (25, ?1)",
+                rusqlite::params![now],
+            ).ok();
         }
 
-        // Indexes for business_expenses
-        let has_expense_idx: i64 = conn
-            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_business_expenses_fecha'")
-            .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-            .unwrap_or(0);
-        if has_expense_idx == 0 {
-            if let Err(e) = conn.execute_batch(
-                "CREATE INDEX IF NOT EXISTS idx_business_expenses_fecha ON business_expenses(fecha);
-                 CREATE INDEX IF NOT EXISTS idx_business_expenses_tipo ON business_expenses(tipo);
-                 CREATE INDEX IF NOT EXISTS idx_business_expenses_categoria ON business_expenses(categoria);"
-            ) {
-                eprintln!("Migración business_expenses indexes falló: {}", e);
+        // Indexes for business_expenses - v26
+        if current_version < 26 {
+            let has_expense_idx: i64 = conn
+                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_business_expenses_fecha'")
+                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+                .unwrap_or(0);
+            if has_expense_idx == 0 {
+                if let Err(e) = conn.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_business_expenses_fecha ON business_expenses(fecha);
+                     CREATE INDEX IF NOT EXISTS idx_business_expenses_tipo ON business_expenses(tipo);
+                     CREATE INDEX IF NOT EXISTS idx_business_expenses_categoria ON business_expenses(categoria);"
+                ) {
+                    eprintln!("Migración v26 business_expenses indexes falló: {}", e);
+                }
             }
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (26, ?1)",
+                rusqlite::params![now],
+            ).ok();
         }
-        Ok(())
+
+        // Indexes for movements (hot query paths) - v27
+        if current_version < 27 {
+            let has_mov_idx: i64 = conn
+                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_movements_product_id'")
+                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+                .unwrap_or(0);
+            if has_mov_idx == 0 {
+                if let Err(e) = conn.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_movements_product_id ON movements(product_id);
+                     CREATE INDEX IF NOT EXISTS idx_movements_referencia_id ON movements(referencia_id);
+                     CREATE INDEX IF NOT EXISTS idx_movements_tipo ON movements(tipo);"
+                ) {
+                    eprintln!("Migración v27 movements indexes falló: {}", e);
+                }
+            }
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (27, ?1)",
+                rusqlite::params![now],
+            ).ok();
+        }
+
+        // Indexes for sales (hot query paths) - v28
+        if current_version < 28 {
+            let has_sales_idx: i64 = conn
+                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_sales_created_at'")
+                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+                .unwrap_or(0);
+            if has_sales_idx == 0 {
+                if let Err(e) = conn.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
+                     CREATE INDEX IF NOT EXISTS idx_sales_estado ON sales(estado);"
+                ) {
+                    eprintln!("Migración v28 sales indexes falló: {}", e);
+                }
+            }
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (28, ?1)",
+                rusqlite::params![now],
+            ).ok();
+        }
+
+        // Indexes for negocio_sales (hot query paths) - v29
+        if current_version < 29 {
+            let has_negocio_sales_idx: i64 = conn
+                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_negocio_sales_negocio_id'")
+                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
+                .unwrap_or(0);
+            if has_negocio_sales_idx == 0 {
+                if let Err(e) = conn.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_negocio_sales_negocio_id ON negocio_sales(negocio_id);
+                     CREATE INDEX IF NOT EXISTS idx_negocio_sales_created_at ON negocio_sales(created_at);"
+                ) {
+                    eprintln!("Migración v29 negocio_sales indexes falló: {}", e);
+                }
+            }
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (29, ?1)",
+                rusqlite::params![now],
+            ).ok();
+        }
+Ok(())
     }
 
     /// Ejecuta `f` dentro de una transacción IMMEDIATE.

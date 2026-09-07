@@ -377,75 +377,79 @@ pub fn obtener_gastos_recurrentes_activos(db: State<Database>) -> Result<Vec<Exp
 pub fn generar_gastos_recurrentes_mes(db: State<Database>, mes: String) -> Result<String, String> {
     db.licencia.validar()?;
 
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    db.with_transaction(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, incluir_en_calculo
+             FROM business_expenses
+             WHERE activo = 1 AND tipo = 'recurring'
+               AND fecha <= ?1
+               AND (fecha_fin IS NULL OR fecha_fin >= ?2)"
+        ).map_err(|e| e.to_string())?;
 
-    let mut stmt = conn.prepare(
-        "SELECT id, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, incluir_en_calculo
-         FROM business_expenses
-         WHERE activo = 1 AND tipo = 'recurring'
-           AND fecha <= ?1
-           AND (fecha_fin IS NULL OR fecha_fin >= ?2)"
-    ).map_err(|e| e.to_string())?;
+        let recurring = stmt.query_map(rusqlite::params![mes, mes], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i32>(7)?,
+            ))
+        }).map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect::<Vec<_>>();
 
-    let recurring = stmt.query_map(rusqlite::params![mes, mes], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, f64>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            row.get::<_, Option<String>>(6)?,
-            row.get::<_, i32>(7)?,
-        ))
-    }).map_err(|e| e.to_string())?
-    .filter_map(|r| r.ok())
-    .collect::<Vec<_>>();
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let mut generated = 0;
 
-    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let mut generated = 0;
+        for (_id, categoria, descripcion, monto, fecha_inicio, _fecha_fin, frecuencia, incluir_en_calculo) in recurring {
+            let should_generate = match frecuencia.as_deref() {
+                Some("monthly") => true,
+                Some("quarterly") => {
+                    let start = NaiveDate::parse_from_str(&fecha_inicio, "%Y-%m-%d").ok();
+                    let target = NaiveDate::parse_from_str(&format!("{}-01", mes), "%Y-%m-%d").ok();
+                    if let (Some(s), Some(t)) = (start, target) {
+                        let months_diff = (t.year() - s.year()) * 12 + (t.month() as i32 - s.month() as i32);
+                        months_diff % 3 == 0
+                    } else { false }
+                }
+                Some("yearly") => {
+                    let start = NaiveDate::parse_from_str(&fecha_inicio, "%Y-%m-%d").ok();
+                    let target = NaiveDate::parse_from_str(&format!("{}-01", mes), "%Y-%m-%d").ok();
+                    if let (Some(s), Some(t)) = (start, target) {
+                        t.month() == s.month()
+                    } else { false }
+                }
+                _ => false,
+            };
 
-    for (_id, categoria, descripcion, monto, fecha_inicio, _fecha_fin, frecuencia, incluir_en_calculo) in recurring {
-        let should_generate = match frecuencia.as_deref() {
-            Some("monthly") => true,
-            Some("quarterly") => {
-                let start = NaiveDate::parse_from_str(&fecha_inicio, "%Y-%m-%d").ok();
-                let target = NaiveDate::parse_from_str(&format!("{}-01", mes), "%Y-%m-%d").ok();
-                if let (Some(s), Some(t)) = (start, target) {
-                    let months_diff = (t.year() - s.year()) * 12 + (t.month() as i32 - s.month() as i32);
-                    months_diff % 3 == 0
-                } else { false }
-            }
-            Some("yearly") => {
-                let start = NaiveDate::parse_from_str(&fecha_inicio, "%Y-%m-%d").ok();
-                let target = NaiveDate::parse_from_str(&format!("{}-01", mes), "%Y-%m-%d").ok();
-                if let (Some(s), Some(t)) = (start, target) {
-                    t.month() == s.month()
-                } else { false }
-            }
-            _ => false,
-        };
+            if should_generate {
+                let target_date = format!("{}-01", mes);
+                // Check if a one-time expense for this recurring template and target month already exists.
+                // We match on categoria + descripcion + fecha + monto to avoid false positives from
+                // manually created expenses with the same description but different amount.
+                let exists: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM business_expenses
+                     WHERE tipo = 'one_time' AND categoria = ?1 AND fecha = ?2 AND descripcion = ?3 AND monto = ?4",
+                    rusqlite::params![categoria, target_date, descripcion, r2(monto)],
+                    |row| row.get(0),
+                ).unwrap_or(1);
 
-        if should_generate {
-            let target_date = format!("{}-01", mes);
-            let exists: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM business_expenses WHERE tipo = 'one_time' AND categoria = ?1 AND fecha = ?2 AND descripcion = ?3",
-                rusqlite::params![categoria, target_date, descripcion],
-                |row| row.get(0),
-            ).unwrap_or(1);
-
-            if exists == 0 {
-                conn.execute(
-                    "INSERT INTO business_expenses (tipo, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, activo, incluir_en_calculo, created_at, updated_at)
-                     VALUES ('one_time', ?1, ?2, ?3, ?4, NULL, NULL, 1, ?5, ?6, ?6)",
-                    rusqlite::params![categoria, descripcion, r2(monto), target_date, incluir_en_calculo, now],
-                ).ok();
-                generated += 1;
+                if exists == 0 {
+                    conn.execute(
+                        "INSERT INTO business_expenses (tipo, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, activo, incluir_en_calculo, created_at, updated_at)
+                         VALUES ('one_time', ?1, ?2, ?3, ?4, NULL, NULL, 1, ?5, ?6, ?6)",
+                        rusqlite::params![categoria, descripcion, r2(monto), target_date, incluir_en_calculo, now],
+                    ).map_err(|e| e.to_string())?;
+                    generated += 1;
+                }
             }
         }
-    }
 
-    Ok(format!("Generados {} gastos recurrentes para {}", generated, mes))
+        Ok(format!("Generados {} gastos recurrentes para {}", generated, mes))
+    })
 }
 
 #[tauri::command]
