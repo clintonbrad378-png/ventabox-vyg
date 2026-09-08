@@ -20,6 +20,21 @@ pub fn get_fingerprint() -> Result<String, String> {
             return Ok(id);
         }
         errores.push("wmic diskdrive serial falló".to_string());
+
+        if let Some(id) = try_bios_serial() {
+            return Ok(id);
+        }
+        errores.push("wmic bios serial falló".to_string());
+
+        if let Some(id) = try_baseboard_serial() {
+            return Ok(id);
+        }
+        errores.push("wmic baseboard serial falló".to_string());
+
+        if let Some(id) = try_hostname() {
+            return Ok(id);
+        }
+        errores.push("hostname no disponible".to_string());
     }
 
     #[cfg(target_os = "linux")]
@@ -173,6 +188,57 @@ fn try_disk_serial() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(target_os = "windows")]
+fn try_bios_serial() -> Option<String> {
+    let stdout = run_cmd("wmic", &["bios", "get", "serialnumber"])?;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("serialnumber")
+            && trimmed.len() > 3
+            && has_any_hexdigit(trimmed)
+        {
+            return Some(trimmed.to_uppercase());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn try_baseboard_serial() -> Option<String> {
+    let stdout = run_cmd("wmic", &["baseboard", "get", "serialnumber"])?;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("serialnumber")
+            && trimmed.len() > 3
+            && has_any_hexdigit(trimmed)
+        {
+            return Some(trimmed.to_uppercase());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn try_hostname() -> Option<String> {
+    // Intenta la variable de entorno primero (rápido, sin subproceso)
+    if let Ok(h) = std::env::var("COMPUTERNAME") {
+        let h = h.trim().to_uppercase();
+        if h.len() >= 3 {
+            return Some(format!("HOST-{}", h));
+        }
+    }
+    // Respaldo: ejecuta el comando hostname
+    let output = run_cmd("hostname", &[])?;
+    let h = output.trim().to_uppercase();
+    if h.len() >= 3 {
+        Some(format!("HOST-{}", h))
+    } else {
+        None
+    }
 }
 
 #[cfg(target_os = "linux")]

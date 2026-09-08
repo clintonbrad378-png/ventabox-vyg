@@ -26,6 +26,8 @@ pub struct LicenseData {
     pub emitida: String,
     pub expira: String,
     pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint_method: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -98,6 +100,17 @@ pub fn validar_licencia(ruta: &str) -> Result<LicenseData, LicenseError> {
 
     if fingerprint_actual != license_file.data.fingerprint {
         return Err(LicenseError::FingerprintNoCoincide);
+    }
+
+    // Después de verificar que el fingerprint coincide:
+    // Aviso informativo si la licencia está vinculada al nombre del equipo.
+    // No bloquea la validación, solo advierte que renombrar el equipo la invalidará.
+    if license_file.data.fingerprint.starts_with("HOST-") {
+        eprintln!(
+            "[LICENCIA] Esta licencia está vinculada al nombre del equipo '{}'. \
+             Si el equipo es renombrado, la licencia dejará de ser válida.",
+            license_file.data.fingerprint
+        );
     }
 
     let emitida = NaiveDate::parse_from_str(&license_file.data.emitida, "%Y-%m-%d")
@@ -245,6 +258,11 @@ mod tests {
     fn fingerprint_disponible() {
         let fp = crate::fingerprint::get_fingerprint().expect("El fingerprint debe obtenerse");
         assert!(!fp.is_empty());
-        eprintln!("fingerprint: {}", fp);
+        // Registra el tipo de método para que sea visible en la salida del test
+        if fp.starts_with("HOST-") {
+            eprintln!("ADVERTENCIA: fingerprint por hostname: {}", fp);
+        } else {
+            eprintln!("fingerprint por hardware: {}", fp);
+        }
     }
 }
