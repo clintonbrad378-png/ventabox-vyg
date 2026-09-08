@@ -10,6 +10,7 @@ import BankSection from "./configuracion/BankSection";
 import ImportSection from "./configuracion/ImportSection";
 import NegocioSection from "./configuracion/NegocioSection";
 import PrintSection from "./configuracion/PrintSection";
+import LicenseSection from "./configuracion/LicenseSection";
 
 export default function Configuracion() {
   const { t } = useLang();
@@ -26,6 +27,7 @@ export default function Configuracion() {
       </div>
 
       <PasswordSection />
+      <LicenseSection />
       <NegocioSection />
       <PrintSection />
       <ShortcutsSection />

@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { KeyRound, Upload, AlertCircle, CheckCircle2, Fingerprint, Copy, QrCode } from "lucide-react";
+import { KeyRound, Upload, AlertCircle, CheckCircle2, Fingerprint, Copy, QrCode, FlaskConical } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { useLang } from "../i18n";
 
@@ -10,6 +10,7 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
   const [fingerprint, setFingerprint] = useState("");
   const [cargando, setCargando] = useState(true);
   const [activando, setActivando] = useState(false);
+  const [generandoDemo, setGenerandoDemo] = useState(false);
   const [error, setError] = useState(errorInicial || null);
 
   useEffect(() => {
@@ -46,6 +47,25 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
     }
 
     setActivando(false);
+  };
+
+  const handleGenerarDemo = async () => {
+    setGenerandoDemo(true);
+    setError(null);
+
+    try {
+      const resultado = await invoke("generar_licencia_demo");
+
+      if (resultado.activa) {
+        onActivada();
+      } else {
+        setError(resultado.error || t("Error desconocido al generar la prueba"));
+      }
+    } catch (e) {
+      setError(t("Error al generar la prueba: {err}", { err: String(e) }));
+    }
+
+    setGenerandoDemo(false);
   };
 
   if (cargando) {
@@ -133,6 +153,33 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
               </>
             )}
           </button>
+
+          <div className="flex items-center gap-3 text-surface-600">
+            <div className="flex-1 h-px bg-surface-700/60" />
+            <span className="text-xs">{t("o")}</span>
+            <div className="flex-1 h-px bg-surface-700/60" />
+          </div>
+
+          <button
+            onClick={handleGenerarDemo}
+            disabled={activando || generandoDemo}
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-surface-800 hover:bg-surface-700 disabled:opacity-50 disabled:cursor-not-allowed text-surface-100 font-medium rounded-lg transition-colors border border-surface-600"
+          >
+            {generandoDemo ? (
+              <>
+                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-surface-100" />
+                {t("Generando prueba...")}
+              </>
+            ) : (
+              <>
+                <FlaskConical className="w-4 h-4" />
+                {t("Probar 7 días gratis")}
+              </>
+            )}
+          </button>
+          <p className="text-xs text-surface-500 text-center -mt-3">
+            {t("Prueba automática de 7 días en este equipo, una sola vez. Sin archivo de licencia.")}
+          </p>
         </div>
 
         <p className="text-center text-xs text-surface-600 mt-6">

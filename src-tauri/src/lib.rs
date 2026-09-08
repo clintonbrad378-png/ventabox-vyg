@@ -60,6 +60,7 @@ pub fn run() {
             commands::license::obtener_fingerprint,
             commands::license::obtener_estado_licencia,
             commands::license::activar_licencia,
+            commands::license::generar_licencia_demo,
             commands::warehouses::listar_almacenes,
             commands::warehouses::crear_almacen,
             commands::warehouses::eliminar_almacen,
