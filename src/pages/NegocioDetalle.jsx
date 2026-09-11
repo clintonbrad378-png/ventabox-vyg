@@ -40,7 +40,9 @@ export default function NegocioDetalle() {
   const [inventario, setInventario] = useState([]);
   const [loadingInv, setLoadingInv] = useState(false);
   const [showReabastecer, setShowReabastecer] = useState(false);
-  const [fuentesReabastecer, setFuentesReabastecer] = useState({ general: [], tienda: [] });
+  const [fuentesReabastecer, setFuentesReabastecer] = useState({ general: [], tienda: [], almacen: [] });
+  const [almacenesReab, setAlmacenesReab] = useState([]);
+  const [almacenReabId, setAlmacenReabId] = useState("");
   const [reabastecerSearch, setReabastecerSearch] = useState("");
   const [reabastecerForm, setReabastecerForm] = useState({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "", origen: "general", cantidadTienda: "" });
 
@@ -235,10 +237,19 @@ export default function NegocioDetalle() {
     setReabastecerForm({ product_id: "", cantidad: "", precio_venta: "", stock_minimo: "", origen: "general", cantidadTienda: "" });
     setReabastecerSearch("");
     try {
-      const [general, tienda] = await Promise.all([
+      const [general, tienda, almacenes] = await Promise.all([
         invoke("listar_inventario_general_disponible"),
         invoke("listar_inventario_tienda"),
+        invoke("listar_almacenes").catch(() => []),
       ]);
+      const lista = almacenes || [];
+      setAlmacenesReab(lista);
+      // La lista se recarga en cada apertura: conservar la selección solo si
+      // el almacén sigue existiendo; si no, usar el primero (o limpiar).
+      setAlmacenReabId((prev) => {
+        if (lista.some((a) => String(a.id) === String(prev))) return prev;
+        return lista.length > 0 ? String(lista[0].id) : "";
+      });
       setFuentesReabastecer({
         general: (general || [])
           .map((p) => ({
@@ -259,6 +270,7 @@ export default function NegocioDetalle() {
             unidad: s.unidad_medida,
           }))
           .filter((p) => p.stock > 0),
+        almacen: [],
       });
     } catch (e) {
       error(String(e));
@@ -266,12 +278,46 @@ export default function NegocioDetalle() {
     setShowReabastecer(true);
   }
 
+  async function cargarAlmacenReab(warehouseId) {
+    if (!warehouseId) {
+      setFuentesReabastecer((prev) => ({ ...prev, almacen: [] }));
+      return;
+    }
+    try {
+      const items = await invoke("listar_inventario_almacen", { warehouseId: parseInt(warehouseId) });
+      setFuentesReabastecer((prev) => ({
+        ...prev,
+        almacen: (items || [])
+          .map((w) => ({
+            product_id: w.product_id,
+            nombre: w.nombre,
+            stock: w.cantidad ?? 0,
+            costo: w.precio_unitario ?? 0,
+            unidad: w.unidad_medida,
+          }))
+          .filter((p) => p.stock > 0),
+      }));
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
   const origenReab = reabastecerForm.origen || "general";
+
+  // El inventario del almacén elegido se carga solo cuando se usa como
+  // origen: así siempre se consulta el almacén actualmente seleccionado
+  // (incluidos los recién creados) y no un id obsoleto del estado.
+  useEffect(() => {
+    if (!showReabastecer || origenReab !== "almacen" || !almacenReabId) return;
+    cargarAlmacenReab(almacenReabId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showReabastecer, origenReab, almacenReabId]);
 
   // Catálogo visible según origen. En mixto se unen ambas fuentes por
   // product_id (el desglose se hace abajo con los inputs, no en la lista).
   const listaReabastecer = (() => {
     if (origenReab === "tienda") return fuentesReabastecer.tienda;
+    if (origenReab === "almacen") return fuentesReabastecer.almacen;
     if (origenReab === "mixto") {
       const map = new Map();
       for (const g of fuentesReabastecer.general) {
@@ -313,6 +359,7 @@ export default function NegocioDetalle() {
     const prod = prodReabSeleccionado;
     const dispGeneral = prod ? (prod.stockGeneral ?? prod.stock ?? 0) : Infinity;
     const dispTienda = prod ? (prod.stockTienda ?? prod.stock ?? 0) : Infinity;
+    const dispAlmacen = prod ? (prod.stock ?? 0) : Infinity;
     let cantidadTienda = null;
     if (origen === "general" && cantidad > dispGeneral) {
       error(t("Stock insuficiente de '{nombre}': disponible {stock} {unidad}", { nombre: prod?.nombre ?? "", stock: fmt2(dispGeneral), unidad: prod?.unidad_medida || "" }));
@@ -321,6 +368,13 @@ export default function NegocioDetalle() {
     if (origen === "tienda" && cantidad > dispTienda) {
       error(t("Stock insuficiente de '{nombre}': disponible {stock} {unidad}", { nombre: prod?.nombre ?? "", stock: fmt2(dispTienda), unidad: prod?.unidad_medida || "" }));
       return;
+    }
+    if (origen === "almacen") {
+      if (!almacenReabId) { error(t("Selecciona el almacén de origen")); return; }
+      if (cantidad > dispAlmacen) {
+        error(t("Stock insuficiente de '{nombre}': disponible {stock} {unidad}", { nombre: prod?.nombre ?? "", stock: fmt2(dispAlmacen), unidad: prod?.unidad_medida || "" }));
+        return;
+      }
     }
     if (origen === "mixto") {
       cantidadTienda = a2(parseNum(reabastecerForm.cantidadTienda));
@@ -336,17 +390,31 @@ export default function NegocioDetalle() {
     }
     try {
       const stockMin = reabastecerForm.stock_minimo ? a2(parseNum(reabastecerForm.stock_minimo)) : null;
-      const msg = await invoke("transferir_a_negocio", {
-        input: {
-          negocio_id: nid,
-          product_id: parseInt(reabastecerForm.product_id),
-          cantidad,
-          precio_venta: precioVenta,
-          stock_minimo: stockMin,
-          origen,
-          cantidad_tienda: cantidadTienda,
-        },
-      });
+      let msg;
+      if (origen === "almacen") {
+        msg = await invoke("transferir_desde_almacen_a_negocio", {
+          input: {
+            warehouse_id: parseInt(almacenReabId),
+            negocio_id: nid,
+            product_id: parseInt(reabastecerForm.product_id),
+            cantidad,
+            precio_venta: precioVenta,
+            stock_minimo: stockMin,
+          },
+        });
+      } else {
+        msg = await invoke("transferir_a_negocio", {
+          input: {
+            negocio_id: nid,
+            product_id: parseInt(reabastecerForm.product_id),
+            cantidad,
+            precio_venta: precioVenta,
+            stock_minimo: stockMin,
+            origen,
+            cantidad_tienda: cantidadTienda,
+          },
+        });
+      }
       success(msg);
       setShowReabastecer(false);
       cargarInventario();
@@ -845,7 +913,7 @@ export default function NegocioDetalle() {
             <div className="rounded-2xl border border-surface-700 p-8 text-center text-surface-500 bg-surface-800/50">
               <Package className="w-14 h-14 mx-auto mb-3 opacity-50" />
               <p>{t("Sin productos en este negocio")}</p>
-              <p className="text-sm mt-1">{t("Usa Reabastecer para traer productos del almacén o la tienda")}</p>
+              <p className="text-sm mt-1">{t("Usa Reabastecer para traer productos del inventario general, la tienda principal o un almacén")}</p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -889,11 +957,26 @@ export default function NegocioDetalle() {
               <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 mb-3">
                 <Search size={16} className="text-surface-500 flex-shrink-0" />
                 <input
+                  type="text"
                   value={ventaSearch}
                   onChange={(e) => setVentaSearch(e.target.value)}
                   placeholder={t("Buscar producto...")}
-                  className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label={t("Buscar producto...")}
+                  className="flex-1 min-w-0 bg-transparent border-none outline-none text-surface-50 caret-primary-400 text-sm py-2.5 placeholder:text-surface-500 w-full"
                 />
+                {ventaSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setVentaSearch("")}
+                    className="text-surface-500 hover:text-surface-200 p-1 rounded-md transition-colors shrink-0"
+                    aria-label={t("Limpiar búsqueda")}
+                    title={t("Limpiar búsqueda")}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
               </div>
               <div className="max-h-[380px] overflow-y-auto space-y-2 pr-1">
                 {filtradosVenta.length === 0 ? (
@@ -1406,33 +1489,69 @@ export default function NegocioDetalle() {
       {/* Modal Reabastecer */}
       <Modal isOpen={showReabastecer} onClose={() => setShowReabastecer(false)} title={t("Reabastecer Negocio")} size="lg">
         <div className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-surface-300 mb-1">{t("Origen")}</label>
-            <Select
-              value={origenReab}
-              onChange={(e) => { setReabastecerForm({ ...reabastecerForm, origen: e.target.value, product_id: "" }); setReabastecerSearch(""); }}
-              options={[
-                { value: "general", label: `${t("Almacén")}` },
-                { value: "tienda", label: `${t("Tienda")}` },
-                { value: "mixto", label: `${t("Mixto")}` },
-              ]}
-              className="w-full"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-surface-300 mb-1">{t("Origen")}</label>
+              <Select
+                value={origenReab}
+                onChange={(e) => { setReabastecerForm({ ...reabastecerForm, origen: e.target.value, product_id: "" }); setReabastecerSearch(""); }}
+                options={[
+                  { value: "general", label: `${t("Inventario general")}` },
+                  { value: "tienda", label: `${t("Tienda principal")}` },
+                  { value: "almacen", label: `${t("Almacén")}` },
+                  { value: "mixto", label: `${t("Mixto")}` },
+                ]}
+                className="w-full"
+              />
+            </div>
+            {origenReab === "almacen" && (
+              <div>
+                <label className="block text-xs font-medium text-surface-300 mb-1">{t("Almacén")}</label>
+                {(almacenesReab || []).length === 0 ? (
+                  <p className="text-sm text-warning-500 rounded-xl border border-warning-500/30 bg-warning-500/5 p-3">
+                    {t("Aún no hay almacenes. Créalos en la sección Almacenes para surtir este negocio.")}
+                  </p>
+                ) : (
+                  <Select
+                    value={almacenReabId}
+                    onChange={(e) => { setAlmacenReabId(e.target.value); setReabastecerForm((f) => ({ ...f, product_id: "" })); setReabastecerSearch(""); }}
+                    options={(almacenesReab || []).map((a) => ({ value: String(a.id), label: a.nombre }))}
+                    placeholder={t("Seleccionar almacén...")}
+                    className="w-full"
+                  />
+                )}
+              </div>
+            )}
           </div>
           <div>
             <label className="block text-xs font-medium text-surface-300 mb-1">{t("Producto")}</label>
             <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 mb-2">
               <Search size={16} className="text-surface-500 flex-shrink-0" />
               <input
+                type="text"
                 value={reabastecerSearch}
                 onChange={(e) => setReabastecerSearch(e.target.value)}
                 placeholder={t("Buscar producto por nombre...")}
-                className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t("Buscar producto por nombre...")}
+                className="flex-1 min-w-0 bg-transparent border-none outline-none text-surface-50 caret-primary-400 text-sm py-2.5 placeholder:text-surface-500 w-full"
               />
+              {reabastecerSearch && (
+                <button
+                  type="button"
+                  onClick={() => setReabastecerSearch("")}
+                  className="text-surface-500 hover:text-surface-200 p-1 rounded-md transition-colors shrink-0"
+                  aria-label={t("Limpiar búsqueda")}
+                  title={t("Limpiar búsqueda")}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
             {listaReabastecer.length === 0 ? (
               <p className="text-center text-surface-500 text-sm py-4 rounded-xl border border-surface-700 bg-surface-800/50">
-                {origenReab === "tienda" ? t("No hay productos disponibles en tienda") : origenReab === "mixto" ? t("No hay productos disponibles en almacén ni tienda") : t("No hay productos disponibles en almacén")}
+                {origenReab === "tienda" ? t("No hay productos disponibles en tienda") : origenReab === "almacen" ? t("No hay productos en este almacén (elige otro almacén)") : origenReab === "mixto" ? t("No hay productos disponibles en general ni tienda") : t("No hay productos disponibles en inventario general")}
               </p>
             ) : (
               <>
@@ -1441,7 +1560,17 @@ export default function NegocioDetalle() {
                 )}
                 <div className="max-h-60 overflow-y-auto rounded-xl border border-surface-700 bg-surface-800/50">
                   {productosFiltradosReabastecer.length === 0 ? (
-                    <p className="text-center text-surface-500 text-sm py-4">{t("Sin resultados")}</p>
+                    <div className="text-center py-6 px-4">
+                      <p className="text-surface-500 text-sm">{t("Sin resultados")}</p>
+                      {reabastecerSearch && (
+                        <Button
+                          variant="ghost" size="sm" className="mt-2"
+                          onClick={() => setReabastecerSearch("")}
+                        >
+                          {t("Limpiar búsqueda")}
+                        </Button>
+                      )}
+                    </div>
                   ) : (
                     productosFiltradosReabastecer.map((p) => {
                       const selected = String(p.product_id) === String(reabastecerForm.product_id);
@@ -1504,7 +1633,12 @@ export default function NegocioDetalle() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowReabastecer(false)}>{t("Cancelar")}</Button>
-          <Button onClick={handleReabastecer}>{t("Transferir")}</Button>
+          <Button
+            onClick={handleReabastecer}
+            disabled={!reabastecerForm.product_id || !reabastecerForm.cantidad || !reabastecerForm.precio_venta || (origenReab === "almacen" && !almacenReabId)}
+          >
+            {t("Transferir")}
+          </Button>
         </div>
       </Modal>
 
@@ -1530,11 +1664,26 @@ export default function NegocioDetalle() {
             <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 mb-2">
               <Search size={16} className="text-surface-500 flex-shrink-0" />
               <input
+                type="text"
                 value={mermaSearch}
                 onChange={(e) => setMermaSearch(e.target.value)}
                 placeholder={t("Buscar producto por nombre...")}
-                className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
+                autoComplete="off"
+                spellCheck={false}
+                aria-label={t("Buscar producto por nombre...")}
+                className="flex-1 min-w-0 bg-transparent border-none outline-none text-surface-50 caret-primary-400 text-sm py-2.5 placeholder:text-surface-500 w-full"
               />
+              {mermaSearch && (
+                <button
+                  type="button"
+                  onClick={() => setMermaSearch("")}
+                  className="text-surface-500 hover:text-surface-200 p-1 rounded-md transition-colors shrink-0"
+                  aria-label={t("Limpiar búsqueda")}
+                  title={t("Limpiar búsqueda")}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
             {inventario.length === 0 ? (
               <p className="text-center text-surface-500 text-sm py-4 rounded-xl border border-surface-700 bg-surface-800/50">{t("Sin productos en este negocio")}</p>

@@ -20,9 +20,11 @@ pub struct WarehouseInventoryItem {
     pub product_id: i64,
     pub nombre: String,
     pub categoria: String,
+    pub descripcion: String,
     pub cantidad: f64,
     pub unidad_medida: String,
     pub precio_unitario: f64,
+    pub stock_minimo: f64,
     pub updated_at: String,
 }
 
@@ -110,10 +112,11 @@ pub fn listar_inventario_almacen(db: State<Database>, warehouse_id: i64) -> Resu
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
         "SELECT wi.id, wi.warehouse_id, p.id, p.nombre, COALESCE(p.categoria,''),
-                wi.cantidad, p.unidad_medida, p.precio_unitario, wi.updated_at
+                COALESCE(p.descripcion,''), wi.cantidad, p.unidad_medida,
+                p.precio_unitario, COALESCE(p.stock_minimo,0), wi.updated_at
          FROM warehouse_inventory wi
          JOIN products p ON p.id = wi.product_id AND p.activo = 1
-         WHERE wi.warehouse_id = ?1 AND wi.cantidad > 0
+         WHERE wi.warehouse_id = ?1
          ORDER BY p.nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map(rusqlite::params![warehouse_id], |row| {
@@ -123,10 +126,12 @@ pub fn listar_inventario_almacen(db: State<Database>, warehouse_id: i64) -> Resu
             product_id: row.get(2)?,
             nombre: row.get(3)?,
             categoria: row.get(4)?,
-            cantidad: row.get(5)?,
-            unidad_medida: row.get(6)?,
-            precio_unitario: row.get(7)?,
-            updated_at: row.get(8)?,
+            descripcion: row.get(5)?,
+            cantidad: row.get(6)?,
+            unidad_medida: row.get(7)?,
+            precio_unitario: row.get(8)?,
+            stock_minimo: row.get(9)?,
+            updated_at: row.get(10)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -229,6 +234,113 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
 }
 
 #[derive(Debug, Deserialize)]
+pub struct WarehouseToNegocioInput {
+    pub warehouse_id: i64,
+    pub negocio_id: i64,
+    pub product_id: i64,
+    pub cantidad: f64,
+    pub precio_venta: f64,
+    pub stock_minimo: Option<f64>,
+}
+
+/// Distribuye stock desde un almacén hacia un punto de venta (negocio de la cadena).
+/// Descuenta de `warehouse_inventory` y suma en `negocio_inventory`,
+/// registrando el movimiento como `transfer_negocio` con el almacén de origen.
+#[tauri::command]
+pub fn transferir_desde_almacen_a_negocio(
+    db: State<Database>,
+    input: WarehouseToNegocioInput,
+) -> Result<String, String> {
+    db.licencia.validar()?;
+    let cantidad = r2(input.cantidad);
+    let precio_venta = r2(input.precio_venta);
+    let stock_minimo = input.stock_minimo.map(r2);
+    if !(cantidad > 0.0) {
+        return Err("La cantidad debe ser mayor a 0".to_string());
+    }
+    if !(precio_venta > 0.0) {
+        return Err("El precio de venta debe ser mayor a 0".to_string());
+    }
+
+    db.with_transaction(|conn| {
+        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+        let (nombre_almacen,): (String,) = conn.query_row(
+            "SELECT nombre FROM warehouses WHERE id=?1",
+            rusqlite::params![input.warehouse_id],
+            |row| Ok((row.get(0)?,)),
+        ).map_err(|_| "Almacén no encontrado".to_string())?;
+
+        let (nombre_negocio,): (String,) = conn.query_row(
+            "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
+            rusqlite::params![input.negocio_id],
+            |row| Ok((row.get(0)?,)),
+        ).map_err(|_| "Negocio no encontrado".to_string())?;
+
+        let (nombre, cant_almacen, um): (String, f64, String) = conn.query_row(
+            "SELECT p.nombre, COALESCE(wi.cantidad, 0), p.unidad_medida
+             FROM warehouse_inventory wi
+             JOIN products p ON p.id = wi.product_id
+             WHERE wi.warehouse_id=?1 AND wi.product_id=?2",
+            rusqlite::params![input.warehouse_id, input.product_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).map_err(|_| "Producto no encontrado en el almacén".to_string())?;
+
+        if cant_almacen < cantidad {
+            return Err(format!(
+                "Stock insuficiente en '{}': disponible {} {}, solicitado {}",
+                nombre_almacen, cant_almacen, um, cantidad
+            ));
+        }
+
+        conn.execute(
+            "UPDATE warehouse_inventory SET cantidad = cantidad - ?1, updated_at=?2 WHERE warehouse_id=?3 AND product_id=?4",
+            rusqlite::params![cantidad, now, input.warehouse_id, input.product_id],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "DELETE FROM warehouse_inventory WHERE warehouse_id=?1 AND product_id=?2 AND cantidad <= 0",
+            rusqlite::params![input.warehouse_id, input.product_id],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO negocio_inventory (negocio_id, product_id, cantidad, precio_venta, stock_minimo, unidad_medida, updated_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, unidad_medida, ?6 FROM products WHERE id = ?2
+             ON CONFLICT(negocio_id, product_id) DO UPDATE SET
+                cantidad     = cantidad + excluded.cantidad,
+                precio_venta = excluded.precio_venta,
+                stock_minimo = excluded.stock_minimo,
+                updated_at   = excluded.updated_at",
+            rusqlite::params![
+                input.negocio_id,
+                input.product_id,
+                cantidad,
+                precio_venta,
+                stock_minimo.unwrap_or(0.0),
+                now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+             VALUES ('transfer_negocio', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!(
+                    "Distribución desde '{}': {} {} de '{}' al negocio '{}' (P.Venta: ${:.2})",
+                    nombre_almacen, cantidad, um, nombre, nombre_negocio, precio_venta
+                ),
+                input.product_id, cantidad, um, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        Ok(format!(
+            "{} {} de '{}' distribuido al negocio '{}' desde '{}'",
+            cantidad, um, nombre, nombre_negocio, nombre_almacen
+        ))
+    })
+}
+
+#[derive(Debug, Deserialize)]
 pub struct WarehouseEntryInput {
     pub warehouse_id: i64,
     pub product_id: i64,
@@ -309,27 +421,38 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
 pub struct ProductoAlmacenDisponible {
     pub id: i64,
     pub nombre: String,
+    pub categoria: String,
+    pub descripcion: String,
     pub cantidad_general: f64,
+    pub cantidad_en_almacen: f64,
     pub unidad_medida: String,
     pub precio_unitario: f64,
+    pub stock_minimo: f64,
 }
 
 #[tauri::command]
-pub fn listar_productos_para_almacen(db: State<Database>, _warehouse_id: i64) -> Result<Vec<ProductoAlmacenDisponible>, String> {
+pub fn listar_productos_para_almacen(db: State<Database>, warehouse_id: i64) -> Result<Vec<ProductoAlmacenDisponible>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.nombre, p.cantidad_general, p.unidad_medida, p.precio_unitario
+        "SELECT p.id, p.nombre, COALESCE(p.categoria,''), COALESCE(p.descripcion,''),
+                p.cantidad_general, COALESCE(wi.cantidad, 0),
+                p.unidad_medida, p.precio_unitario, COALESCE(p.stock_minimo, 0)
          FROM products p
-         WHERE p.activo = 1 AND (p.cantidad_general > 0)
+         LEFT JOIN warehouse_inventory wi ON wi.product_id = p.id AND wi.warehouse_id = ?1
+         WHERE p.activo = 1
          ORDER BY p.nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
-    let items = stmt.query_map([], |row| {
+    let items = stmt.query_map(rusqlite::params![warehouse_id], |row| {
         Ok(ProductoAlmacenDisponible {
             id: row.get(0)?,
             nombre: row.get(1)?,
-            cantidad_general: row.get(2)?,
-            unidad_medida: row.get(3)?,
-            precio_unitario: row.get(4)?,
+            categoria: row.get(2)?,
+            descripcion: row.get(3)?,
+            cantidad_general: row.get(4)?,
+            cantidad_en_almacen: row.get(5)?,
+            unidad_medida: row.get(6)?,
+            precio_unitario: row.get(7)?,
+            stock_minimo: row.get(8)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -353,6 +476,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
     db.licencia.validar()?;
     let precio_unitario = r2(input.precio_unitario);
     let cantidad_general = r2(input.cantidad_general);
+    let stock_minimo = input.stock_minimo.map(r2).unwrap_or(0.0);
     if input.nombre.trim().is_empty() {
         return Err("El nombre del producto es obligatorio".to_string());
     }
@@ -369,6 +493,16 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let desc = input.descripcion.unwrap_or_default();
     let cat = input.categoria.unwrap_or_default();
+    // Mismo normalizado que el inventario general: primera letra en mayúscula
+    // y sin duplicados (insensible a mayúsculas).
+    let nombre_normalizado = {
+        let trimmed = input.nombre.trim();
+        let mut chars = trimmed.chars();
+        match chars.next() {
+            None => String::new(),
+            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        }
+    };
 
     db.with_transaction(|conn| {
         let (nombre_almacen,): (String,) = conn.query_row(
@@ -377,10 +511,12 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
             |row| Ok((row.get(0)?,)),
         ).map_err(|_| "Almacén no encontrado".to_string())?;
 
+        crate::commands::products::check_nombre_duplicado(conn, &nombre_normalizado, None)?;
+
         conn.execute(
-            "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)",
-            rusqlite::params![input.nombre, desc, cat, precio_unitario, input.unidad_medida, now, now],
+            "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)",
+            rusqlite::params![nombre_normalizado, desc, cat, precio_unitario, input.unidad_medida, stock_minimo, now, now],
         ).map_err(|e| e.to_string())?;
 
         let product_id = conn.last_insert_rowid();
@@ -395,7 +531,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
             "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
              VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![
-                format!("Se creó el producto '{}' en el almacén '{}' ({})", input.nombre, nombre_almacen, input.unidad_medida),
+                format!("Se creó el producto '{}' en el almacén '{}' ({})", nombre_normalizado, nombre_almacen, input.unidad_medida),
                 product_id, cantidad_general, input.unidad_medida, now
             ],
         ).map_err(|e| e.to_string())?;
@@ -403,7 +539,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
         Ok(WarehouseProductResult {
             id: product_id,
             product_id,
-            nombre: input.nombre,
+            nombre: nombre_normalizado,
             cantidad: cantidad_general,
             unidad_medida: input.unidad_medida,
             precio_unitario,

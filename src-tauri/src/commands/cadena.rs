@@ -757,6 +757,77 @@ pub fn entrar_a_negocio(db: State<Database>, input: NegocioEntryInput) -> Result
     })
 }
 
+/// Quita un producto del inventario de un negocio (p. ej. desde Entrantes).
+/// Solo borra la fila de `negocio_inventory` y deja constancia en movimientos;
+/// el producto global y el historial de ventas se conservan.
+#[tauri::command]
+pub fn eliminar_producto_de_negocio(
+    db: State<Database>,
+    negocio_id: i64,
+    product_id: i64,
+) -> Result<(), String> {
+    db.licencia.validar()?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| {
+        let (nombre_negocio,): (String,) = conn.query_row(
+            "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
+            rusqlite::params![negocio_id],
+            |row| Ok((row.get(0)?,)),
+        ).map_err(|_| "Negocio no encontrado".to_string())?;
+
+        let nombre: String = conn.query_row(
+            "SELECT nombre FROM products WHERE id=?1",
+            rusqlite::params![product_id],
+            |row| row.get(0),
+        ).map_err(|_| "Producto no encontrado".to_string())?;
+
+        conn.execute(
+            "DELETE FROM negocio_inventory WHERE negocio_id=?1 AND product_id=?2",
+            rusqlite::params![negocio_id, product_id],
+        ).map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, created_at)
+             VALUES ('delete', ?1, ?2, ?3)",
+            rusqlite::params![
+                format!("Se quitó '{}' del inventario del negocio '{}'", nombre, nombre_negocio),
+                product_id, now
+            ],
+        ).map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// Elimina del inventario del negocio las filas sin stock (cantidad <= 0).
+#[tauri::command]
+pub fn descontinuar_sin_stock_negocio(db: State<Database>, negocio_id: i64) -> Result<i64, String> {
+    db.licencia.validar()?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM negocio_inventory WHERE negocio_id=?1 AND cantidad <= 0",
+            rusqlite::params![negocio_id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if count == 0 {
+            return Ok(0);
+        }
+        conn.execute(
+            "DELETE FROM negocio_inventory WHERE negocio_id=?1 AND cantidad <= 0",
+            rusqlite::params![negocio_id],
+        ).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, created_at)
+             VALUES ('bulk_delete', ?1, ?2)",
+            rusqlite::params![
+                format!("Limpieza: {} producto(s) sin stock eliminados del negocio {}", count, negocio_id),
+                now
+            ],
+        ).map_err(|e| e.to_string())?;
+        Ok(count)
+    })
+}
+
 /// Edita los datos administrativos de una venta del negocio/// (dependiente y notas). No toca stock, items ni pagos.
 #[tauri::command]
 pub fn editar_venta_negocio(

@@ -92,6 +92,11 @@
   --color-text: var(--color-surface-50);
   --color-text-muted: var(--color-surface-400);
   --color-text-subtle: var(--color-surface-500);
+  /* La app es tema oscuro: los controles nativos (desplegables de <select>,
+     spinners numéricos, calendarios, scrollbars) deben dibujarse oscuros.
+     Sin esto, en algunos webviews el popup del <select> sale con fondo claro
+     y el texto (claro) queda invisible. */
+  color-scheme: dark;
 }
 
 @layer base {
@@ -137,6 +142,16 @@
   
   input, select, textarea, button {
     transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+
+  /* Cinturón y tirantes para el popup nativo del <select>: algunos webviews
+     ignoran color-scheme y pintan las opciones con fondo del sistema. */
+  select option {
+    background-color: var(--color-surface-900);
+    color: var(--color-surface-50);
+  }
+  select option:disabled {
+    color: var(--color-surface-500);
   }
   
   @media print {
@@ -248,11 +263,6 @@
 @keyframes pulse-soft {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.6; }
-}
-
-input[type="date"],
-input[type="month"] {
-  color-scheme: dark;
 }
 
 /* Impresion de tickets: pagina de 80mm continuo (impresora termica) */
