@@ -72,12 +72,13 @@ export default function Almanaque() {
     invoke("get_business_name").then((v) => { if (v) setNombrePrincipal(v); }).catch(() => {});
   }, []);
 
-  // Últimos 12 meses para el análisis global
+  // Últimos 12 meses hasta el mes de la fecha seleccionada,
+  // para que coincidan con el día/período elegido arriba
   const mesesLista = useMemo(() => {
     const out = [];
-    const now = new Date();
+    const base = parseISO(fecha);
     for (let i = MESES_ANALISIS - 1; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const d = new Date(base.getFullYear(), base.getMonth() - i, 1);
       const y = d.getFullYear();
       const m = d.getMonth();
       const last = new Date(y, m + 1, 0).getDate();
@@ -90,7 +91,7 @@ export default function Almanaque() {
       });
     }
     return out;
-  }, [lang]);
+  }, [lang, fecha]);
 
   const cargarMarcas = useCallback(async (negocioId) => {
     try {
@@ -815,6 +816,9 @@ export default function Almanaque() {
               contentClassName="p-5 sm:p-6"
               className="mt-8"
             >
+              <p className="text-sm text-surface-400 mb-6">
+                {t("12 meses hasta")} <span className="font-mono text-surface-200 capitalize">{mesesLista.length ? mesesLista[mesesLista.length - 1].etiqueta : ""}</span>
+              </p>
               {loadingMes ? (
                 <div className="animate-pulse space-y-3">
                   <div className="h-56 bg-surface-800/50 rounded-xl" />
