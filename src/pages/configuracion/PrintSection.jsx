@@ -5,7 +5,7 @@ import { useToast } from "@hooks/useToast";
 import { useAuth } from "../../context/AuthContext";
 import { useLang } from "../../i18n";
 import { Button, Select, SectionCard } from "../../components/ui";
-import { applyPrintWidth } from "../../utils/print";
+import { applyDocumentPage, setTicketWidth } from "../../utils/print";
 
 export default function PrintSection() {
   const { success, error } = useToast();
@@ -22,8 +22,11 @@ export default function PrintSection() {
     setSaving(true);
     try {
       await invoke("set_print_width", { width });
-      applyPrintWidth(width);
-      success(t("Ancho de papel guardado"));
+      // El ancho solo afecta a los tickets (Ventas / factura individual).
+      // Los inventarios y reportes siempre salen en hoja grande (A4).
+      setTicketWidth(width);
+      applyDocumentPage();
+      success(t("Ancho de papel guardado (solo tickets de venta)"));
     } catch (e) {
       error(String(e));
     } finally {
@@ -35,7 +38,7 @@ export default function PrintSection() {
     <SectionCard title={t("Impresión de Tickets")} icon={Printer}>
       <div className="space-y-4">
         <p className="text-sm text-surface-400">
-          {t("Configura el ancho del papel para la impresora térmica de tickets.")}
+          {t("Configura el ancho del papel para la impresora térmica de tickets (solo comprobantes de venta). Los inventarios, reportes e historial se imprimen en hoja grande (A4).")}
         </p>
         <div className="flex items-end gap-3">
           <Select

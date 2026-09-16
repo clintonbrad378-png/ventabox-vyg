@@ -6,6 +6,7 @@ import { useLang } from "../i18n";
 import { useAuth } from "../context/AuthContext";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Input } from "../components/ui";
+import { applyTicketPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function VentasCredito() {
@@ -50,6 +51,7 @@ export default function VentasCredito() {
   }, []);
 
   const handlePrint = () => {
+    applyTicketPage();
     setTimeout(() => window.print(), 100);
   };
 

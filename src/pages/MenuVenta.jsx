@@ -4,6 +4,7 @@ import { Printer, RefreshCw } from "lucide-react";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { Button, Modal } from "../components/ui";
+import { applyDocumentPage } from "../utils/print";
 
 export default function MenuVenta() {
   const { t, lang } = useLang();
@@ -28,6 +29,8 @@ export default function MenuVenta() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Hoja grande (A4): formulario de papel para llenar a mano.
+      applyDocumentPage();
       window.print();
       setPrinting(false);
     }, 100);

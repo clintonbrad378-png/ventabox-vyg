@@ -11,6 +11,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2, parseNum, a2, redondear } from "../utils/numbers";
 import { Button, Input, Textarea, Modal, KpiCard, SectionCard, Badge, Select } from "../components/ui";
+import { applyDocumentPage, applyTicketPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import NegocioCharts from "./components/NegocioCharts";
 import NegocioTopProductos from "./components/NegocioTopProductos";
@@ -598,6 +599,18 @@ export default function NegocioDetalle() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Resumen del período: hoja grande (A4).
+      applyDocumentPage();
+      window.print();
+      setPrinting(false);
+    }, 100);
+  };
+
+  const handlePrintTicket = () => {
+    setPrinting(true);
+    setTimeout(() => {
+      // Venta individual / día: ticket térmico.
+      applyTicketPage();
       window.print();
       setPrinting(false);
     }, 100);
@@ -1872,7 +1885,7 @@ export default function NegocioDetalle() {
           <Button variant="secondary" icon={Download} onClick={() => handleExportSalePdf(showSalePrint)} isLoading={exportando}>
             {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
-          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+          <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
@@ -1925,7 +1938,7 @@ export default function NegocioDetalle() {
               <Button variant="secondary" icon={Download} onClick={() => handleExportDayPdf(showDayPrint)} isLoading={exportando}>
                 {exportando ? t("Generando...") : t("Exportar PDF")}
               </Button>
-              <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+              <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
                 {printing ? t("Preparando...") : t("Imprimir")}
               </Button>
             </div>

@@ -12,6 +12,7 @@ import Ventas from "./pages/Ventas";
 import VentasCredito from "./pages/VentasCredito";
 import Movimientos from "./pages/Movimientos";
 import HistorialVentas from "./pages/HistorialVentas";
+import Almanaque from "./pages/Almanaque";
 import Reportes from "./pages/Reportes";
 import MenuVenta from "./pages/MenuVenta";
 import Almacenes from "./pages/Almacenes";
@@ -140,6 +141,7 @@ function AppContent() {
               <Route path="/gastos" element={<ErrorBoundary><Gastos /></ErrorBoundary>} />
               <Route path="/movimientos" element={<ErrorBoundary><Movimientos /></ErrorBoundary>} />
               <Route path="/historial" element={<ErrorBoundary><HistorialVentas /></ErrorBoundary>} />
+              <Route path="/almanaque" element={<ErrorBoundary><Almanaque /></ErrorBoundary>} />
               <Route path="/reportes" element={<ErrorBoundary><Reportes /></ErrorBoundary>} />
               <Route path="/menu-venta" element={<ErrorBoundary><MenuVenta /></ErrorBoundary>} />
               <Route path="/almacenes" element={<ErrorBoundary><Almacenes /></ErrorBoundary>} />
@@ -189,6 +191,8 @@ function App() {
   }, [verificarLicencia]);
 
   useEffect(() => {
+    // El @page global siempre es A4 (documentos grandes). El ancho del ticket
+    // solo se aplica puntualmente al imprimir facturas vía applyTicketPage().
     invoke("get_print_width").then(w => applyPrintWidth(w)).catch(() => applyPrintWidth(80));
   }, []);
 

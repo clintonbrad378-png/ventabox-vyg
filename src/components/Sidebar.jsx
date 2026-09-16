@@ -3,7 +3,7 @@ import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
   Warehouse, Settings, UserCog, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
-  DollarSign, Building2, ChevronDown, CreditCard,
+  DollarSign, Building2, ChevronDown, CreditCard, CalendarDays,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAuth } from "../context/AuthContext";
@@ -25,6 +25,7 @@ const gruposGerente = [
         { to: "/ventas-credito", label: "Ventas a Crédito", icon: CreditCard },
         { to: "/movimientos", label: "Movimientos", icon: History },
         { to: "/historial", label: "Historial Ventas", icon: BarChart3 },
+        { to: "/almanaque", label: "Almanaque", icon: CalendarDays },
         { to: "/reportes", label: "Reportes", icon: FileText },
         { to: "/merma", label: "Mermas", icon: Archive },
         { to: "/menu-venta", label: "Menú Venta", icon: Printer },

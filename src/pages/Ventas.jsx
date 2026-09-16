@@ -6,6 +6,7 @@ import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog } from "../components/ui";
 import { parseNum, redondear, a2, fmt2 } from "../utils/numbers";
+import { applyTicketPage } from "../utils/print";
 import { useNavigate } from "react-router-dom";
 
 function calcularPago(total, limite, modo) {
@@ -283,6 +284,8 @@ export default function Ventas() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Ticket térmico (80/58mm según Configuración).
+      applyTicketPage();
       window.print();
       setPrinting(false);
     }, 100);

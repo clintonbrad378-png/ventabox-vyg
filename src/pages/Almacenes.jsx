@@ -9,6 +9,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2, parseNum, a2 } from "../utils/numbers";
 import { Button, Input, Select, Textarea, Modal, Badge, SectionCard } from "../components/ui";
+import { applyDocumentPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
@@ -367,10 +368,11 @@ export default function Almacenes() {
     }
   }
 
-  // ---- Imprimir / PDF (igual que el principal) ----
+  // ---- Imprimir / PDF (hoja grande A4, igual que el principal) ----
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      applyDocumentPage();
       window.print();
       setPrinting(false);
     }, 100);

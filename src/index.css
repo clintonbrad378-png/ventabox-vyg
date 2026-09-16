@@ -162,8 +162,8 @@
        todo a la primera hoja). */
     .fixed.inset-0 { position: static !important; inset: auto !important; display: block !important; padding: 0 !important; margin: 0 !important; overflow: visible !important; background: none !important; }
     .fixed.inset-0 * { max-height: none !important; overflow: visible !important; }
-    .print-area, .print-area * { visibility: visible; }
-    .print-area { position: static; width: 100%; overflow: visible; }
+    .print-area, .print-area * { visibility: visible; color: #000 !important; }
+    .print-area { position: static; width: 100%; overflow: visible; background: #fff !important; }
     .print-area table { color: #000; border-color: #ccc; border-collapse: collapse; }
     .print-area thead { display: table-header-group; }
     .print-area tr { break-inside: avoid; }
@@ -271,8 +271,11 @@
   50% { opacity: 0.6; }
 }
 
-/* Impresion de tickets: pagina de 80mm continuo (impresora termica) */
+/* Impresión por defecto: hoja grande (A4) para documentos de oficina
+   (inventarios, reportes, historial, almanaque...).
+   Los tickets de venta usan papel térmico 80/58mm y lo fijan justo antes
+   de imprimir vía applyTicketPage() en src/utils/print.js. */
 @page {
-  size: 80mm auto;
-  margin: 0;
+  size: A4 portrait;
+  margin: 12mm;
 }

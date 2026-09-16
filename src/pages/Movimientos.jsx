@@ -5,6 +5,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { Button, Input, Select, SectionCard, Modal } from "../components/ui";
+import { applyDocumentPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 const tipoLabels = {
@@ -52,6 +53,8 @@ export default function Movimientos() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Hoja grande (A4).
+      applyDocumentPage();
       window.print();
       setPrinting(false);
     }, 100);

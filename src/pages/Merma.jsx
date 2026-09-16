@@ -5,6 +5,7 @@ import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { Button, Input, Select, Modal, Badge } from "../components/ui";
+import { applyDocumentPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function Merma() {
@@ -49,6 +50,8 @@ export default function Merma() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Hoja grande (A4).
+      applyDocumentPage();
       window.print();
       setPrinting(false);
     }, 100);

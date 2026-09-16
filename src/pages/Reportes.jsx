@@ -9,6 +9,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
+import { applyDocumentPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import NegocioTopProductos from "./components/NegocioTopProductos";
 import { rellenarDias } from "./components/CadenaCharts";
@@ -71,6 +72,8 @@ export default function Reportes() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Hoja grande (A4).
+      applyDocumentPage();
       window.print();
       setPrinting(false);
     }, 100);
@@ -163,7 +166,7 @@ export default function Reportes() {
   };
 
   return (
-    <div className="space-y-6 print-area h-[calc(100vh-120px)] flex flex-col">
+    <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">

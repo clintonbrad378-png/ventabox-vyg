@@ -6,6 +6,7 @@ import { useLang, localeLang } from "../i18n";
 import { useAuth } from "../context/AuthContext";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
+import { applyDocumentPage, applyTicketPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function HistorialVentas() {
@@ -47,6 +48,18 @@ export default function HistorialVentas() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Vista general del historial: hoja grande (A4).
+      applyDocumentPage();
+      window.print();
+      setPrinting(false);
+    }, 100);
+  };
+
+  const handlePrintTicket = () => {
+    setPrinting(true);
+    setTimeout(() => {
+      // Venta individual / resumen del día para el cliente: ticket térmico.
+      applyTicketPage();
       window.print();
       setPrinting(false);
     }, 100);
@@ -606,7 +619,7 @@ export default function HistorialVentas() {
           <Button variant="secondary" icon={Download} onClick={() => handleExportSalePdf(showSalePrint)} isLoading={exportando}>
             {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
-          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+          <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
@@ -660,7 +673,7 @@ export default function HistorialVentas() {
           <Button variant="secondary" icon={Download} onClick={() => handleExportDayPdf(showDayPrint)} isLoading={exportando}>
             {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
-          <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
+          <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>

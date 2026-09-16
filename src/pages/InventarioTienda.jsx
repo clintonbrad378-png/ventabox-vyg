@@ -9,6 +9,7 @@ import {
   Badge,
 } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
+import { applyDocumentPage } from "../utils/print";
 
 const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
 
@@ -208,6 +209,8 @@ export default function InventarioTienda() {
   const handlePrint = () => {
     setPrinting(true);
     setTimeout(() => {
+      // Hoja grande (A4): inventarios NO van a la térmica de tickets.
+      applyDocumentPage();
       window.print();
       setPrinting(false);
     }, 100);
