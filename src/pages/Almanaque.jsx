@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   CalendarDays, ChevronLeft, ChevronRight, Printer, Download,
@@ -62,6 +62,7 @@ export default function Almanaque() {
   const [customHasta, setCustomHasta] = useState("");
   const [resPeriodo, setResPeriodo] = useState(null);
   const [loadingPeriodo, setLoadingPeriodo] = useState(false);
+  const periodoToken = useRef(0);
 
   const nombreNegocioSel = negocio === "0"
     ? (nombrePrincipal || t("Tienda principal"))
@@ -271,12 +272,23 @@ export default function Almanaque() {
     : periodo === "anio" ? t("Año")
     : periodo === "custom" ? t("Período") : t("Mes");
 
+  const nombrePeriodo = useMemo(() => {
+    try {
+      const d = parseISO(rangoPeriodo.desde);
+      if (periodo === "mes") return d.toLocaleDateString(localeLang(lang), { month: "long", year: "numeric" });
+      if (periodo === "anio") return String(d.getFullYear());
+    } catch (_) {}
+    return null;
+  }, [rangoPeriodo, periodo, lang]);
+
   const cargarPeriodo = useCallback(async (desde, hasta, negocioId) => {
     if (!desde || !hasta || desde > hasta) { setResPeriodo(null); return; }
+    const tk = ++periodoToken.current;
     setLoadingPeriodo(true);
     try {
       if (String(negocioId) === "0") {
         const data = await invoke("obtener_reporte", { params: { periodo: "custom", desde, hasta } });
+        if (tk !== periodoToken.current) return;
         const ventas = data.total_recaudado || 0;
         const n = data.pago?.total_ventas || 0;
         const gastos = data.gastos || 0;
@@ -306,6 +318,7 @@ export default function Almanaque() {
           invoke("obtener_resumen_pagos_negocio", { negocioId: nid, desde, hasta }),
           invoke("obtener_resumen_gastos_negocio", { negocioId: nid, desde, hasta }),
         ]);
+        if (tk !== periodoToken.current) return;
         const map = new Map();
         let bruta = 0;
         for (const v of lista || []) {
@@ -337,10 +350,11 @@ export default function Almanaque() {
         });
       }
     } catch (e) {
+      if (tk !== periodoToken.current) return;
       error(String(e));
       setResPeriodo(null);
     } finally {
-      setLoadingPeriodo(false);
+      if (tk === periodoToken.current) setLoadingPeriodo(false);
     }
   }, [error]);
 
@@ -352,6 +366,29 @@ export default function Almanaque() {
     const iso = toISO(d);
     setFecha(iso);
     setMesVista({ y: d.getFullYear(), m: d.getMonth() });
+  }
+
+  // Mueve el período completo (semana ±7d, mes ±1m, año ±1a) cambiando la
+  // fecha del almanaque, para que día, período, mensual y calendario
+  // se mantengan en concordancia. No permite ir más allá de hoy.
+  function moverPeriodo(dir) {
+    if (periodo === "custom") return;
+    const d = parseISO(fecha);
+    let nd;
+    if (periodo === "semana") {
+      nd = new Date(d.getFullYear(), d.getMonth(), d.getDate() + dir * 7);
+    } else if (periodo === "anio") {
+      const last = new Date(d.getFullYear() + dir, d.getMonth() + 1, 0).getDate();
+      nd = new Date(d.getFullYear() + dir, d.getMonth(), Math.min(d.getDate(), last));
+    } else {
+      const last = new Date(d.getFullYear(), d.getMonth() + dir + 1, 0).getDate();
+      nd = new Date(d.getFullYear(), d.getMonth() + dir, Math.min(d.getDate(), last));
+    }
+    let iso = `${nd.getFullYear()}-${String(nd.getMonth() + 1).padStart(2, "0")}-${String(nd.getDate()).padStart(2, "0")}`;
+    if (iso > hoy) iso = hoy;
+    const f = parseISO(iso);
+    setFecha(iso);
+    setMesVista({ y: f.getFullYear(), m: f.getMonth() });
   }
 
   // Calendario del mes en vista
@@ -740,9 +777,19 @@ export default function Almanaque() {
                     <Input type="date" value={customHasta} max={hoy} min={customDesde || undefined} onChange={(e) => setCustomHasta(e.target.value)} className="w-40" />
                   </>
                 )}
+                {periodo !== "custom" && (
+                  <span className="flex items-center gap-1 ml-auto">
+                    <Button variant="ghost" size="icon" onClick={() => moverPeriodo(-1)} aria-label={t("Período anterior")}>
+                      <ChevronLeft size={14} />
+                    </Button>
+                    <Button variant="ghost" size="icon" onClick={() => moverPeriodo(1)} aria-label={t("Período siguiente")}>
+                      <ChevronRight size={14} />
+                    </Button>
+                  </span>
+                )}
               </div>
               <p className="text-sm text-surface-400 mb-6">
-                {etiquetaTipoPeriodo}: <span className="font-mono text-surface-200">{rangoPeriodo.desde} — {rangoPeriodo.hasta}</span>
+                {etiquetaTipoPeriodo}{nombrePeriodo ? ` — ${nombrePeriodo}` : ""}: <span className="font-mono text-surface-200">{rangoPeriodo.desde} — {rangoPeriodo.hasta}</span>
               </p>
               {loadingPeriodo ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-pulse">
