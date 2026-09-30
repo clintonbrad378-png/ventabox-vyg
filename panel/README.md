@@ -35,7 +35,7 @@ función con el PIN.
 1. Haz push de este repo (el workflow [`.github/workflows/deploy-panel.yml`](../.github/workflows/deploy-panel.yml) despliega `panel/` solo).
 2. En GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 3. Haz push a `main` que toque `panel/` o ejecuta manual: **Actions → Deploy Panel to GitHub Pages → Run workflow**.
-4. Copia la URL (ej: `https://jrprogramsofficial.github.io/VENTABOX_INVENTORY/`) y pégala en la app de escritorio:
+4. Copia la URL (ej: `https://jrprogramsofficial.github.io/VENTABOX_PANEL/`) y pégala en la app de escritorio:
    **Configuración → Supabase · Acceso Online → Panel web → Guardar**
    (la app genera un QR para el celular).
 
