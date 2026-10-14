@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 18] = [
+const EXPECTED_TABLES: [&str; 25] = [
     "products",
     "store_inventory",
     "movements",
@@ -23,6 +23,13 @@ const EXPECTED_TABLES: [&str; 18] = [
     "negocio_gastos",
     "negocio_mermas",
     "negocio_config",
+    "usuarios",
+    "usuario_permisos",
+    "empleados",
+    "distribuidores",
+    "distribuidor_productos",
+    "compras",
+    "compra_items",
 ];
 
 enum DatabaseHealth {
@@ -272,6 +279,107 @@ impl Database {
                 limite_transferencia REAL NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             )",
+        ] {
+            conn.execute(table_sql, []).ok();
+        }
+
+        // Ensure access-control tables exist (for databases created before
+        // per-user permissions). Debe correr ANTES de check_database:
+        // EXPECTED_TABLES incluye "usuarios" y "usuario_permisos".
+        // ("roles"/"role_permisos" se conservan como paso intermedio: el seed
+        // v30 las usa y la migración v33 las elimina tras materializar.)
+        for table_sql in [
+            "CREATE TABLE IF NOT EXISTS roles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE,
+                descripcion TEXT NOT NULL DEFAULT '',
+                es_sistema INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS role_permisos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+                seccion TEXT NOT NULL,
+                UNIQUE(role_id, seccion)
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_role_permisos_role ON role_permisos(role_id)",
+            "CREATE TABLE IF NOT EXISTS usuarios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE,
+                pin_hash TEXT,
+                role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE RESTRICT,
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS usuario_permisos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+                seccion TEXT NOT NULL,
+                UNIQUE(usuario_id, seccion)
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_usuario_permisos_usuario ON usuario_permisos(usuario_id)",
+        ] {
+            conn.execute(table_sql, []).ok();
+        }
+
+        // Ensure empleados/distribuidores/compras tables exist (for databases
+        // created before v31). Debe correr ANTES de check_database.
+        for table_sql in [
+            "CREATE TABLE IF NOT EXISTS empleados (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                puesto TEXT NOT NULL DEFAULT '',
+                salario REAL NOT NULL DEFAULT 0,
+                frecuencia TEXT NOT NULL DEFAULT 'monthly',
+                fecha_ingreso TEXT NOT NULL DEFAULT '',
+                negocio_id INTEGER REFERENCES negocios(id) ON DELETE SET NULL,
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_empleados_negocio ON empleados(negocio_id)",
+            "CREATE TABLE IF NOT EXISTS distribuidores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                contacto TEXT NOT NULL DEFAULT '',
+                telefono TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS distribuidor_productos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                distribuidor_id INTEGER NOT NULL REFERENCES distribuidores(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                precio_costo REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(distribuidor_id, product_id)
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_distribuidor_productos_dist ON distribuidor_productos(distribuidor_id)",
+            "CREATE TABLE IF NOT EXISTS compras (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                distribuidor_id INTEGER NOT NULL REFERENCES distribuidores(id) ON DELETE RESTRICT,
+                negocio_id INTEGER REFERENCES negocios(id) ON DELETE SET NULL,
+                fecha TEXT NOT NULL,
+                factura TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                total REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_compras_distribuidor ON compras(distribuidor_id)",
+            "CREATE INDEX IF NOT EXISTS idx_compras_fecha ON compras(fecha)",
+            "CREATE TABLE IF NOT EXISTS compra_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                compra_id INTEGER NOT NULL REFERENCES compras(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_costo REAL NOT NULL,
+                subtotal REAL NOT NULL
+            )",
+            "CREATE INDEX IF NOT EXISTS idx_compra_items_compra ON compra_items(compra_id)",
         ] {
             conn.execute(table_sql, []).ok();
         }
@@ -534,6 +642,99 @@ impl Database {
                 limite_transferencia REAL NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS roles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE,
+                descripcion TEXT NOT NULL DEFAULT '',
+                es_sistema INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS role_permisos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+                seccion TEXT NOT NULL,
+                UNIQUE(role_id, seccion)
+            );
+            CREATE INDEX IF NOT EXISTS idx_role_permisos_role ON role_permisos(role_id);
+
+            CREATE TABLE IF NOT EXISTS usuarios (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE,
+                pin_hash TEXT,
+                role_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE RESTRICT,
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS usuario_permisos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+                seccion TEXT NOT NULL,
+                UNIQUE(usuario_id, seccion)
+            );
+            CREATE INDEX IF NOT EXISTS idx_usuario_permisos_usuario ON usuario_permisos(usuario_id);
+
+            CREATE TABLE IF NOT EXISTS empleados (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                puesto TEXT NOT NULL DEFAULT '',
+                salario REAL NOT NULL DEFAULT 0,
+                frecuencia TEXT NOT NULL DEFAULT 'monthly',
+                fecha_ingreso TEXT NOT NULL DEFAULT '',
+                negocio_id INTEGER REFERENCES negocios(id) ON DELETE SET NULL,
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_empleados_negocio ON empleados(negocio_id);
+
+            CREATE TABLE IF NOT EXISTS distribuidores (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                contacto TEXT NOT NULL DEFAULT '',
+                telefono TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS distribuidor_productos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                distribuidor_id INTEGER NOT NULL REFERENCES distribuidores(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                precio_costo REAL NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                UNIQUE(distribuidor_id, product_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_distribuidor_productos_dist ON distribuidor_productos(distribuidor_id);
+
+            CREATE TABLE IF NOT EXISTS compras (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                distribuidor_id INTEGER NOT NULL REFERENCES distribuidores(id) ON DELETE RESTRICT,
+                negocio_id INTEGER REFERENCES negocios(id) ON DELETE SET NULL,
+                fecha TEXT NOT NULL,
+                factura TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                total REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_compras_distribuidor ON compras(distribuidor_id);
+            CREATE INDEX IF NOT EXISTS idx_compras_fecha ON compras(fecha);
+
+            CREATE TABLE IF NOT EXISTS compra_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                compra_id INTEGER NOT NULL REFERENCES compras(id) ON DELETE CASCADE,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                cantidad REAL NOT NULL,
+                precio_costo REAL NOT NULL,
+                subtotal REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_compra_items_compra ON compra_items(compra_id);
         ")?;
         Ok(())
     }
@@ -762,6 +963,167 @@ conn.execute(
                 rusqlite::params![now],
             ).ok();
         }
+
+        // Control de acceso por roles y usuarios - v30
+        // Crea los roles base (gerente con acceso total, dependiente limitado),
+        // sus permisos iniciales y el usuario "Gerente". Si existía la
+        // contraseña global legacy (app_config.password_hash), se migra como
+        // PIN inicial del usuario Gerente para no perder la protección.
+        if current_version < 30 {
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let num_roles: i64 = conn
+                .query_row("SELECT COUNT(*) FROM roles", [], |row| row.get(0))
+                .unwrap_or(0);
+            if num_roles == 0 {
+                let todas: [&str; 20] = [
+                    "dashboard", "ventas", "ventas-credito", "inventario-tienda",
+                    "inventario-general", "entrantes", "almacenes", "movimientos",
+                    "historial", "almanaque", "reportes", "merma", "gastos",
+                    "menu-venta", "cadena", "negocios", "configuracion",
+                    "empleados", "distribuidores", "mi-caja",
+                ];
+                let dependiente: [&str; 3] = ["ventas", "ventas-credito", "mi-caja"];
+                let gerente_id: i64 = conn.query_row(
+                    "INSERT INTO roles (nombre, descripcion, es_sistema, created_at, updated_at)
+                     VALUES ('Gerente', 'Acceso total al sistema. No se puede eliminar ni restringir.', 1, ?1, ?1)
+                     RETURNING id",
+                    rusqlite::params![now],
+                    |row| row.get(0),
+                ).unwrap_or(0);
+                let dependiente_id: i64 = conn.query_row(
+                    "INSERT INTO roles (nombre, descripcion, es_sistema, created_at, updated_at)
+                     VALUES ('Dependiente', 'Acceso básico a ventas. Configurable por el gerente.', 0, ?1, ?1)
+                     RETURNING id",
+                    rusqlite::params![now],
+                    |row| row.get(0),
+                ).unwrap_or(0);
+                if gerente_id > 0 {
+                    for s in todas {
+                        conn.execute(
+                            "INSERT OR IGNORE INTO role_permisos (role_id, seccion) VALUES (?1, ?2)",
+                            rusqlite::params![gerente_id, s],
+                        ).ok();
+                    }
+                }
+                if dependiente_id > 0 {
+                    for s in dependiente {
+                        conn.execute(
+                            "INSERT OR IGNORE INTO role_permisos (role_id, seccion) VALUES (?1, ?2)",
+                            rusqlite::params![dependiente_id, s],
+                        ).ok();
+                    }
+                }
+                if gerente_id > 0 {
+                    let legacy_hash: Option<String> = conn.query_row(
+                        "SELECT value FROM app_config WHERE key='password_hash'",
+                        [],
+                        |row| row.get(0),
+                    ).ok();
+                    match legacy_hash {
+                        Some(h) => {
+                            conn.execute(
+                                "INSERT OR IGNORE INTO usuarios (nombre, pin_hash, role_id, activo, created_at, updated_at)
+                                 VALUES ('Gerente', ?1, ?2, 1, ?3, ?3)",
+                                rusqlite::params![h, gerente_id, now],
+                            ).ok();
+                        }
+                        None => {
+                            conn.execute(
+                                "INSERT OR IGNORE INTO usuarios (nombre, pin_hash, role_id, activo, created_at, updated_at)
+                                 VALUES ('Gerente', NULL, ?1, 1, ?2, ?2)",
+                                rusqlite::params![gerente_id, now],
+                            ).ok();
+                        }
+                    }
+                }
+            }
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (30, ?1)",
+                rusqlite::params![now],
+            ).ok();
+        }
+
+        // Empleados, distribuidores e historial de compras - v31:
+        // - columna business_expenses.empleado_id para vincular salarios generados
+        // - normaliza el permiso legacy "mermas" a "merma" (clave del frontend)
+        if current_version < 31 {
+            if let Err(e) = conn.execute(
+                "ALTER TABLE business_expenses ADD COLUMN empleado_id INTEGER REFERENCES empleados(id)",
+                [],
+            ) {
+                eprintln!("Migración v31 (empleado_id) omitida: {}", e);
+            }
+            conn.execute(
+                "UPDATE role_permisos SET seccion='merma' WHERE seccion='mermas'",
+                [],
+            ).ok();
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (31, ?1)",
+                rusqlite::params![now],
+            ).ok();
+        }
+
+        // Mi Caja (resumen de caja del dependiente) - v32: se otorga a los
+        // roles no-sistema existentes para que aparezca sin reconfigurar.
+        // El gerente puede revocarla por rol desde Control de Acceso.
+        if current_version < 32 {
+            conn.execute(
+                "INSERT OR IGNORE INTO role_permisos (role_id, seccion)
+                 SELECT id, 'mi-caja' FROM roles WHERE es_sistema=0",
+                [],
+            ).ok();
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (32, ?1)",
+                rusqlite::params![now],
+            ).ok();
+        }
+
+        // Permisos por usuario (fin de los roles) - v33:
+        // 1. crea usuario_permisos y usuarios.es_gerente
+        // 2. marca gerentes a quienes tenían rol de sistema
+        // 3. materializa los permisos de cada rol en cada usuario
+        //    (nadie pierde accesos)
+        // 4. elimina role_permisos, la columna usuarios.role_id y roles
+        if current_version < 33 {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS usuario_permisos (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+                    seccion TEXT NOT NULL,
+                    UNIQUE(usuario_id, seccion)
+                );
+                CREATE INDEX IF NOT EXISTS idx_usuario_permisos_usuario ON usuario_permisos(usuario_id);"
+            ).ok();
+            if let Err(e) = conn.execute(
+                "ALTER TABLE usuarios ADD COLUMN es_gerente INTEGER NOT NULL DEFAULT 0",
+                [],
+            ) {
+                eprintln!("Migración v33 (es_gerente) omitida: {}", e);
+            }
+            conn.execute(
+                "UPDATE usuarios SET es_gerente=1 WHERE role_id IN (SELECT id FROM roles WHERE es_sistema=1)",
+                [],
+            ).ok();
+            conn.execute(
+                "INSERT OR IGNORE INTO usuario_permisos (usuario_id, seccion)
+                 SELECT u.id, p.seccion FROM usuarios u
+                 JOIN role_permisos p ON p.role_id = u.role_id",
+                [],
+            ).ok();
+            conn.execute("DROP TABLE IF EXISTS role_permisos", []).ok();
+            conn.execute("DROP INDEX IF EXISTS idx_usuarios_role", []).ok();
+            if let Err(e) = conn.execute("ALTER TABLE usuarios DROP COLUMN role_id", []) {
+                eprintln!("Migración v33 (drop role_id) omitida: {}", e);
+            }
+            conn.execute("DROP TABLE IF EXISTS roles", []).ok();
+            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (33, ?1)",
+                rusqlite::params![now],
+            ).ok();
+        }
 Ok(())
     }
 
@@ -803,6 +1165,25 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn segundo_arranque_sobre_base_migrada_no_falla() {
+        // Regresión: tras aplicar v33 (sin columna usuarios.role_id),
+        // reabrir la base (initialize sobre esquema migrado) debe funcionar.
+        let dir = temp_dir("reopen");
+        {
+            let _db = Database::new(dir.clone()).unwrap();
+        }
+        {
+            let db2 = Database::new(dir.clone()).unwrap();
+            let conn = db2.conn.lock().unwrap();
+            let version: i64 = conn
+                .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
+                .unwrap();
+            assert!(version >= 33);
+        }
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -18,7 +18,10 @@ const CONFIG_KEY_ENABLED: &str = "sync_enabled";
 const CONFIG_KEY_INTERVAL: &str = "sync_interval_secs";
 
 /// Tablas que se actualizan con upsert (idempotente, nunca se borra histórico).
-const UPSERT_TABLES: [&str; 8] = [
+/// Solo lo que consume el panel web (`panel/app.js`): el panel nunca lee
+/// `business_expenses` ni `movements.data`, así que no se suben (evita 404/400
+/// en nubes creadas con una migración anterior).
+const UPSERT_TABLES: [&str; 7] = [
     "products",
     "movements",
     "sales",
@@ -26,7 +29,6 @@ const UPSERT_TABLES: [&str; 8] = [
     "day_closures",
     "warehouses",
     "waste",
-    "business_expenses",
 ];
 
 /// Tablas pequeñas que se reemplazan completas para reflejar borrados locales.
@@ -224,14 +226,13 @@ impl SyncManager {
         let sql = match table {
             "products" => "SELECT id, nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, COALESCE(stock_minimo,0) AS stock_minimo, activo, created_at, updated_at FROM products",
             "store_inventory" => "SELECT id, product_id, cantidad, COALESCE(stock_minimo,0) AS stock_minimo, COALESCE(precio_venta,0) AS precio_venta, COALESCE(unidad_medida,'') AS unidad_medida, COALESCE(origen_almacen,'') AS origen_almacen, updated_at FROM store_inventory",
-            "movements" => "SELECT id, tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, COALESCE(data,'') AS data, created_at FROM movements",
+            "movements" => "SELECT id, tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at FROM movements",
             "sales" => "SELECT id, total, COALESCE(dependiente,'') AS dependiente, modo_pago, COALESCE(monto_transferencia,0) AS monto_transferencia, COALESCE(monto_efectivo,0) AS monto_efectivo, created_at FROM sales",
             "sale_items" => "SELECT id, sale_id, product_id, cantidad, precio_unitario, subtotal, COALESCE(precio_costo,0) AS precio_costo, COALESCE(ganancia,0) AS ganancia FROM sale_items",
             "day_closures" => "SELECT fecha, created_at FROM day_closures",
             "warehouses" => "SELECT id, nombre, created_at FROM warehouses",
             "warehouse_inventory" => "SELECT id, warehouse_id, product_id, cantidad, created_at, updated_at FROM warehouse_inventory",
             "waste" => "SELECT id, product_id, cantidad, precio_costo, COALESCE(destino,'') AS destino, COALESCE(tipo_origen,'') AS tipo_origen, created_at FROM waste",
-            "business_expenses" => "SELECT id, tipo, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, activo, incluir_en_calculo, created_at, updated_at FROM business_expenses",
             _ => return Err("tabla desconocida".to_string()),
         };
 
@@ -285,7 +286,9 @@ impl SyncManager {
         nube_total += api.delete_all("sales", &filtro_fecha)?;
         nube_total += api.delete_all("movements", &filtro_fecha)?;
         nube_total += api.delete_all("waste", &filtro_fecha)?;
-        nube_total += api.delete_all("business_expenses", &filtro_fecha)?;
+        // business_expenses no se espeja en la nube (el panel no lo usa),
+        // así que tampoco hay nada que limpiar allí. El borrado local
+        // sigue haciéndose en `borrar_historial_local`.
         nube_total += api.delete_all(
             "day_closures",
             &format!("?fecha=gte.{}&fecha=lt.{}", desde, hasta),
@@ -661,18 +664,20 @@ mod tests {
              CREATE TABLE sale_items (id INTEGER PRIMARY KEY, sale_id INTEGER);\
              CREATE TABLE movements (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE business_expenses (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE day_closures (fecha TEXT);\
              INSERT INTO sales VALUES (1,'2026-08-01 10:00:00'),(2,'2026-08-05 10:00:00'),(3,'2026-09-01 10:00:00');\
              INSERT INTO sale_items VALUES (1,1),(2,2),(3,3);\
              INSERT INTO movements VALUES (1,'2026-08-01 10:00:00'),(2,'2026-08-31 23:00:00'),(3,'2026-09-01 10:00:00');\
              INSERT INTO waste VALUES (1,'2026-08-02 10:00:00'),(2,'2026-09-02 10:00:00');\
+             INSERT INTO business_expenses VALUES (1,'2026-08-03 10:00:00'),(2,'2026-09-03 10:00:00');\
              INSERT INTO day_closures VALUES ('2026-08-01'),('2026-08-31'),('2026-09-01');",
         )
         .unwrap();
 
-        let (items, sales, movements, waste, closures) =
+        let (items, sales, movements, waste, expenses, closures) =
             borrar_historial_local(&conn, "2026-08-01", "2026-09-01").unwrap();
-        assert_eq!((items, sales, movements, waste, closures), (2, 2, 2, 1, 2));
+        assert_eq!((items, sales, movements, waste, expenses, closures), (2, 2, 2, 1, 1, 2));
 
         let restantes: i64 = conn
             .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
@@ -688,6 +693,7 @@ mod tests {
              CREATE TABLE sale_items (id INTEGER PRIMARY KEY, sale_id INTEGER);\
              CREATE TABLE movements (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
+             CREATE TABLE business_expenses (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE day_closures (fecha TEXT);",
         )
         .unwrap();

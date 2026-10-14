@@ -73,9 +73,9 @@ export default function BankSection() {
   async function handlePinConfirm() {
     if (!pinInput) return;
     try {
-      // Si no hay contraseña configurada no existe PIN que verificar.
-      if (auth.tienePassword) {
-        const ok = await invoke("verify_password", { password: pinInput });
+      // Si el usuario en sesión no tiene PIN no hay nada que verificar.
+      if (auth.usuarioTienePin) {
+        const ok = await auth.verificarPinActual(pinInput);
         if (!ok) {
           error(t("PIN incorrecto"));
           setPinInput("");
@@ -114,7 +114,7 @@ export default function BankSection() {
               {auth.modo === "gerente" && (
                 <Button
                   onClick={() => {
-                    if (auth.tienePassword) {
+                    if (auth.usuarioTienePin) {
                       setShowPinModal(true);
                     } else {
                       saveTransferConfig();

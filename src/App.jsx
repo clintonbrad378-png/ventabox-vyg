@@ -22,22 +22,80 @@ import Gastos from "./pages/Gastos";
 import MiCadena from "./pages/MiCadena";
 import Negocios from "./pages/Negocios";
 import NegocioDetalle from "./pages/NegocioDetalle";
+import Empleados from "./pages/Empleados";
+import Distribuidores from "./pages/Distribuidores";
+import MiCaja from "./pages/MiCaja";
 import ActivacionLicencia from "./pages/ActivacionLicencia";
-import { Button, Input } from "./components/ui";
+import { Button, Input, Badge } from "./components/ui";
 import ErrorBoundary from "./components/ErrorBoundary";
 import LanguageSwitcher from "./components/LanguageSwitcher";
 import { useLang } from "./i18n";
-import { Lock, UserRound, Info } from "lucide-react";
+import { Lock, UserRound, ArrowLeft, ShieldAlert } from "lucide-react";
 import { toggleFullscreen } from "./hooks/useKeyboardShortcuts";
 import { applyPrintWidth } from "./utils/print";
 
-function PasswordGate() {
-  const { verificarPassword, passwordEnabled, loading, setModo } = useAuth();
-  const { t } = useLang();
-  const [password, setPassword] = useState("");
-  const [errorMsg, setErrorMsg] = useState("");
+// Tabla central de rutas: cada ruta exige la sección indicada.
+// Debe mantenerse sincronizada con el catálogo de `src/utils/permisos.js`.
+const RUTAS = [
+  { path: "/ventas", seccion: "ventas", element: <Ventas /> },
+  { path: "/ventas-credito", seccion: "ventas-credito", element: <VentasCredito /> },
+  { path: "/mi-caja", seccion: "mi-caja", element: <MiCaja /> },
+  { path: "/inventario-tienda", seccion: "inventario-tienda", element: <InventarioTienda /> },
+  { path: "/inventario-general", seccion: "inventario-general", element: <InventarioGeneral /> },
+  { path: "/entrantes", seccion: "entrantes", element: <Entrantes /> },
+  { path: "/almacenes", seccion: "almacenes", element: <Almacenes /> },
+  { path: "/movimientos", seccion: "movimientos", element: <Movimientos /> },
+  { path: "/historial", seccion: "historial", element: <HistorialVentas /> },
+  { path: "/almanaque", seccion: "almanaque", element: <Almanaque /> },
+  { path: "/reportes", seccion: "reportes", element: <Reportes /> },
+  { path: "/merma", seccion: "merma", element: <Merma /> },
+  { path: "/gastos", seccion: "gastos", element: <Gastos /> },
+  { path: "/menu-venta", seccion: "menu-venta", element: <MenuVenta /> },
+  { path: "/cadena", seccion: "cadena", element: <MiCadena /> },
+  { path: "/negocios", seccion: "negocios", element: <Negocios /> },
+  { path: "/cadena/:negocioId", seccion: "negocios", element: <NegocioDetalle /> },
+  { path: "/configuracion", seccion: "configuracion", element: <Configuracion /> },
+  { path: "/empleados", seccion: "empleados", element: <Empleados /> },
+  { path: "/distribuidores", seccion: "distribuidores", element: <Distribuidores /> },
+];
 
-  if (loading) {
+function UserGate() {
+  const { iniciarSesion, loading } = useAuth();
+  const { t } = useLang();
+  const [usuarios, setUsuarios] = useState(null);
+  const [seleccionado, setSeleccionado] = useState(null);
+  const [pin, setPin] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+  const [entrando, setEntrando] = useState(false);
+
+  useEffect(() => {
+    invoke("listar_usuarios")
+      .then((u) => setUsuarios((u || []).filter((x) => x.activo)))
+      .catch(() => setUsuarios([]));
+  }, []);
+
+  async function entrar(usuario, pinIngresado) {
+    setEntrando(true);
+    setErrorMsg("");
+    try {
+      if (usuario.tiene_pin) {
+        const ok = await invoke("verificar_pin_usuario", { id: usuario.id, pin: pinIngresado || "" });
+        if (!ok) {
+          setErrorMsg(t("PIN incorrecto"));
+          setPin("");
+          return;
+        }
+      }
+      const accesos = await invoke("obtener_accesos_usuario", { id: usuario.id });
+      iniciarSesion(accesos, usuario.tiene_pin);
+    } catch (e) {
+      setErrorMsg(String(e?.message || e));
+    } finally {
+      setEntrando(false);
+    }
+  }
+
+  if (loading || usuarios === null) {
     return (
       <div className="flex items-center justify-center h-screen bg-surface-950">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500" />
@@ -45,61 +103,97 @@ function PasswordGate() {
     );
   }
 
-  if (!passwordEnabled) return null;
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-950/90 backdrop-blur-sm">
       <div className="w-full max-w-sm mx-4 rounded-2xl border border-surface-700 bg-surface-900 p-8 shadow-2xl">
         <div className="text-center mb-6">
-          <Lock size={40} className="mx-auto text-primary-500 mb-3" />
-          <h2 className="text-xl font-bold text-surface-50">{t("Acceso Restringido")}</h2>
-          <p className="text-surface-500 text-sm mt-1">{t("Ingresa la contraseña de gerente")}</p>
+          <UserRound size={40} className="mx-auto text-primary-500 mb-3" />
+          <h2 className="text-xl font-bold text-surface-50">{t("¿Quién entra?")}</h2>
+          <p className="text-surface-500 text-sm mt-1">{t("Selecciona tu usuario para continuar")}</p>
         </div>
-        <Input
-          type="password"
-          value={password}
-          onChange={(e) => { setPassword(e.target.value); setErrorMsg(""); }}
-          onKeyDown={async (e) => {
-            if (e.key === "Enter" && password) {
-              const ok = await verificarPassword(password);
-              if (!ok) setErrorMsg(t("Contraseña incorrecta"));
-              setPassword("");
-            }
-          }}
-          placeholder={t("Contraseña...")}
-          className="text-center text-lg"
-        />
-        {errorMsg && <p className="text-danger-500 text-xs mt-2 text-center">{errorMsg}</p>}
-        <Button
-          className="w-full justify-center mt-4"
-          disabled={!password}
-          onClick={async () => {
-            const ok = await verificarPassword(password);
-            if (!ok) setErrorMsg(t("Contraseña incorrecta"));
-            setPassword("");
-          }}
-        >
-          {t("Ingresar")}
-        </Button>
-        <div className="flex items-center gap-3 my-4">
-          <div className="h-px flex-1 bg-surface-700" />
-          <span className="text-xs text-surface-500">{t("o")}</span>
-          <div className="h-px flex-1 bg-surface-700" />
-        </div>
-        <Button
-          variant="secondary"
-          icon={UserRound}
-          className="w-full justify-center"
-          onClick={() => setModo("dependiente")}
-        >
-          {t("Entrar como dependiente")}
-        </Button>
-        <p className="mt-3 flex items-start gap-1.5 text-xs text-surface-500">
-          <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
-          <span>
-            {t("Modo dependiente: ventas, entrantes y mermas. El resto de funciones requieren el PIN del gerente.")}
-          </span>
-        </p>
+
+        {seleccionado === null ? (
+          <div className="space-y-2 max-h-80 overflow-y-auto">
+            {usuarios.length === 0 && (
+              <p className="text-center text-sm text-surface-500">{t("No hay usuarios activos")}</p>
+            )}
+            {usuarios.map((u) => (
+              <button
+                key={u.id}
+                type="button"
+                disabled={entrando}
+                onClick={() => {
+                  if (u.tiene_pin) {
+                    setSeleccionado(u);
+                    setPin("");
+                    setErrorMsg("");
+                  } else {
+                    entrar(u, "");
+                  }
+                }}
+                className="w-full flex items-center gap-3 px-4 py-3 rounded-xl border border-surface-700 bg-surface-800/50 hover:border-primary-500/60 hover:bg-surface-800 transition-colors text-left disabled:opacity-50"
+              >
+                <span className="w-9 h-9 rounded-full bg-primary-500/15 text-primary-400 flex items-center justify-center font-bold text-lg flex-shrink-0">
+                  {(u.nombre || "?").trim().charAt(0).toUpperCase()}
+                </span>
+                <span className="flex-1 min-w-0">
+                  <span className="block text-sm font-semibold text-surface-100 truncate">{u.nombre}</span>
+                  <span className="block text-xs text-surface-500 truncate">
+                    {u.es_gerente ? t("Gerente") : t("{n} secciones", { n: u.num_secciones })}
+                  </span>
+                </span>
+                {u.tiene_pin
+                  ? <Lock size={16} className="text-surface-500 flex-shrink-0" />
+                  : <Badge variant={u.es_gerente ? "primary" : "secondary"} size="sm">{t("Entrar")}</Badge>}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div>
+            <div className="flex items-center gap-3 px-4 py-3 rounded-xl border border-surface-700 bg-surface-800/50 mb-4">
+              <span className="w-9 h-9 rounded-full bg-primary-500/15 text-primary-400 flex items-center justify-center font-bold text-lg flex-shrink-0">
+                {(seleccionado.nombre || "?").trim().charAt(0).toUpperCase()}
+              </span>
+              <span className="flex-1 min-w-0">
+                <span className="block text-sm font-semibold text-surface-100 truncate">{seleccionado.nombre}</span>
+                <span className="block text-xs text-surface-500 truncate">
+                  {seleccionado.es_gerente ? t("Gerente") : t("{n} secciones", { n: seleccionado.num_secciones })}
+                </span>
+              </span>
+            </div>
+            <Input
+              type="password"
+              value={pin}
+              autoFocus
+              onChange={(e) => { setPin(e.target.value); setErrorMsg(""); }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && pin && !entrando) entrar(seleccionado, pin);
+              }}
+              placeholder={t("PIN...")}
+              className="text-center text-lg"
+            />
+            {errorMsg && <p className="text-danger-500 text-xs mt-2 text-center">{errorMsg}</p>}
+            <Button
+              className="w-full justify-center mt-4"
+              disabled={!pin || entrando}
+              isLoading={entrando}
+              onClick={() => entrar(seleccionado, pin)}
+            >
+              {t("Ingresar")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={ArrowLeft}
+              className="w-full justify-center mt-2"
+              disabled={entrando}
+              onClick={() => { setSeleccionado(null); setPin(""); setErrorMsg(""); }}
+            >
+              {t("Cambiar de usuario")}
+            </Button>
+          </div>
+        )}
+
         <div className="mt-4 pt-4 border-t border-surface-700 flex justify-center">
           <LanguageSwitcher />
         </div>
@@ -108,8 +202,21 @@ function PasswordGate() {
   );
 }
 
+function SinAcceso() {
+  const { t } = useLang();
+  return (
+    <div className="flex flex-col items-center justify-center h-full text-center gap-3 py-20">
+      <ShieldAlert size={40} className="text-warning-500" />
+      <h2 className="text-lg font-bold text-surface-100">{t("Sin acceso")}</h2>
+      <p className="text-sm text-surface-500 max-w-sm">
+        {t("Tu rol no tiene acceso a ninguna sección. Pide al gerente que configure tus permisos.")}
+      </p>
+    </div>
+  );
+}
+
 function AppContent() {
-  const { modo, autenticado, loading } = useAuth();
+  const { autenticado, loading, puedeVer } = useAuth();
 
   useKeyboardShortcuts({});
 
@@ -122,40 +229,26 @@ function AppContent() {
   }
 
   if (!autenticado) {
-    return <PasswordGate />;
+    return <UserGate />;
   }
 
-  const restricted = modo === "dependiente";
-  const redirectTo = restricted ? "/ventas" : null;
+  const permitidas = RUTAS.filter((r) => puedeVer(r.seccion));
+  const inicio = puedeVer("dashboard")
+    ? <ErrorBoundary><Dashboard /></ErrorBoundary>
+    : (permitidas[0]
+      ? <ErrorBoundary key={permitidas[0].path}>{permitidas[0].element}</ErrorBoundary>
+      : <SinAcceso />);
 
   return (
     <div className="flex h-screen bg-surface-950 text-surface-50">
       <Sidebar />
       <main className="flex-1 overflow-auto p-6">
         <Routes>
-          <Route path="/" element={redirectTo ? <ErrorBoundary><Ventas /></ErrorBoundary> : <ErrorBoundary><Dashboard /></ErrorBoundary>} />
-          {!restricted && (
-            <>
-              <Route path="/inventario-general" element={<ErrorBoundary><InventarioGeneral /></ErrorBoundary>} />
-              <Route path="/inventario-tienda" element={<ErrorBoundary><InventarioTienda /></ErrorBoundary>} />
-              <Route path="/gastos" element={<ErrorBoundary><Gastos /></ErrorBoundary>} />
-              <Route path="/movimientos" element={<ErrorBoundary><Movimientos /></ErrorBoundary>} />
-              <Route path="/historial" element={<ErrorBoundary><HistorialVentas /></ErrorBoundary>} />
-              <Route path="/almanaque" element={<ErrorBoundary><Almanaque /></ErrorBoundary>} />
-              <Route path="/reportes" element={<ErrorBoundary><Reportes /></ErrorBoundary>} />
-              <Route path="/menu-venta" element={<ErrorBoundary><MenuVenta /></ErrorBoundary>} />
-              <Route path="/almacenes" element={<ErrorBoundary><Almacenes /></ErrorBoundary>} />
-              <Route path="/configuracion" element={<ErrorBoundary><Configuracion /></ErrorBoundary>} />
-              <Route path="/cadena" element={<ErrorBoundary><MiCadena /></ErrorBoundary>} />
-              <Route path="/negocios" element={<ErrorBoundary><Negocios /></ErrorBoundary>} />
-              <Route path="/cadena/:negocioId" element={<ErrorBoundary><NegocioDetalle /></ErrorBoundary>} />
-            </>
-          )}
-          <Route path="/entrantes" element={<ErrorBoundary><Entrantes /></ErrorBoundary>} />
-          <Route path="/merma" element={<ErrorBoundary><Merma /></ErrorBoundary>} />
-          <Route path="/ventas" element={<ErrorBoundary><Ventas /></ErrorBoundary>} />
-          <Route path="/ventas-credito" element={<ErrorBoundary><VentasCredito /></ErrorBoundary>} />
-          {restricted && <Route path="*" element={<Navigate to="/ventas" replace />} />}
+          <Route path="/" element={inicio} />
+          {permitidas.map((r) => (
+            <Route key={r.path} path={r.path} element={<ErrorBoundary>{r.element}</ErrorBoundary>} />
+          ))}
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
     </div>

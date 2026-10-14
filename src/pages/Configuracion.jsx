@@ -1,11 +1,10 @@
 import { useState } from "react";
 import { Settings } from "lucide-react";
 import { useLang } from "../i18n";
-import PasswordSection from "./configuracion/PasswordSection";
 import ShortcutsSection from "./configuracion/ShortcutsSection";
 import BackupSection from "./configuracion/BackupSection";
 import SyncSection from "./configuracion/SyncSection";
-import AccessModeSection from "./configuracion/AccessModeSection";
+import UsuariosSection from "./configuracion/UsuariosSection";
 import BankSection from "./configuracion/BankSection";
 import ImportSection from "./configuracion/ImportSection";
 import NegocioSection from "./configuracion/NegocioSection";
@@ -26,14 +25,13 @@ export default function Configuracion() {
         <p className="text-surface-500 text-sm mt-1">{t("Gestiona la seguridad y preferencias del sistema")}</p>
       </div>
 
-      <PasswordSection />
+      <UsuariosSection />
       <LicenseSection />
       <NegocioSection />
       <PrintSection />
       <ShortcutsSection />
       <BackupSection onRestored={() => setSyncRefreshKey(k => k + 1)} />
       <SyncSection refreshKey={syncRefreshKey} />
-      <AccessModeSection />
       <BankSection />
       <ImportSection />
     </div>

@@ -1,58 +1,133 @@
-import { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 const AuthContext = createContext(null);
 
+const SESION_TOTAL = {
+  usuario: { id: 0, nombre: "Gerente", es_gerente: true },
+  secciones: null, // null = acceso total (fallback defensivo)
+};
+
 export function AuthProvider({ children }) {
-  const [modo, setModo] = useState("gerente");
-  const [passwordEnabled, setPasswordEnabled] = useState(false);
-  const [tienePassword, setTienePassword] = useState(false);
+  const [usuario, setUsuario] = useState(null);
+  const [secciones, setSecciones] = useState([]);
+  const [usuarioTienePin, setUsuarioTienePin] = useState(false);
   const [autenticado, setAutenticado] = useState(false);
   const [loading, setLoading] = useState(true);
+  // Compatibilidad legacy (contraseña global anterior / BankSection):
+  const [passwordEnabled, setPasswordEnabled] = useState(false);
+  const [tienePassword, setTienePassword] = useState(false);
+
+  const esGerente = usuario?.es_gerente ?? false;
+  // `modo` se conserva como valor derivado para no romper las pantallas que
+  // lo usan (PrintSection, BankSection, HistorialVentas).
+  const modo = esGerente ? "gerente" : "dependiente";
+
+  const puedeVer = useCallback((seccion) => {
+    if (secciones === null) return true;
+    if (esGerente) return true;
+    return secciones.includes(seccion);
+  }, [secciones, esGerente]);
+
+  const iniciarSesion = useCallback((accesos, tienePin = false) => {
+    setUsuario(accesos.usuario);
+    setSecciones(accesos.secciones || []);
+    setUsuarioTienePin(!!tienePin);
+    setAutenticado(true);
+  }, []);
+
+  const cerrarSesion = useCallback(() => {
+    setUsuario(null);
+    setSecciones([]);
+    setUsuarioTienePin(false);
+    setAutenticado(false);
+  }, []);
+
+  const cambiarModo = useCallback((nuevoModo) => {
+    // Compat: antes alternaba gerente/dependiente. Ahora equivale a salir
+    // para elegir otro usuario.
+    if (nuevoModo === "dependiente") cerrarSesion();
+  }, [cerrarSesion]);
 
   useEffect(() => {
-    Promise.all([
-      invoke("get_password_enabled"),
-      invoke("has_password"),
-    ]).then(([enabled, hasPwd]) => {
-      setPasswordEnabled(enabled);
-      setTienePassword(hasPwd);
-      if (!hasPwd || !enabled) {
+    async function arranque() {
+      try {
+        const [usuarios, enabled, hasPwd] = await Promise.all([
+          invoke("listar_usuarios"),
+          invoke("get_password_enabled").catch(() => false),
+          invoke("has_password").catch(() => false),
+        ]);
+        setPasswordEnabled(!!enabled);
+        setTienePassword(!!hasPwd);
+        const activos = (usuarios || []).filter((u) => u.activo);
+        const protegidos = activos.filter((u) => u.tiene_pin);
+        if (activos.length === 0) {
+          // Defensa: sin usuarios, acceso total temporal.
+          setUsuario(SESION_TOTAL.usuario);
+          setSecciones(SESION_TOTAL.secciones);
+          setAutenticado(true);
+        } else if (protegidos.length === 0 && !enabled) {
+          // Sin PINs: entrada directa como gerente (comportamiento anterior
+          // cuando la protección estaba desactivada).
+          const gerente = activos.find((u) => u.es_gerente) || activos[0];
+          const accesos = await invoke("obtener_accesos_usuario", { id: gerente.id });
+          iniciarSesion(accesos, gerente.tiene_pin);
+        } else {
+          setAutenticado(false);
+        }
+      } catch {
+        // Defensa: ante error del backend, acceso total temporal.
+        setUsuario(SESION_TOTAL.usuario);
+        setSecciones(SESION_TOTAL.secciones);
         setAutenticado(true);
+      } finally {
+        setLoading(false);
       }
-    }).catch(() => {
-      setAutenticado(true);
-    }).finally(() => setLoading(false));
-  }, []);
+    }
+    arranque();
+  }, [iniciarSesion]);
 
   const verificarPassword = useCallback(async (password) => {
     try {
-      const ok = await invoke("verify_password", { password });
-      if (ok) {
-        setAutenticado(true);
-        setModo("gerente");
-      }
-      return ok;
+      return await invoke("verify_password", { password });
     } catch {
       return false;
     }
   }, []);
 
-  const cambiarModo = useCallback((nuevoModo) => {
-    setModo(nuevoModo);
-    if (nuevoModo === "dependiente") {
-      setAutenticado(true);
-    } else if (nuevoModo === "gerente" && passwordEnabled && tienePassword) {
-      setAutenticado(false);
+  const verificarPinActual = useCallback(async (pin) => {
+    if (!usuario?.id) {
+      try {
+        return await invoke("verify_password", { password: pin });
+      } catch {
+        return false;
+      }
     }
-  }, [passwordEnabled, tienePassword]);
+    try {
+      return await invoke("verificar_pin_usuario", { id: usuario.id, pin });
+    } catch {
+      return false;
+    }
+  }, [usuario]);
+
+  const value = useMemo(() => ({
+    usuario, secciones, esGerente, modo, puedeVer,
+    autenticado, setAutenticado, loading,
+    iniciarSesion, cerrarSesion,
+    setModo: cambiarModo,
+    passwordEnabled, setPasswordEnabled,
+    tienePassword, setTienePassword,
+    verificarPassword, verificarPinActual,
+    usuarioTienePin, setUsuarioTienePin,
+  }), [
+    usuario, secciones, esGerente, modo, puedeVer,
+    autenticado, loading, iniciarSesion, cerrarSesion, cambiarModo,
+    passwordEnabled, tienePassword, verificarPassword, verificarPinActual,
+    usuarioTienePin,
+  ]);
 
   return (
-    <AuthContext.Provider value={{
-      modo, setModo: cambiarModo, passwordEnabled, setPasswordEnabled,
-      tienePassword, setTienePassword, autenticado, setAutenticado,
-      verificarPassword, loading,
-    }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

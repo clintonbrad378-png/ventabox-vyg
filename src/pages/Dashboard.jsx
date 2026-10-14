@@ -4,6 +4,7 @@ import {
   Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart, AlertTriangle, Wallet,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
+import { useAuth } from "../context/AuthContext";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { Button, KpiCard, SectionCard, Modal, CollapsibleSection } from "../components/ui";
@@ -135,6 +136,7 @@ function CategoryStats({ categories }) {
 export default function Dashboard() {
   const { success, error } = useToast();
   const { t } = useLang();
+  const { esGerente } = useAuth();
   const [data, setData] = useState(null);
   const [movements, setMovements] = useState([]);
   const [todaySales, setTodaySales] = useState([]);
@@ -243,22 +245,26 @@ export default function Dashboard() {
           >
             {t("Actualizar")}
           </Button>
-          <Button
-            variant="danger"
-            icon={RotateCcw}
-            onClick={() => setShowResetConfirm(true)}
-            disabled={data?.dia_cerrado || loading || resetting}
-          >
-            {t("Resetear Ventas")}
-          </Button>
-          <Button
-            variant={data?.dia_cerrado ? "ghost" : "secondary"}
-            icon={Lock}
-            onClick={handleCloseDay}
-            disabled={data?.dia_cerrado || loading || closingDay}
-          >
-            {data?.dia_cerrado ? t("Día Cerrado") : t("Cerrar Día")}
-          </Button>
+          {esGerente && (
+            <Button
+              variant="danger"
+              icon={RotateCcw}
+              onClick={() => setShowResetConfirm(true)}
+              disabled={data?.dia_cerrado || loading || resetting}
+            >
+              {t("Resetear Ventas")}
+            </Button>
+          )}
+          {esGerente && (
+            <Button
+              variant={data?.dia_cerrado ? "ghost" : "secondary"}
+              icon={Lock}
+              onClick={handleCloseDay}
+              disabled={data?.dia_cerrado || loading || closingDay}
+            >
+              {data?.dia_cerrado ? t("Día Cerrado") : t("Cerrar Día")}
+            </Button>
+          )}
         </div>
       </div>
 

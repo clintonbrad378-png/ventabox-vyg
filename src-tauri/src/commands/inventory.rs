@@ -293,6 +293,7 @@ pub struct EntryInput {
     pub product_id: i64,
     pub cantidad: f64,
     pub nuevo_costo: Option<f64>,
+    pub distribuidor_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -302,6 +303,7 @@ pub struct StoreEntryInput {
     pub precio_venta: Option<f64>,
     pub nuevo_costo: Option<f64>,
     pub stock_minimo: Option<f64>,
+    pub distribuidor_id: Option<i64>,
 }
 
 #[tauri::command]
@@ -390,6 +392,15 @@ pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<St
             ],
         ).map_err(|e| e.to_string())?;
 
+        // Si se indicó distribuidor, se registra la compra (historial + catálogo).
+        if let Some(dist_id) = input.distribuidor_id {
+            let costo_final = nuevo_costo.unwrap_or(costo_anterior);
+            let fecha_hoy = Local::now().format("%Y-%m-%d").to_string();
+            crate::commands::distribuidores::registrar_compra_interna(
+                conn, dist_id, None, &fecha_hoy, "", "", &[(input.product_id, cantidad, costo_final)], &now,
+            )?;
+        }
+
         Ok(format!("Entraron {} {} de '{}' al inventario de tienda", cantidad, um, nombre))
     })
 }
@@ -437,6 +448,15 @@ pub fn entrar_producto(db: State<Database>, input: EntryInput) -> Result<String,
                 input.product_id, cantidad, um, data.to_string(), now
             ],
         ).map_err(|e| e.to_string())?;
+
+        // Si se indicó distribuidor, se registra la compra (historial + catálogo).
+        if let Some(dist_id) = input.distribuidor_id {
+            let costo_final = nuevo_costo.unwrap_or(costo_anterior);
+            let fecha_hoy = Local::now().format("%Y-%m-%d").to_string();
+            crate::commands::distribuidores::registrar_compra_interna(
+                conn, dist_id, None, &fecha_hoy, "", "", &[(input.product_id, cantidad, costo_final)], &now,
+            )?;
+        }
 
         Ok(format!("Entraron {} {} de '{}' al inventario general", cantidad, um, nombre))
     })

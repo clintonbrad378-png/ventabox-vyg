@@ -4,7 +4,6 @@ import { PackagePlus, RefreshCw, ArrowDownToLine, Store, Search, Trash2, Truck, 
 import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
-import { useAuth } from "../context/AuthContext";
 import {
   Button, Input, Select, SectionCard,
 } from "../components/ui";
@@ -29,8 +28,6 @@ function parseNegocioId(destino) {
 export default function Entrantes() {
   const { success, error } = useToast();
   const { t } = useLang();
-  const { modo } = useAuth();
-  const esDependiente = modo === "dependiente";
   const [productos, setProductos] = useState([]);
   const [almacenes, setAlmacenes] = useState([]);
   const [negocios, setNegocios] = useState([]);
@@ -41,6 +38,8 @@ export default function Entrantes() {
   const [precioVenta, setPrecioVenta] = useState("");
   const [stockMinimo, setStockMinimo] = useState("");
   const [nuevoCosto, setNuevoCosto] = useState("");
+  const [distribuidores, setDistribuidores] = useState([]);
+  const [distribuidorId, setDistribuidorId] = useState("");
   const [busqueda, setBusqueda] = useState("");
   const [loading, setLoading] = useState(true);
   const [entrando, setEntrando] = useState(false);
@@ -125,6 +124,7 @@ export default function Entrantes() {
   useEffect(() => {
     invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
     invoke("listar_negocios").then(setNegocios).catch(() => {});
+    invoke("listar_distribuidores", { soloActivos: true }).then((d) => setDistribuidores(d || [])).catch(() => {});
   }, []);
 
   useEffect(() => { cargar(); }, [cargar]);
@@ -217,7 +217,9 @@ export default function Entrantes() {
       error(t("La cantidad debe ser mayor a 0"));
       return;
     }
-    const costo = esDependiente ? null : (nuevoCosto ? a2(parseNum(nuevoCosto)) : null);
+    const costo = nuevoCosto ? a2(parseNum(nuevoCosto)) : null;
+    // Distribuidor opcional: si se elige, la entrada registra la compra.
+    const distId = distribuidorId ? parseInt(distribuidorId) : null;
 
     // ---- Punto de venta: traslado desde un almacén (o el general) ----
     if (esNegocio && esTraslado) {
@@ -250,7 +252,7 @@ export default function Entrantes() {
       }
       setEntrando(true);
       try {
-        const sm = !esDependiente && stockMinimo ? a2(parseNum(stockMinimo)) : null;
+        const sm = stockMinimo ? a2(parseNum(stockMinimo)) : null;
         let res;
         if (esOrigenGeneral) {
           res = await invoke("transferir_a_negocio", {
@@ -297,27 +299,18 @@ export default function Entrantes() {
         return;
       }
       let pv = null;
-      if (esDependiente) {
-        const existente = productos.find((p) => String(p.id) === productId);
-        pv = existente && existente.precio_venta > 0 ? existente.precio_venta : null;
-        if (pv == null) {
-          error(t("Ese producto aún no existe en el punto de venta: pídele al gerente que lo ingrese con su precio"));
-          return;
-        }
-      } else {
-        if (!precioVenta) {
-          error(t("Ingresa el precio de venta para el punto de venta"));
-          return;
-        }
-        pv = a2(parseNum(precioVenta));
-        if (!(pv > 0)) {
-          error(t("El precio de venta debe ser mayor a 0"));
-          return;
-        }
+      if (!precioVenta) {
+        error(t("Ingresa el precio de venta para el punto de venta"));
+        return;
+      }
+      pv = a2(parseNum(precioVenta));
+      if (!(pv > 0)) {
+        error(t("El precio de venta debe ser mayor a 0"));
+        return;
       }
       setEntrando(true);
       try {
-        const sm = !esDependiente && stockMinimo ? a2(parseNum(stockMinimo)) : null;
+        const sm = stockMinimo ? a2(parseNum(stockMinimo)) : null;
         const res = await invoke("entrar_a_negocio", {
           input: {
             negocio_id: negocioId,
@@ -326,6 +319,7 @@ export default function Entrantes() {
             precio_venta: pv,
             nuevo_costo: costo,
             stock_minimo: sm,
+            distribuidor_id: distId,
           },
         });
         success(res);
@@ -350,15 +344,11 @@ export default function Entrantes() {
     }
     let pv = null;
     if (esTienda) {
-      if (esDependiente) {
-        pv = prod.precio_venta > 0 ? prod.precio_venta : null;
-      } else {
-        if (!precioVenta) {
-          error(t("Ingresa el precio de venta para la tienda"));
-          return;
-        }
-        pv = a2(parseNum(precioVenta));
+      if (!precioVenta) {
+        error(t("Ingresa el precio de venta para la tienda"));
+        return;
       }
+      pv = a2(parseNum(precioVenta));
     }
     setEntrando(true);
     try {
@@ -369,17 +359,17 @@ export default function Entrantes() {
           return;
         }
         const res = await invoke("entrar_a_almacen", {
-          input: { warehouse_id: warehouseId, product_id: prod.id, cantidad: cant, nuevo_costo: costo },
+          input: { warehouse_id: warehouseId, product_id: prod.id, cantidad: cant, nuevo_costo: costo, distribuidor_id: distId },
         });
         success(res);
       } else if (esTienda) {
         const res = await invoke("entrar_a_tienda", {
-          input: { product_id: prod.id, cantidad: cant, precio_venta: pv, nuevo_costo: costo },
+          input: { product_id: prod.id, cantidad: cant, precio_venta: pv, nuevo_costo: costo, distribuidor_id: distId },
         });
         success(res);
       } else {
         const res = await invoke("entrar_producto", {
-          input: { product_id: prod.id, cantidad: cant, nuevo_costo: costo },
+          input: { product_id: prod.id, cantidad: cant, nuevo_costo: costo, distribuidor_id: distId },
         });
         success(res);
       }
@@ -502,7 +492,7 @@ export default function Entrantes() {
           <p className="text-surface-500 text-sm mt-1">{t("Agrega stock a productos existentes")}</p>
         </div>
         <div className="flex gap-2">
-          {esDestinoEspecifico && !esDependiente && (
+          {esDestinoEspecifico && (
             <Button
               variant="outline"
               icon={Trash2}
@@ -610,7 +600,7 @@ export default function Entrantes() {
               onChange={(e) => setCantidad(e.target.value)}
               placeholder="0"
             />
-            {(esTienda && !esDependiente) || (esNegocio && (esTraslado || !esDependiente)) ? (
+            {(esTienda || esNegocio) ? (
               <Input
                 label={esNegocio ? t("Precio de Venta en el punto de venta") : t("Precio de Venta")}
                 type="number"
@@ -622,7 +612,7 @@ export default function Entrantes() {
                 required
               />
             ) : null}
-            {esNegocio && !esDependiente && (
+            {esNegocio && (
               <Input
                 label={t("Stock Mínimo (opcional)")}
                 type="number"
@@ -633,7 +623,7 @@ export default function Entrantes() {
                 placeholder={t("0 = sin alerta")}
               />
             )}
-            {!esDependiente && !(esNegocio && esTraslado) && (
+            {!(esNegocio && esTraslado) && (
               <Input
                 label={t("Nuevo Precio Costo (opcional)")}
                 type="number"
@@ -642,6 +632,17 @@ export default function Entrantes() {
                 value={nuevoCosto}
                 onChange={(e) => setNuevoCosto(e.target.value)}
                 placeholder={t("Dejar vacío para mantener actual")}
+              />
+            )}
+            {!(esNegocio && esTraslado) && distribuidores.length > 0 && (
+              <Select
+                label={t("Distribuidor (opcional)")}
+                value={distribuidorId}
+                onChange={(e) => setDistribuidorId(e.target.value)}
+                options={[
+                  { value: "", label: t("Sin distribuidor") },
+                  ...distribuidores.map((d) => ({ value: String(d.id), label: d.nombre })),
+                ]}
               />
             )}
             <Button
@@ -697,7 +698,7 @@ export default function Entrantes() {
                           ${p.precio_venta != null ? p.precio_venta.toFixed(2) : "—"}
                         </Td>
                       )}
-                      {esDestinoEspecifico && !esDependiente && (
+                      {esDestinoEspecifico && (
                         <Td className="text-right">
                           <button
                             onClick={(e) => { e.stopPropagation(); descontinuar(p.id); }}

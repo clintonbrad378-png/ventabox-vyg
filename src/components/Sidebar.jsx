@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
-  Warehouse, Settings, UserCog, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
-  DollarSign, Building2, ChevronDown, CreditCard, CalendarDays,
+  Warehouse, Settings, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
+  DollarSign, Building2, ChevronDown, CreditCard, CalendarDays, LogOut,
+  Users, Truck, Wallet,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAuth } from "../context/AuthContext";
@@ -12,24 +13,26 @@ import LanguageSwitcher from "./LanguageSwitcher";
 import { Button, Badge } from "./ui";
 
 // Grupos del menú: todo lo del negocio principal separado de la cadena.
-const gruposGerente = [
+// Cada enlace exige la `seccion` indicada (control de acceso por usuario).
+const gruposMenu = [
 {
       key: "principal",
       label: "Negocio principal",
       icon: Store,
       links: [
-        { to: "/", label: "Dashboard", icon: LayoutDashboard },
-        { to: "/inventario-tienda", label: "Inventario Tienda", icon: Store },
-        { to: "/gastos", label: "Gastos", icon: DollarSign },
-        { to: "/ventas", label: "Ventas", icon: ShoppingCart },
-        { to: "/ventas-credito", label: "Ventas a Crédito", icon: CreditCard },
-        { to: "/movimientos", label: "Movimientos", icon: History },
-        { to: "/historial", label: "Historial Ventas", icon: BarChart3 },
-        { to: "/almanaque", label: "Almanaque", icon: CalendarDays },
-        { to: "/reportes", label: "Reportes", icon: FileText },
-        { to: "/merma", label: "Mermas", icon: Archive },
-        { to: "/menu-venta", label: "Menú Venta", icon: Printer },
-        { to: "/configuracion", label: "Configuración", icon: Settings },
+        { to: "/", label: "Dashboard", icon: LayoutDashboard, seccion: "dashboard" },
+        { to: "/inventario-tienda", label: "Inventario Tienda", icon: Store, seccion: "inventario-tienda" },
+        { to: "/gastos", label: "Gastos", icon: DollarSign, seccion: "gastos" },
+        { to: "/ventas", label: "Ventas", icon: ShoppingCart, seccion: "ventas" },
+        { to: "/ventas-credito", label: "Ventas a Crédito", icon: CreditCard, seccion: "ventas-credito" },
+        { to: "/mi-caja", label: "Mi Caja", icon: Wallet, seccion: "mi-caja" },
+        { to: "/movimientos", label: "Movimientos", icon: History, seccion: "movimientos" },
+        { to: "/historial", label: "Historial Ventas", icon: BarChart3, seccion: "historial" },
+        { to: "/almanaque", label: "Almanaque", icon: CalendarDays, seccion: "almanaque" },
+        { to: "/reportes", label: "Reportes", icon: FileText, seccion: "reportes" },
+        { to: "/merma", label: "Mermas", icon: Archive, seccion: "merma" },
+        { to: "/menu-venta", label: "Menú Venta", icon: Printer, seccion: "menu-venta" },
+        { to: "/configuracion", label: "Configuración", icon: Settings, seccion: "configuracion" },
       ],
     },
   {
@@ -37,9 +40,9 @@ const gruposGerente = [
     label: "Inventarios",
     icon: Package,
     links: [
-      { to: "/inventario-general", label: "Inventario General", icon: Package },
-      { to: "/almacenes", label: "Almacenes", icon: Warehouse },
-      { to: "/entrantes", label: "Entrantes", icon: PackagePlus },
+      { to: "/inventario-general", label: "Inventario General", icon: Package, seccion: "inventario-general" },
+      { to: "/almacenes", label: "Almacenes", icon: Warehouse, seccion: "almacenes" },
+      { to: "/entrantes", label: "Entrantes", icon: PackagePlus, seccion: "entrantes" },
     ],
   },
   {
@@ -47,26 +50,26 @@ const gruposGerente = [
     label: "Cadena",
     icon: Building2,
     links: [
-      { to: "/cadena", label: "Mi Cadena", icon: Building2 },
-      { to: "/negocios", label: "Negocios", icon: Store },
+      { to: "/cadena", label: "Mi Cadena", icon: Building2, seccion: "cadena" },
+      { to: "/negocios", label: "Negocios", icon: Store, seccion: "negocios" },
+    ],
+  },
+  {
+    key: "gestion",
+    label: "Gestión",
+    icon: Users,
+    links: [
+      { to: "/empleados", label: "Empleados", icon: Users, seccion: "empleados" },
+      { to: "/distribuidores", label: "Distribuidores", icon: Truck, seccion: "distribuidores" },
     ],
   },
 ];
 
-const linksDependiente = [
-  { to: "/ventas", label: "Ventas", icon: ShoppingCart },
-  { to: "/ventas-credito", label: "Ventas a Crédito", icon: CreditCard },
-  { to: "/entrantes", label: "Entrantes", icon: PackagePlus },
-  { to: "/merma", label: "Mermas", icon: Archive },
-];
-
 export default function Sidebar() {
-  const { modo, setModo } = useAuth();
+  const { usuario, esGerente, puedeVer, cerrarSesion } = useAuth();
   const { t } = useLang();
   const navigate = useNavigate();
   const location = useLocation();
-  const esGerente = modo === "gerente";
-  const links = esGerente ? null : linksDependiente;
   const [sync, setSync] = useState(null);
   // Grupos plegados (se recuerdan entre sesiones).
   const [plegados, setPlegados] = useState(() => {
@@ -86,6 +89,11 @@ export default function Sidebar() {
       return next;
     });
   };
+
+  // Grupos y enlaces visibles según los permisos del usuario en sesión.
+  const gruposVisibles = gruposMenu
+    .map((g) => ({ ...g, links: g.links.filter((l) => puedeVer(l.seccion)) }))
+    .filter((g) => g.links.length > 0);
 
   const grupoActivo = (grupo) =>
     grupo.links.some((l) => (l.to === "/" ? location.pathname === "/" : location.pathname.startsWith(l.to)));
@@ -122,81 +130,64 @@ export default function Sidebar() {
             <p className="text-surface-500 text-xs mt-1 font-medium">{t("Sistema de Inventario")}</p>
           </div>
         </div>
-        <div className="mt-3 flex items-center gap-2">
+        <div className="mt-3 flex items-center gap-2 flex-wrap">
           <Badge
-            variant={modo === "gerente" ? "primary" : "secondary"}
+            variant={esGerente ? "primary" : "secondary"}
             size="sm"
-            className="flex items-center gap-1"
+            className="flex items-center gap-1 max-w-full"
           >
-            {modo === "gerente" ? (
-              <><UserCog size={12} /> {t("Gerente")}</>
-            ) : (
-              <><ShoppingBag size={12} /> {t("Dependiente")}</>
-            )}
+            {esGerente ? <ShieldCheck size={12} /> : <ShoppingBag size={12} />}
+            <span className="truncate">{usuario?.nombre || (esGerente ? t("Gerente") : t("Dependiente"))}</span>
           </Badge>
+          {esGerente ? (
+            <span className="text-xs text-surface-500 truncate">{t("Gerente")}</span>
+          ) : (
+            <span className="text-xs text-surface-500 truncate">{t("Acceso personalizado")}</span>
+          )}
         </div>
       </div>
       <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-        {esGerente ? (
-          gruposGerente.map((g) => {
-            const abierto = !plegados[g.key] || grupoActivo(g);
-            return (
-              <div key={g.key}>
-                <button
-                  type="button"
-                  onClick={() => toggleGrupo(g.key)}
-                  aria-expanded={abierto}
-                  className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-semibold text-surface-300 hover:bg-surface-800 hover:text-surface-100 transition-all duration-150"
-                >
-                  <g.icon size={18} strokeWidth={1.5} className="flex-shrink-0 text-primary-500" />
-                  <span className="flex-1 text-left">{t(g.label)}</span>
-                  <ChevronDown
-                    size={14}
-                    className={`shrink-0 text-surface-500 transition-transform ${abierto ? "rotate-180" : ""}`}
-                  />
-                </button>
-                {abierto && (
-                  <div className="ml-4 mt-1 space-y-1 border-l border-surface-700 pl-2">
-                    {g.links.map((l) => (
-                      <NavLink
-                        key={l.to}
-                        to={l.to}
-                        end={l.to === "/"}
-                        className={({ isActive }) =>
-                          `flex items-center gap-3 px-4 py-2 rounded-xl text-sm font-medium transition-all duration-150 ${
-                            isActive
-                              ? "bg-primary-500/10 text-primary-500 border-l-3 border-primary-500 pl-3"
-                              : "text-surface-400 hover:bg-surface-800 hover:text-surface-100"
-                          }`
-                        }
-                      >
-                        <l.icon size={17} strokeWidth={1.5} className="flex-shrink-0" />
-                        <span>{t(l.label)}</span>
-                      </NavLink>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        ) : (
-          links.map((l) => (
-            <NavLink
-              key={l.to}
-              to={l.to}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 ${
-                  isActive
-                    ? "bg-primary-500/10 text-primary-500 border-l-3 border-primary-500 pl-3"
-                    : "text-surface-400 hover:bg-surface-800 hover:text-surface-100"
-                }`
-              }
-            >
-              <l.icon size={18} strokeWidth={1.5} className="flex-shrink-0" />
-              <span>{t(l.label)}</span>
-            </NavLink>
-          ))
-        )}
+        {gruposVisibles.map((g) => {
+          const abierto = !plegados[g.key] || grupoActivo(g);
+          return (
+            <div key={g.key}>
+              <button
+                type="button"
+                onClick={() => toggleGrupo(g.key)}
+                aria-expanded={abierto}
+                className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-semibold text-surface-300 hover:bg-surface-800 hover:text-surface-100 transition-all duration-150"
+              >
+                <g.icon size={18} strokeWidth={1.5} className="flex-shrink-0 text-primary-500" />
+                <span className="flex-1 text-left">{t(g.label)}</span>
+                <ChevronDown
+                  size={14}
+                  className={`shrink-0 text-surface-500 transition-transform ${abierto ? "rotate-180" : ""}`}
+                />
+              </button>
+              {abierto && (
+                <div className="ml-4 mt-1 space-y-1 border-l border-surface-700 pl-2">
+                  {g.links.map((l) => (
+                    <NavLink
+                      key={l.to}
+                      to={l.to}
+                      end={l.to === "/"}
+                      className={({ isActive }) =>
+                        `flex items-center gap-3 px-4 py-2 rounded-xl text-sm font-medium transition-all duration-150 ${
+                          isActive
+                            ? "bg-primary-500/10 text-primary-500 border-l-3 border-primary-500 pl-3"
+                            : "text-surface-400 hover:bg-surface-800 hover:text-surface-100"
+                        }`
+                      }
+                    >
+                      <l.icon size={17} strokeWidth={1.5} className="flex-shrink-0" />
+                      <span>{t(l.label)}</span>
+                    </NavLink>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </nav>
       <div className="p-4 border-t border-surface-700 space-y-2">
         <div
@@ -216,17 +207,13 @@ export default function Sidebar() {
           variant="ghost"
           size="sm"
           className="w-full justify-center text-xs"
-          icon={modo === "gerente" ? ShoppingBag : ShieldCheck}
+          icon={LogOut}
           onClick={() => {
-            if (modo === "gerente") {
-              setModo("dependiente");
-              navigate("/ventas");
-            } else {
-              setModo("gerente");
-            }
+            cerrarSesion();
+            navigate("/");
           }}
         >
-          {modo === "gerente" ? t("Modo Dependiente") : t("Modo Gerente")}
+          {t("Cambiar de usuario")}
         </Button>
         <div className="flex justify-center">
           <LanguageSwitcher />

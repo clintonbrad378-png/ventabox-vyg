@@ -9,7 +9,7 @@ const variants = {
   neutral: { border: "border-surface-600", iconBg: "bg-surface-700", iconColor: "text-surface-400" },
 };
 
-export default function KpiCard({ icon: Icon, label, value, variant = "info", disabled = false, trend, format = "currency", size = "md" }) {
+export default function KpiCard({ icon: Icon, label, value, variant = "info", disabled = false, trend, format = "currency", size = "md", sub }) {
   const s = variants[variant];
   const { t } = useLang();
   const lg = size === "lg";
@@ -48,6 +48,9 @@ export default function KpiCard({ icon: Icon, label, value, variant = "info", di
               {trend >= 0 ? "+" : ""}{trend.toFixed(1)}%
               <span className="text-surface-500">{t("vs mes anterior")}</span>
             </div>
+          )}
+          {sub && (
+            <p className="mt-1.5 text-xs text-surface-500 truncate">{sub}</p>
           )}
         </div>
       </div>

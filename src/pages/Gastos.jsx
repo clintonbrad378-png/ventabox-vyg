@@ -34,6 +34,8 @@ export default function Gastos() {
   const [monthlyEvolution, setMonthlyEvolution] = useState([]);
   const [expensesByCategory, setExpensesByCategory] = useState([]);
   const [expensesByTipo, setExpensesByTipo] = useState([]);
+  const [resumenSalarios, setResumenSalarios] = useState(null);
+  const [soloSalarios, setSoloSalarios] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingExpense, setEditingExpense] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -97,9 +99,13 @@ export default function Gastos() {
   const cargarResumenGastos = useCallback(async (p = periodo, customDesde = fechaDesde, customHasta = fechaHasta) => {
     const { desde, hasta } = p === "custom" ? { desde: customDesde, hasta: customHasta } : obtenerFechasPeriodo(p);
     try {
-      const summary = await invoke("obtener_resumen_gastos", { desde, hasta });
+      const [summary, salarios] = await Promise.all([
+        invoke("obtener_resumen_gastos", { desde, hasta }),
+        invoke("resumen_salarios", { desde, hasta, negocioId: null }).catch(() => null),
+      ]);
       setExpensesByCategory(summary.total_por_categoria || []);
       setExpensesByTipo(summary.total_por_tipo || []);
+      setResumenSalarios(salarios);
     } catch (err) {
       console.error("Error cargando resumen gastos:", err);
     }
@@ -248,6 +254,40 @@ export default function Gastos() {
               />
             )}
 
+            {resumenSalarios && resumenSalarios.total > 0 && (
+              <SectionCard
+                title={t("Salarios del periodo")}
+                icon="💰"
+                action={
+                  <Badge variant="warning" size="sm">
+                    ${fmt2(resumenSalarios.total)} · {t("{n} empleado(s)", { n: resumenSalarios.num_empleados })}
+                  </Badge>
+                }
+              >
+                <div className="space-y-1.5">
+                  {(resumenSalarios.por_empleado || []).slice(0, 8).map((s) => (
+                    <div key={s.empleado_id ?? "sin"} className="flex items-center justify-between text-sm py-1 border-b border-surface-800 last:border-0">
+                      <span className="text-surface-200">{s.nombre}</span>
+                      <span className="font-mono text-surface-100">${fmt2(s.total)}</span>
+                    </div>
+                  ))}
+                  {(resumenSalarios.por_empleado || []).length > 8 && (
+                    <p className="text-xs text-surface-500">
+                      {t("+ {n} más en el detalle", { n: resumenSalarios.por_empleado.length - 8 })}
+                    </p>
+                  )}
+                  {resumenSalarios.sin_asignar > 0 && (
+                    <p className="text-xs text-surface-500">
+                      {t("Incluye ${monto} en salarios manuales sin empleado asignado", { monto: fmt2(resumenSalarios.sin_asignar) })}
+                    </p>
+                  )}
+                  <Button variant="ghost" size="sm" onClick={() => { setSoloSalarios(true); setActiveTab("detalle"); }}>
+                    {t("Ver en el detalle")}
+                  </Button>
+                </div>
+              </SectionCard>
+            )}
+
             <SectionCard title={t("Gráficos y Análisis")} icon={BarChart3} contentClassName="p-6">
               <ExpenseCharts
                 monthlyEvolution={monthlyEvolution}
@@ -260,9 +300,22 @@ export default function Gastos() {
         )}
 
         {activeTab === "detalle" && (
-          <SectionCard title={t("Listado de Gastos y Mermas")} icon={ClipboardList} contentClassName="p-0">
+          <SectionCard
+            title={t("Listado de Gastos y Mermas")}
+            icon={ClipboardList}
+            contentClassName="p-0"
+            action={
+              <Button
+                variant={soloSalarios ? "primary" : "ghost"}
+                size="sm"
+                onClick={() => setSoloSalarios(!soloSalarios)}
+              >
+                💰 {t("Solo salarios")}
+              </Button>
+            }
+          >
             <ExpenseTable
-              expenses={expenses}
+              expenses={soloSalarios ? expenses.filter((e) => e.categoria === "salarios") : expenses}
               mermas={mermas}
               onEdit={setEditingExpense}
               onDelete={handleDeleteExpense}

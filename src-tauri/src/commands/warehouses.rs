@@ -346,6 +346,7 @@ pub struct WarehouseEntryInput {
     pub product_id: i64,
     pub cantidad: f64,
     pub nuevo_costo: Option<f64>,
+    pub distribuidor_id: Option<i64>,
 }
 
 #[tauri::command]
@@ -412,6 +413,15 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
                 input.product_id, cantidad, um, data.to_string(), now
             ],
         ).map_err(|e| e.to_string())?;
+
+        // Si se indicó distribuidor, se registra la compra (historial + catálogo).
+        if let Some(dist_id) = input.distribuidor_id {
+            let costo_final = nuevo_costo.unwrap_or(costo_anterior);
+            let fecha_hoy = Local::now().format("%Y-%m-%d").to_string();
+            crate::commands::distribuidores::registrar_compra_interna(
+                conn, dist_id, None, &fecha_hoy, "", "", &[(input.product_id, cantidad, costo_final)], &now,
+            )?;
+        }
 
         Ok(format!("Entraron {} {} de '{}' al almacén '{}'", cantidad, um, nombre, nombre_almacen))
     })

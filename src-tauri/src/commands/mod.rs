@@ -16,3 +16,6 @@ pub mod qr_image;
 pub mod sync;
 pub mod expenses;
 pub mod cadena;
+pub mod access;
+pub mod empleados;
+pub mod distribuidores;
