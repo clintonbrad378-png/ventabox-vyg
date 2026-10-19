@@ -16,8 +16,8 @@
         "title": "VentaBox Inventario",
         "width": 1366,
         "height": 900,
-        "minWidth": 1100,
-        "minHeight": 700,
+        "minWidth": 360,
+        "minHeight": 480,
         "fullscreen": true,
         "devtools": false
       }

@@ -92,7 +92,7 @@ export function Modal({
         `}
       >
         {(title || showCloseButton) && (
-          <div className="flex items-start justify-between px-6 py-4 border-b border-surface-700">
+          <div className="flex items-start justify-between px-4 py-4 sm:px-6 border-b border-surface-700">
             <div>
               {title && (
                 <h2 id="modal-title" className="text-lg font-semibold text-surface-50">
@@ -108,7 +108,7 @@ export function Modal({
             {showCloseButton && (
               <button
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-surface-400 hover:text-surface-100 hover:bg-surface-800 transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/30"
+                className="p-2 sm:p-1.5 rounded-lg text-surface-400 hover:text-surface-100 hover:bg-surface-800 transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500/30"
                 aria-label={t("Cerrar")}
               >
                 <X className="w-5 h-5" />
@@ -116,7 +116,7 @@ export function Modal({
             )}
           </div>
         )}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           {children}
         </div>
       </div>

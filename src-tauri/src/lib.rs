@@ -17,6 +17,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app_dir = app.path().app_data_dir().expect("failed to get app data dir");
+            // Android: fingerprint.rs necesita saber dónde persistir el device
+            // id (no existe /etc/machine-id en Android). Se exporta una vez
+            // al arrancar; en escritorio no cambia nada.
+            #[cfg(target_os = "android")]
+            std::env::set_var("VENTABOX_DATA_DIR", &app_dir);
             let db = Database::new(app_dir.clone()).expect("failed to initialize database");
             let sync_manager = new_manager(app_dir, &db);
             spawn_scheduler(sync_manager.clone());

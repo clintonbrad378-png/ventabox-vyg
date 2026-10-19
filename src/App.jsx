@@ -30,6 +30,7 @@ import { Button, Input, Badge } from "./components/ui";
 import ErrorBoundary from "./components/ErrorBoundary";
 import LanguageSwitcher from "./components/LanguageSwitcher";
 import { useLang } from "./i18n";
+import { Menu } from "lucide-react";
 import { Lock, UserRound, ArrowLeft, ShieldAlert } from "lucide-react";
 import { toggleFullscreen } from "./hooks/useKeyboardShortcuts";
 import { applyPrintWidth } from "./utils/print";
@@ -105,7 +106,7 @@ function UserGate() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-950/90 backdrop-blur-sm">
-      <div className="w-full max-w-sm mx-4 rounded-2xl border border-surface-700 bg-surface-900 p-8 shadow-2xl">
+      <div className="w-full max-w-sm mx-4 rounded-2xl border border-surface-700 bg-surface-900 p-5 sm:p-8 shadow-2xl max-h-[92dvh] overflow-y-auto">
         <div className="text-center mb-6">
           <UserRound size={40} className="mx-auto text-primary-500 mb-3" />
           <h2 className="text-xl font-bold text-surface-50">{t("¿Quién entra?")}</h2>
@@ -217,6 +218,8 @@ function SinAcceso() {
 
 function AppContent() {
   const { autenticado, loading, puedeVer } = useAuth();
+  // En móvil/tablet el sidebar es un drawer: custodiamos su apertura aquí.
+  const [menuAbierto, setMenuAbierto] = useState(false);
 
   useKeyboardShortcuts({});
 
@@ -241,8 +244,18 @@ function AppContent() {
 
   return (
     <div className="flex h-screen bg-surface-950 text-surface-50">
-      <Sidebar />
-      <main className="flex-1 overflow-auto p-6">
+      <Sidebar abierto={menuAbierto} onCerrar={() => setMenuAbierto(false)} />
+      <main className="flex-1 min-w-0 overflow-auto p-4 pt-14 md:p-5 lg:p-6 lg:pt-6">
+        {/* Botón hamburguesa: solo visible en móvil y tablet (< lg). En
+            escritorio el sidebar es fijo y no hace falta. */}
+        <button
+          type="button"
+          onClick={() => setMenuAbierto(true)}
+          aria-label="Abrir menú"
+          className="lg:hidden fixed top-3 left-3 z-30 inline-flex items-center justify-center w-10 h-10 rounded-xl bg-surface-900 border border-surface-700 text-surface-200 shadow-md active:bg-surface-800 transition-colors"
+        >
+          <Menu size={20} />
+        </button>
         <Routes>
           <Route path="/" element={inicio} />
           {permitidas.map((r) => (

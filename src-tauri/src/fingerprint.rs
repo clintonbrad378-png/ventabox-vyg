@@ -75,6 +75,40 @@ pub fn get_fingerprint() -> Result<String, String> {
         errores.push("system_profiler serial falló".to_string());
     }
 
+    // Android no expone machine-id ni UUID de motherboard, y boot_id cambia
+    // con cada arranque. La identidad del dispositivo se deriva de un UUID v4
+    // persistido en el directorio privado de la app (estable hasta que se
+    // desinstala la app). lib.rs exporta VENTABOX_DATA_DIR en el setup.
+    #[cfg(target_os = "android")]
+    {
+        let dir = match std::env::var("VENTABOX_DATA_DIR") {
+            Ok(d) if !d.is_empty() => d,
+            _ => {
+                errores.push("VENTABOX_DATA_DIR no definida".to_string());
+                return Err(format!(
+                    "No se pudo identificar el dispositivo Android: {}",
+                    errores.join(" | ")
+                ));
+            }
+        };
+
+        let dir = dir.trim_end_matches('/').to_string();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return Err(format!("No se pudo asegurar el directorio de datos: {}", e));
+        }
+
+        let archivo = format!("{}/ventabox_device_id.txt", dir);
+        if let Some(id) = try_file(&archivo) {
+            return Ok(id);
+        }
+        errores.push("device id no persistido; generando uno nuevo".to_string());
+
+        let nuevo = generar_uuid_v4();
+        std::fs::write(&archivo, &nuevo)
+            .map_err(|e| format!("No se pudo guardar el device id: {}", e))?;
+        return Ok(nuevo);
+    }
+
     Err(format!(
         "No se pudo identificar el equipo: {}",
         errores.join(" | ")
@@ -241,7 +275,7 @@ fn try_hostname() -> Option<String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn fingerprint_combinado(entrada: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -249,7 +283,7 @@ fn fingerprint_combinado(entrada: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn try_file(path: &str) -> Option<String> {
     let content = std::fs::read_to_string(path).ok()?;
     let id = content.trim().to_string();
@@ -258,6 +292,22 @@ fn try_file(path: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+// UUID v4 canónico (rand ya es dependencia del proyecto).
+#[cfg(target_os = "android")]
+fn generar_uuid_v4() -> String {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    let a: u32 = rng.gen();
+    let b: u16 = rng.gen();
+    let c: u16 = rng.gen();
+    let d: u16 = (rng.gen::<u16>() & 0x3FFF) | 0x8000;
+    let e: u64 = rng.gen();
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        a, b, c & 0x0FFF, d, e & 0xFFFF_FFFF_FFFF
+    )
 }
 
 #[cfg(target_os = "macos")]

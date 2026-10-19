@@ -35,7 +35,7 @@ src-tauri/               Backend Rust (Tauri)
 
 panel/                   Web estática de consulta remota (desplegar en Netlify/Vercel)
 supabase/                SQL de tablas + Edge Function de consulta + guía de configuración
-.github/workflows/       Build de Windows (NSIS) y macOS vía GitHub Actions
+.github/workflows/       Build de Windows (NSIS), macOS y Android APK vía GitHub Actions
 ```
 
 ## Requisitos
@@ -73,6 +73,25 @@ Los instaladores se generan en la nube con GitHub Actions (workflow manual):
 > puede avisar en las primeras versiones porque el ejecutable no tiene firma de código.
 > En macOS el `.dmg` no está firmado por Apple: al abrirlo la primera vez usa
 > clic derecho → **Abrir** → **Abrir** para saltar Gatekeeper.
+
+## Releases (Android APK)
+
+Genera el APK con el workflow manual **Actions → Build Android APK → Run workflow**:
+
+1. Compila con Tauri para **arm64 (aarch64) + armv7** y produce un APK **universal** con ambas arquitecturas.
+2. Firma los APK con `apksigner` usando:
+   - Si definiste los secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEYSTORE_ALIAS` y `KEY_ALIAS_PASSWORD` (keystore `.jks`/`.keystore` codificado en base64), se firma con ese.
+   - Si no, se genera un **keystore efímero de CI** (ideal para pruebas; cada build firma con una llave distinta, así que una actualización sobre la versión anterior puede exigir desinstalar primero).
+3. Sube los APK como **artefacto del workflow** (`ventabox-android-apk-v<versión>`) y, con el input `publicar_release=true`, los adjunta a un **draft release** `apk-v<versión>`.
+
+En el device Android: Settings → permitir instalar apps desconocidas → abrir el APK.
+
+## Responsive móvil y tablet
+
+- La ventana y el layout se ajustan desde **360 px en adelante** (móvil, tablet, ventanas encajadas en escritorio): `src-tauri/tauri.conf.json` ahora usa `minWidth/minHeight` bajos.
+- En pantallas **< 1024 px** el menú lateral es un **drawer** con fondo oscuro (botón hamburguesa arriba a la izquierda); en escritorio sigue siendo columna fija. Ver `src/components/Sidebar.jsx` y `src/App.jsx`.
+- `src/hooks/useResponsive.js` expone `useDevice()` (`esMovil`, `esTablet`, `esPantallaPequena`) si alguna pantalla necesita lógica distinta por dispositivo.
+- Inputs/selects a **16 px** en móvil/tablet para evitar el zoom automático del teclado táctil, y `h-screen` respeta `100dvh` para que el teclado no tape contenido.
 
 ## Backups
 

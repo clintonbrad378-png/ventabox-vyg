@@ -115,6 +115,13 @@
     -moz-osx-font-smoothing: grayscale;
   }
   
+  /* Sin zoom por doble toque (pantallas táctiles) y sin resaltado azul de
+     tap en Android iOS: la app se siente nativa. */
+  html {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  
   *:focus-visible {
     outline: 2px solid var(--color-primary-500);
     outline-offset: 2px;
@@ -278,4 +285,53 @@
 @page {
   size: A4 portrait;
   margin: 12mm;
+}
+
+/* ============================================================
+   Ajustes para móvil y tablet (resolución ajustable)
+   Todo dentro de media queries: en escritorio no cambia nada.
+   ============================================================ */
+
+/* En webviews móviles/tablets 100vh queda más alto que la pantalla visible
+   (teclado en pantalla, barras del sistema). Si el navegador soporta la
+   unidad dinámica, h-screen pasa a medir exactamente el viewport visible.
+   Regla sin capa: gana sobre la utilidad .h-screen de Tailwind. */
+@supports (height: 100dvh) {
+  .h-screen {
+    height: 100dvh;
+  }
+}
+
+/* Móvil/tablet: los controles deben ser grandes para tocar. Al enfocar un
+   input con fuente < 16px, el webview móvil hace zoom automático y descuadra
+   la pantalla; la fuente mínima de 16px lo evita. */
+@media screen and (max-width: 1023.98px) {
+  input, select, textarea {
+    font-size: 16px;
+  }
+
+  /* Scroll de tablas contenedoras con inercia suave en táctil. */
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+}
+
+/* Solo móviles: densificar un poco las tablas y evitar desbordes laterales. */
+@media screen and (max-width: 767.98px) {
+  html, body {
+    overflow-x: hidden;
+  }
+
+  table {
+    td, th {
+      padding-left: 0.75rem;
+      padding-right: 0.75rem;
+    }
+  }
+
+  /* Las filas clicables hacen tap: feedback visual al presionar. */
+  tbody tr:active {
+    background-color: var(--color-surface-800);
+  }
 }
