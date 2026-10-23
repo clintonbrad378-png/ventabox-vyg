@@ -1,0 +1,354 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Smartphone,
+  Wifi,
+  Monitor,
+  Play,
+  Square,
+  RefreshCcw,
+  Send,
+  QrCode,
+  CheckCircle2,
+  XCircle,
+} from "lucide-react";
+import { QRCodeCanvas } from "qrcode.react";
+import { useToast } from "@hooks/useToast";
+import { useDevice } from "@hooks/useResponsive";
+import { useLang } from "../../i18n";
+import { Badge, Button, Input, SectionCard } from "../../components/ui";
+
+function Monospace({ children, className = "" }) {
+  return (
+    <span className={`font-mono text-surface-100 bg-surface-900/70 px-2 py-0.5 rounded-lg ${className}`}>
+      {children}
+    </span>
+  );
+}
+
+export default function WifiSection() {
+  const { success, error } = useToast();
+  const { t } = useLang();
+  const { esMovil } = useDevice();
+
+  const [modo, setModo] = useState(null);
+  const [servidor, setServidor] = useState({ activo: false, puerto: 0, pin: "", ips: [] });
+  const [iniciando, setIniciando] = useState(false);
+
+  const [destino, setDestino] = useState({ ip: "", puerto: "14551", pin: "" });
+  const [guardado, setGuardado] = useState(null);
+  const [probando, setProbando] = useState(false);
+  const [probarResultado, setProbarResultado] = useState(null);
+  const [enviando, setEnviando] = useState(false);
+  const [resultadoEnvio, setResultadoEnvio] = useState(null);
+  const [pendientes, setPendientes] = useState(null);
+
+  useEffect(() => {
+    setModo(esMovil ? "enviar" : "recibir");
+  }, [esMovil]);
+
+  const refrescarServidor = useCallback(() => {
+    invoke("lan_servidor_estado")
+      .then(setServidor)
+      .catch(() => {});
+  }, []);
+
+  const refrescarPendientes = useCallback(() => {
+    invoke("lan_ventas_pendientes")
+      .then(setPendientes)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    invoke("lan_obtener_servidor")
+      .then((g) => {
+        if (g) {
+          setGuardado(g);
+          setDestino({ ip: g.ip, puerto: String(g.puerto), pin: g.pin });
+        }
+      })
+      .catch(() => {});
+    refrescarServidor();
+    refrescarPendientes();
+  }, [refrescarServidor, refrescarPendientes]);
+
+  async function iniciarServidor() {
+    setIniciando(true);
+    try {
+      const estado = await invoke("lan_servidor_iniciar");
+      setServidor(estado);
+      success(t("Servidor de transferencia activo"));
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setIniciando(false);
+    }
+  }
+
+  async function detenerServidor() {
+    try {
+      await invoke("lan_servidor_detener");
+      refrescarServidor();
+      success(t("Servidor de transferencia detenido"));
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
+  async function probar() {
+    setProbando(true);
+    setProbarResultado(null);
+    try {
+      const destinoLimpio = {
+        ip: destino.ip.trim(),
+        puerto: Number(destino.puerto),
+        pin: destino.pin.trim(),
+      };
+      const r = await invoke("lan_probar_conexion", { destino: destinoLimpio });
+      setProbarResultado({ ok: true, negocio: r.negocio });
+    } catch (e) {
+      setProbarResultado({ ok: false, mensaje: String(e) });
+    } finally {
+      setProbando(false);
+    }
+  }
+
+  async function guardar() {
+    try {
+      const destinoLimpio = {
+        ip: destino.ip.trim(),
+        puerto: Number(destino.puerto),
+        pin: destino.pin.trim(),
+      };
+      await invoke("lan_guardar_servidor", { destino: destinoLimpio });
+      setGuardado(destinoLimpio);
+      success(t("Servidor guardado: la próxima vez se cargará solo"));
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
+  async function enviar() {
+    setEnviando(true);
+    setResultadoEnvio(null);
+    try {
+      const destinoLimpio = {
+        ip: destino.ip.trim(),
+        puerto: Number(destino.puerto),
+        pin: destino.pin.trim(),
+      };
+      const r = await invoke("lan_enviar_ventas", { destino: destinoLimpio });
+      setResultadoEnvio(r);
+      if (r.fallidas === 0 && r.enviadas >= 0) {
+        success(t("Envío completado: {n} venta(s) nueva(s) recibida(s)", { n: r.enviadas }));
+      }
+      refrescarPendientes();
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setEnviando(false);
+    }
+  }
+
+  const codigoQr = servidor.activo && servidor.ips.length > 0
+    ? `ventabox-wifi|${servidor.ips[0]}|${servidor.puerto}|${servidor.pin}`
+    : null;
+
+  return (
+    <SectionCard title={t("Ventas por WiFi (turno móvil)")} icon={Wifi}>
+      <div className="space-y-4">
+        <p className="text-sm text-surface-400">
+          {t(
+            "Los dependientes venden desde el teléfono; al terminar el turno, el gerente abre esta misma app en la computadora y recibe las ventas por WiFi (se descuenta el stock, se suma a la caja y queda en el historial)."
+          )}
+        </p>
+
+        <div className="flex gap-2">
+          <Button
+            variant={modo === "recibir" ? "primary" : "secondary"}
+            size="sm"
+            icon={Monitor}
+            onClick={() => setModo("recibir")}
+          >
+            {t("Recibir en computadora")}
+          </Button>
+          <Button
+            variant={modo === "enviar" ? "primary" : "secondary"}
+            size="sm"
+            icon={Smartphone}
+            onClick={() => setModo("enviar")}
+          >
+            {t("Enviar desde teléfono")}
+          </Button>
+        </div>
+
+        {modo === "recibir" && (
+          <div className="space-y-4">
+            <ol className="text-sm text-surface-400 list-decimal list-inside space-y-1">
+              <li>{t("Activa el punto de acceso WiFi de la laptop (en Windows: Configuración → Red e Internet → Punto de acceso móvil).")}</li>
+              <li>{t("Conecta el teléfono a esa red WiFi.")}</li>
+              <li>{t("Inicia el servidor aquí abajo y en el teléfono pasa a «Enviar desde teléfono» con la IP, el puerto y el PIN de esta pantalla.")}</li>
+            </ol>
+
+            <div className="flex flex-wrap gap-2">
+              {!servidor.activo ? (
+                <Button icon={Play} onClick={iniciarServidor} isLoading={iniciando} disabled={iniciando}>
+                  {t("Iniciar servidor de transferencia")}
+                </Button>
+              ) : (
+                <Button variant="danger" icon={Square} onClick={detenerServidor}>
+                  {t("Detener servidor")}
+                </Button>
+              )}
+              <Button variant="ghost" icon={RefreshCcw} size="sm" onClick={refrescarServidor}>
+                {t("Actualizar")}
+              </Button>
+            </div>
+
+            {servidor.activo ? (
+              <div className="rounded-xl border border-surface-700 bg-surface-900/40 p-4 space-y-3">
+                <div className="grid gap-2 text-sm">
+                  <div>
+                    <span className="text-surface-500">{t("IP")}: </span>
+                    {servidor.ips.length > 0
+                      ? servidor.ips.map((ip) => <Monospace key={ip}>{ip}</Monospace>)
+                      : <span className="text-surface-500">{t("sin red conectada")}</span>}
+                  </div>
+                  <div>
+                    <span className="text-surface-500">{t("Puerto")}: </span>
+                    <Monospace>{servidor.puerto}</Monospace>
+                  </div>
+                  <div>
+                    <span className="text-surface-500">{t("PIN de sesión")}: </span>
+                    <Monospace className="text-lg tracking-widest">{servidor.pin}</Monospace>
+                  </div>
+                </div>
+                {codigoQr && (
+                  <div className="flex items-center gap-3">
+                    <div className="bg-white p-2 rounded-lg">
+                      <QRCodeCanvas value={codigoQr} size={96} />
+                    </div>
+                    <p className="text-xs text-surface-500 flex items-start gap-2">
+                      <QrCode size={40} className="text-surface-600" />
+                      {t("Código de conexión: puede escanearse con cualquier lector de códigos para transcribirlo al teléfono.")}
+                    </p>
+                  </div>
+                )}
+                <Badge variant="secondary" dot>{t("Esperando teléfonos…")}</Badge>
+              </div>
+            ) : (
+              <p className="text-sm text-surface-500">{t("El servidor está detenido.")}</p>
+            )}
+          </div>
+        )}
+
+        {modo === "enviar" && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm text-surface-400">
+                {t("Conéctate a la red de la laptop y envía las ventas del turno.")}
+              </p>
+              <Button variant="ghost" size="sm" icon={RefreshCcw} onClick={refrescarPendientes}>
+                {t("Actualizar")}
+              </Button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Input
+                label={t("IP de la computadora")}
+                placeholder="192.168.1.10"
+                value={destino.ip}
+                onChange={(e) => setDestino({ ...destino, ip: e.target.value })}
+                inputMode="decimal"
+              />
+              <Input
+                label={t("Puerto")}
+                value={destino.puerto}
+                onChange={(e) => setDestino({ ...destino, puerto: e.target.value.replace(/\D/g, "") })}
+                inputMode="numeric"
+              />
+              <Input
+                label={t("PIN de sesión")}
+                placeholder="000000"
+                value={destino.pin}
+                onChange={(e) => setDestino({ ...destino, pin: e.target.value })}
+                inputMode="numeric"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" onClick={probar} isLoading={probando} disabled={probando}>
+                {t("Probar conexión")}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={guardar}>
+                {t("Guardar datos del servidor")}
+              </Button>
+              <Button
+                icon={Send}
+                onClick={enviar}
+                isLoading={enviando}
+                disabled={enviando || !pendientes || pendientes.cantidad === 0}
+              >
+                {pendientes?.cantidad
+                  ? t("Enviar {n} venta(s)", { n: pendientes.cantidad })
+                  : t("No hay ventas pendientes")}
+              </Button>
+            </div>
+
+            {probarResultado && (
+              <div className="text-sm flex items-center gap-2">
+                {probarResultado.ok ? (
+                  <>
+                    <CheckCircle2 size={16} className="text-success-500" />
+                    <span className="text-surface-300">
+                      {t("Conectado a {negocio}", { negocio: probarResultado.negocio })}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <XCircle size={16} className="text-danger-500" />
+                    <span className="text-danger-400">{probarResultado.mensaje}</span>
+                  </>
+                )}
+              </div>
+            )}
+
+            {resultadoEnvio && (
+              <div className="text-xs text-surface-400 space-y-1">
+                {resultadoEnvio.detalles.map((d, i) => (
+                  <p key={i}>{d}</p>
+                ))}
+              </div>
+            )}
+
+            {pendientes && (
+              <div className="rounded-xl border border-surface-700 bg-surface-900/40 p-4 space-y-3">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-surface-400">{t("Ventas sin enviar")}</span>
+                  <span className="font-semibold text-surface-100">
+                    {pendientes.cantidad} · ${pendientes.total.toFixed(2)}
+                  </span>
+                </div>
+                {pendientes.ventas.slice(0, 10).map((venta) => (
+                  <div key={venta.id} className="text-xs text-surface-500 border-t border-surface-700 pt-2">
+                    <div className="flex justify-between">
+                      <span>#{venta.id} · {venta.fecha}</span>
+                      <span>${venta.total.toFixed(2)} · {venta.modo_pago}</span>
+                    </div>
+                    <div className="text-surface-600 pl-2">
+                      {venta.items.map((it) => `${it.cantidad}x ${it.nombre}`).join(", ").slice(0, 90)}
+                      {venta.items.length > 3 ? "…" : ""}
+                    </div>
+                  </div>
+                ))}
+                <p className="text-xs text-surface-600 pt-2">
+                  {t("ID de este dispositivo")}: <Monospace className="text-xs">{pendientes.dispositivo_id}</Monospace>
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </SectionCard>
+  );
+}

@@ -62,6 +62,15 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         let dependiente = input.dependiente.unwrap_or_default();
         let cliente = input.cliente.unwrap_or_default();
 
+        // En móviles las ventas entran a la cola de envío por WiFi hasta que
+        // el gerente las reciba en la computadora (subida_lan = 0). En
+        // escritorio el equipo solo recibe, así que quedan marcadas como
+        // enviadas (1) para no ensuciar la cola.
+        #[cfg(mobile)]
+        let subida_lan = 0;
+        #[cfg(not(mobile))]
+        let subida_lan = 1;
+
         let mut total = 0.0;
         let mut sale_items_data: Vec<(i64, f64, f64, f64, f64, f64, String)> = Vec::new();
 
@@ -123,8 +132,8 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         };
 
         conn.execute(
-            "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            rusqlite::params![total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, now],
+            "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, created_at, subida_lan) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, now, subida_lan],
         ).map_err(|e| e.to_string())?;
         let sale_id = conn.last_insert_rowid();
 

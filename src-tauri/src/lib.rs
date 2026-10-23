@@ -10,6 +10,8 @@ use database::Database;
 use sync::{new_manager, spawn_scheduler};
 use tauri::Manager;
 
+use commands::lan::LanServerState;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -27,6 +29,7 @@ pub fn run() {
             spawn_scheduler(sync_manager.clone());
             app.manage(db);
             app.manage(sync_manager);
+            app.manage(LanServerState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -173,6 +176,18 @@ pub fn run() {
             commands::distribuidores::registrar_compra,
             commands::distribuidores::historial_compras,
             commands::distribuidores::ranking_distribuidores,
+            commands::pricing::get_ponderar_costo,
+            commands::pricing::set_ponderar_costo,
+            commands::pricing::recalcular_costos_ponderados,
+            commands::pricing::historial_costos,
+            commands::lan::lan_servidor_iniciar,
+            commands::lan::lan_servidor_detener,
+            commands::lan::lan_servidor_estado,
+            commands::lan::lan_guardar_servidor,
+            commands::lan::lan_obtener_servidor,
+            commands::lan::lan_probar_conexion,
+            commands::lan::lan_enviar_ventas,
+            commands::lan::lan_ventas_pendientes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

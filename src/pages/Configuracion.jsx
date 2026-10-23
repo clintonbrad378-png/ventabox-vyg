@@ -10,6 +10,8 @@ import ImportSection from "./configuracion/ImportSection";
 import NegocioSection from "./configuracion/NegocioSection";
 import PrintSection from "./configuracion/PrintSection";
 import LicenseSection from "./configuracion/LicenseSection";
+import PonderacionSection from "./configuracion/PonderacionSection";
+import WifiSection from "./configuracion/WifiSection";
 
 export default function Configuracion() {
   const { t } = useLang();
@@ -29,6 +31,8 @@ export default function Configuracion() {
       <LicenseSection />
       <NegocioSection />
       <PrintSection />
+      <PonderacionSection />
+      <WifiSection />
       <ShortcutsSection />
       <BackupSection onRestored={() => setSyncRefreshKey(k => k + 1)} />
       <SyncSection refreshKey={syncRefreshKey} />

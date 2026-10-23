@@ -378,6 +378,14 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
                 "UPDATE products SET precio_unitario = ?1, updated_at = ?2 WHERE id=?3",
                 rusqlite::params![costo, now, input.product_id],
             ).map_err(|e| e.to_string())?;
+            // Observación de costo: sin distribuidor la registra esta entrada;
+            // con distribuidor la registra registrar_compra_interna (abajo).
+            if input.distribuidor_id.is_none() {
+                crate::commands::pricing::registrar_observacion_costo(
+                    conn, input.product_id, costo, cantidad, &now,
+                )?;
+                crate::commands::pricing::aplicar_ponderacion(conn, input.product_id, &now)?;
+            }
         }
 
         let existing: Option<(i64, f64)> = conn.query_row(

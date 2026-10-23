@@ -27,3 +27,6 @@ dist-ssr
 private_key.txt
 license-cli/*.txt
 license-cli/*.lic
+
+# Python cache
+__pycache__/

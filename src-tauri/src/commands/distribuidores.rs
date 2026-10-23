@@ -114,7 +114,7 @@ pub(crate) fn registrar_compra_interna(
         )
         .map_err(|e| e.to_string())?;
 
-    for (product_id, cantidad, precio_costo, subtotal) in filas {
+    for &(product_id, cantidad, precio_costo, subtotal) in &filas {
         conn.execute(
             "INSERT INTO compra_items (compra_id, product_id, cantidad, precio_costo, subtotal)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -129,6 +129,20 @@ pub(crate) fn registrar_compra_interna(
             rusqlite::params![distribuidor_id, product_id, precio_costo, now],
         )
         .map_err(|e| e.to_string())?;
+        // Toda compra es una observación del costo del producto; si la
+        // ponderación está activa, el costo vigente se recalcula al promedio.
+        crate::commands::pricing::registrar_observacion_costo(
+            conn, product_id, precio_costo, cantidad, now,
+        )?;
+    }
+    if crate::commands::pricing::ponderacion_activa(conn) {
+        let productos: Vec<i64> = filas
+            .iter()
+            .map(|(product_id, _, _, _)| *product_id)
+            .collect();
+        for product_id in productos {
+            crate::commands::pricing::aplicar_ponderacion(conn, product_id, now)?;
+        }
     }
     Ok((compra_id, total))
 }

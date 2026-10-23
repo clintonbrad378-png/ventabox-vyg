@@ -136,6 +136,11 @@ pub fn crear_producto(db: State<Database>, input: ProductInput) -> Result<Produc
             ],
         ).map_err(|e| e.to_string())?;
 
+        // Primera observación del costo (el propio costo de creación).
+        crate::commands::pricing::registrar_observacion_costo(
+            conn, id, precio_unitario, cantidad_general, &now,
+        )?;
+
         Ok(Product {
             id,
             nombre: nombre_normalizado,
@@ -170,9 +175,9 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
 
     let sm = valid_input.stock_minimo.unwrap_or(0.0);
     db.with_transaction(|conn| {
-        let (old_created_at, _old_sm): (String, f64) = conn.query_row(
-            "SELECT created_at, COALESCE(stock_minimo,0) FROM products WHERE id=?1", rusqlite::params![id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+        let (old_created_at, _old_sm, costo_anterior): (String, f64, f64) = conn.query_row(
+            "SELECT created_at, COALESCE(stock_minimo,0), precio_unitario FROM products WHERE id=?1", rusqlite::params![id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|_| "Producto no encontrado".to_string())?;
 
         check_nombre_duplicado(conn, &nombre_normalizado, Some(id))?;
@@ -181,6 +186,13 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
             "UPDATE products SET nombre=?1, descripcion=?2, categoria=?3, precio_unitario=?4, cantidad_general=?5, unidad_medida=?6, stock_minimo=?7, updated_at=?8 WHERE id=?9",
             rusqlite::params![nombre_normalizado, desc, cat, precio_unitario, cantidad_general, valid_input.unidad_medida, sm, now, id],
         ).map_err(|e| e.to_string())?;
+
+        // Si cambió el costo, se observa y (si la ponderación está activa)
+        // el costo vigente pasa a ser el promedio del historial.
+        if (precio_unitario - costo_anterior).abs() > f64::EPSILON {
+            crate::commands::pricing::registrar_observacion_costo(conn, id, precio_unitario, 1.0, &now)?;
+        }
+        let precio_final = crate::commands::pricing::aplicar_ponderacion(conn, id, &now)?;
 
         conn.execute(
             "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
@@ -196,7 +208,7 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
             nombre: nombre_normalizado,
             descripcion: desc,
             categoria: cat,
-            precio_unitario,
+            precio_unitario: precio_final,
             cantidad_general,
             unidad_medida: valid_input.unidad_medida,
             stock_minimo: sm,

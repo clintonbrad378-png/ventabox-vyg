@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 25] = [
+const EXPECTED_TABLES: [&str; 27] = [
     "products",
     "store_inventory",
     "movements",
@@ -30,7 +30,51 @@ const EXPECTED_TABLES: [&str; 25] = [
     "distribuidor_productos",
     "compras",
     "compra_items",
+    "price_history",
+    "wifi_imports",
 ];
+
+/// Se asegura de que `table` exista creándola si falta (para bases creadas
+/// antes de v1.x). `check_database` exige todas las tablas de
+/// EXPECTED_TABLES, así que esto debe correr antes del health check.
+fn asegurar_tabla(conn: &Connection, nombre: &str, sql: &str) {
+    let existe: bool = conn
+        .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1")
+        .and_then(|mut stmt| stmt.query_row(rusqlite::params![nombre], |row| row.get::<_, i64>(0)))
+        .map(|count| count > 0)
+        .unwrap_or(false);
+    if !existe {
+        if let Err(e) = conn.execute_batch(sql) {
+            eprintln!("No se pudo crear la tabla {}: {}", nombre, e);
+        }
+    }
+}
+
+/// Añade columnas nuevas a tablas existentes sin romper bases antiguas.
+fn asegurar_columna(conn: &Connection, tabla: &str, columna: &str, ddl: &str) {
+    let tiene = conn
+        .prepare(&format!("PRAGMA table_info({})", tabla))
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([], |row| {
+                let name: String = row.get(1)?;
+                Ok(name)
+            })?;
+            for row in rows {
+                if let Ok(name) = row {
+                    if name == columna {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })
+        .unwrap_or(false);
+    if !tiene {
+        if let Err(e) = conn.execute(&format!("ALTER TABLE {} ADD COLUMN {}", tabla, ddl), []) {
+            eprintln!("No se pudo añadir {}.{}: {}", tabla, columna, e);
+        }
+    }
+}
 
 enum DatabaseHealth {
     Ok,
@@ -384,6 +428,38 @@ impl Database {
             conn.execute(table_sql, []).ok();
         }
 
+        // Ensure price_history and wifi_imports tables exist (for databases
+        // created before cost-weighting / LAN transfer). Debe correr ANTES de
+        // check_database: EXPECTED_TABLES incluye ambas tablas.
+        asegurar_tabla(
+            &conn,
+            "price_history",
+            "CREATE TABLE price_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                precio REAL NOT NULL,
+                cantidad REAL NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_price_history_product ON price_history(product_id);",
+        );
+        asegurar_tabla(
+            &conn,
+            "wifi_imports",
+            "CREATE TABLE wifi_imports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origen TEXT NOT NULL,
+                folio TEXT NOT NULL,
+                sale_id INTEGER NOT NULL REFERENCES sales(id),
+                created_at TEXT NOT NULL,
+                UNIQUE(origen, folio)
+            );",
+        );
+        // sales.subida_lan: fila de la cola de envío por WiFi (móvil).
+        // 0 = pendiente de enviar; 1 = enviada (o generada en escritorio,
+        // que solo recibe y nunca envía).
+        asegurar_columna(&conn, "sales", "subida_lan", "subida_lan INTEGER NOT NULL DEFAULT 1");
+
         match Self::check_database(&conn) {
             DatabaseHealth::Ok | DatabaseHealth::Fresh => Ok(conn),
             DatabaseHealth::Corrupt(reason) => {
@@ -735,7 +811,27 @@ impl Database {
                 subtotal REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_compra_items_compra ON compra_items(compra_id);
+
+            CREATE TABLE IF NOT EXISTS price_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL REFERENCES products(id),
+                precio REAL NOT NULL,
+                cantidad REAL NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_price_history_product ON price_history(product_id);
+
+            CREATE TABLE IF NOT EXISTS wifi_imports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origen TEXT NOT NULL,
+                folio TEXT NOT NULL,
+                sale_id INTEGER NOT NULL REFERENCES sales(id),
+                created_at TEXT NOT NULL,
+                UNIQUE(origen, folio)
+            );
         ")?;
+        // Cola de envío por WiFi en móviles (0 = pendiente de enviar).
+        asegurar_columna(&conn, "sales", "subida_lan", "subida_lan INTEGER NOT NULL DEFAULT 1");
         Ok(())
     }
 

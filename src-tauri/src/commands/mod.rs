@@ -19,3 +19,5 @@ pub mod cadena;
 pub mod access;
 pub mod empleados;
 pub mod distribuidores;
+pub mod pricing;
+pub mod lan;
