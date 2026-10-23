@@ -159,7 +159,7 @@ export default function WifiSection() {
       <div className="space-y-4">
         <p className="text-sm text-surface-400">
           {t(
-            "Los dependientes venden desde el teléfono; al terminar el turno, el gerente abre esta misma app en la computadora y recibe las ventas por WiFi (se descuenta el stock, se suma a la caja y queda en el historial)."
+            "Los dependientes venden desde el teléfono; al terminar el turno, activa el punto de acceso WiFi del teléfono y conecta la computadora a esa red; desde esta misma app en la computadora se reciben las ventas (se descuenta el stock, se suma a la caja y queda en el historial)."
           )}
         </p>
 
@@ -185,9 +185,9 @@ export default function WifiSection() {
         {modo === "recibir" && (
           <div className="space-y-4">
             <ol className="text-sm text-surface-400 list-decimal list-inside space-y-1">
-              <li>{t("Activa el punto de acceso WiFi de la laptop (en Windows: Configuración → Red e Internet → Punto de acceso móvil).")}</li>
-              <li>{t("Conecta el teléfono a esa red WiFi.")}</li>
-              <li>{t("Inicia el servidor aquí abajo y en el teléfono pasa a «Enviar desde teléfono» con la IP, el puerto y el PIN de esta pantalla.")}</li>
+              <li>{t("Activa el punto de acceso WiFi del teléfono (en Android: Ajustes → Red e Internet → Zona Wi-Fi / Punto de acceso móvil).")}</li>
+              <li>{t("Conecta esta computadora a la red WiFi del teléfono.")}</li>
+              <li>{t("Inicia el servidor aquí abajo y en el teléfono abre «Enviar desde teléfono» con la IP, el puerto y el PIN de esta pantalla.")}</li>
             </ol>
 
             <div className="flex flex-wrap gap-2">
@@ -213,6 +213,11 @@ export default function WifiSection() {
                     {servidor.ips.length > 0
                       ? servidor.ips.map((ip) => <Monospace key={ip}>{ip}</Monospace>)
                       : <span className="text-surface-500">{t("sin red conectada")}</span>}
+                    {servidor.ips.length > 1 && (
+                      <p className="text-xs text-surface-500 mt-1">
+                        {t("Si hay varias IPs, usa la de la red del teléfono (la primera de la lista).")}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <span className="text-surface-500">{t("Puerto")}: </span>
@@ -244,9 +249,9 @@ export default function WifiSection() {
 
         {modo === "enviar" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <p className="text-sm text-surface-400">
-                {t("Conéctate a la red de la laptop y envía las ventas del turno.")}
+                {t("Activa el punto de acceso de este teléfono, conecta la computadora a esa red y, en la computadora, abre «Recibir en computadora» e inicia el servidor. Después envía las ventas del turno.")}
               </p>
               <Button variant="ghost" size="sm" icon={RefreshCcw} onClick={refrescarPendientes}>
                 {t("Actualizar")}

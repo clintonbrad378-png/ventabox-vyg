@@ -1,22 +1,23 @@
 //! Transferencia de ventas por WiFi (red local).
 //!
-//! Cada dispositivo (móvil del dependiente o laptop del gerente) ejecuta esta
+//! Cada dispositivo (móvil del dependiente o computadora del gerente) ejecuta esta
 //! misma app. Dos roles posibles:
 //!
 //! - **Receptor (computadora del gerente)**: expone un pequeño servidor HTTP
 //!   en la red local (`std::net::TcpListener`), protegido con PIN de sesión.
-//!   Los móviles le envían sus ventas y la laptop las importa con la misma
+//!   Los móviles le envían sus ventas y la computadora las importa con la misma
 //!   lógica del negocio: coincidencia de productos por nombre (crea los que
 //!   falten), descuento de stock de tienda, caja, historial y movimientos.
 //! - **Emisor (móvil del dependiente)**: guarda en cola las ventas locales
 //!   (`sales.subida_lan = 0`, solo en builds móviles) y, al final del turno,
-//!   las envía HTTP POST al servidor de la laptop. Solo se marcan como
-//!   enviadas las ventas que la laptop confirmó; la idempotencia vive en
+//!   las envía HTTP POST al servidor de la computadora. Solo se marcan como
+//!   enviadas las ventas que la computadora confirmó; la idempotencia vive en
 //!   `wifi_imports(origen, folio)` así que los reintentos no duplican ventas.
 //!
-//! El punto de acceso WiFi en sí se activa desde el sistema operativo
-//! (Windows: *Punto de acceso móvil* / Android: *Hotspot*): la app solo
-//! necesita que ambos equipos compartan red.
+//! El punto de acceso WiFi se activa en el teléfono (Android: *Hotspot* /
+//! *Zona Wi-Fi*) y la computadora se conecta a esa red; el servidor sigue
+//! corriendo en la computadora del gerente. La app solo necesita que ambos
+//! equipos compartan red.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -81,22 +82,76 @@ fn generar_dispositivo_id() -> String {
     format!("{:016x}", n & 0xffff_ffff_ffff_ffff)
 }
 
-/// IPs locales visibles en la red (truco UDP: `connect` elige la ruta sin
-/// enviar paquetes; si no hay red, se devuelve una lista vacía).
+/// IPs locales visibles en la red. Se prueban primero las puertas de enlace
+/// típicas de puntos de acceso móviles: si la computadora está conectada al
+/// hotspot del teléfono, el `connect` UDP elige esa interfaz y devuelve su IP
+/// aunque exista otra red (Ethernet) como ruta predeterminada.
 fn ips_locales() -> Vec<String> {
     let mut ips = Vec::new();
-    for destino in ["8.8.8.8:80", "1.1.1.1:443"] {
-        if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
-            if socket.connect(destino).is_ok() {
-                if let Ok(addr) = socket.local_addr() {
-                    let ip = addr.ip().to_string();
-                    if !ip.starts_with("127.") && !ips.contains(&ip) {
-                        ips.push(ip);
+    {
+        let mut agregar = |destino: &str, exigir_misma_red: bool| {
+            let ip_destino = destino.split(':').next().unwrap_or("");
+            let prefijo = ip_destino
+                .rfind('.')
+                .map(|pos| &ip_destino[..=pos])
+                .unwrap_or(ip_destino);
+            if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
+                if socket.connect(destino).is_ok() {
+                    if let Ok(addr) = socket.local_addr() {
+                        let ip = addr.ip().to_string();
+                        if !ip.starts_with("127.")
+                            && (!exigir_misma_red || ip.starts_with(prefijo))
+                            && !ips.contains(&ip)
+                        {
+                            ips.push(ip);
+                        }
                     }
                 }
             }
+        };
+
+        // Subredes habituales de hotspot Android/iPhone/Windows/Linux.
+        for destino in [
+            "192.168.43.1:80",
+            "192.168.42.1:80",
+            "192.168.49.1:80",
+            "192.168.232.1:80",
+            "192.168.137.1:80",
+            "172.20.10.1:80",
+            "10.42.0.1:80",
+            "192.168.0.1:80",
+            "192.168.1.1:80",
+            "192.168.2.1:80",
+            "192.168.4.1:80",
+            "192.168.8.1:80",
+            "192.168.50.1:80",
+            "192.168.100.1:80",
+        ] {
+            agregar(destino, true);
+        }
+        // Ruta predeterminada (red principal de la computadora).
+        for destino in ["8.8.8.8:80", "1.1.1.1:443"] {
+            agregar(destino, false);
         }
     }
+
+    // La primera IP se usa para el QR: priorizar las subredes de hotspot.
+    ips.sort_by_key(|ip| {
+        let hotspot = [
+            "192.168.42.",
+            "192.168.43.",
+            "192.168.49.",
+            "192.168.50.",
+            "192.168.100.",
+            "192.168.137.",
+            "192.168.232.",
+            "172.20.10.",
+            "10.42.0.",
+        ]
+        .iter()
+        .any(|prefijo| ip.starts_with(*prefijo));
+        if hotspot { 0 } else { 1 }
+    });
     ips
 }
 
@@ -371,7 +426,7 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Importación de ventas (laptop)
+// Importación de ventas (computadora)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
@@ -513,7 +568,7 @@ fn importar_venta(
         .and_then(fecha_valida)
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
 
-    // Resolver productos por nombre; crea los que no existan en la laptop.
+    // Resolver productos por nombre; crea los que no existan en la computadora.
     // (product_id, nombre, cantidad, precio_venta, precio_costo, aviso)
     let mut filas: Vec<(i64, String, f64, f64, f64, Option<String>)> = Vec::new();
     for item in &venta.items {
@@ -600,7 +655,7 @@ fn importar_venta(
         let precio_costo = r2(item.precio_costo.unwrap_or(costo).max(0.0));
 
         if tiene_stock == 0 {
-            // Extra: producto nuevo o sin fila de tienda en la laptop; no hay
+            // Extra: producto nuevo o sin fila de tienda en la computadora; no hay
             // stock que descontar, se avisa para que el gerente lo repase.
             let base = format!("'{}' no tenía stock en la tienda de la computadora", nombre);
             aviso = match aviso {
@@ -623,7 +678,7 @@ fn importar_venta(
         filas.push((product_id, nombre, cantidad, precio_venta, precio_costo, aviso));
     }
 
-    // Totales (recalculados aquí para que laptop y teléfono coincidan).
+    // Totales (recalculados aquí para que computadora y teléfono coincidan).
     let mut total = 0.0;
     for (_, _, cantidad, precio_venta, _, _) in &filas {
         total = r2(total + r2(precio_venta * cantidad));
@@ -1071,7 +1126,7 @@ pub fn lan_enviar_ventas(
                     detalles.push(format!("Venta #{}: {}", id, aviso));
                 }
             }
-            // Solo se marcan las confirmadas por la laptop (y ya_importadas
+            // Solo se marcan las confirmadas por la computadora (y ya_importadas
             // también sale de la cola, su venta ya vive en la computadora).
             conn.execute(
                 "UPDATE sales SET subida_lan = 1 WHERE id=?1 AND COALESCE(subida_lan,1) = 0",
