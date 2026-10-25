@@ -51,9 +51,14 @@ export default function InventarioGeneral() {
           id: i.product_id,
           nombre: i.nombre,
           categoria: i.categoria,
-          descripcion: "",
+          descripcion: i.descripcion || "",
           precio_unitario: i.precio_unitario,
+          // `cantidad_general` es lo que muestra la tabla (stock del almacén);
+          // `cantidad_producto` es el stock general real, que es el único que
+          // debe enviarse al editar el producto.
           cantidad_general: i.cantidad,
+          cantidad_producto: i.cantidad_general,
+          stock_minimo: i.stock_minimo,
           unidad_medida: i.unidad_medida,
         })));
       }
@@ -106,7 +111,11 @@ export default function InventarioGeneral() {
     setEditando(p);
     setForm({
       nombre: p.nombre, descripcion: p.descripcion || "", categoria: p.categoria,
-      precio_unitario: String(p.precio_unitario), cantidad_general: String(p.cantidad_general), unidad_medida: p.unidad_medida,
+      precio_unitario: String(p.precio_unitario),
+      // En la vista por almacén, la tabla muestra el stock del almacén pero
+      // editar_producto actualiza el stock general: se usa el valor real.
+      cantidad_general: String(p.cantidad_producto ?? p.cantidad_general),
+      unidad_medida: p.unidad_medida,
       stock_minimo: String(p.stock_minimo || ""),
     });
     setShowModal(true);
@@ -534,13 +543,15 @@ export default function InventarioGeneral() {
             required
           />
           <Input
-            label={t("Cantidad Inicial")}
+            label={editando && almacenId ? t("Cantidad (informativa)") : t("Cantidad Inicial")}
             type="number"
             step="0.01"
             min="0"
             value={form.cantidad_general}
             onChange={(e) => setForm({ ...form, cantidad_general: e.target.value })}
             required
+            disabled={!!(editando && almacenId)}
+            title={editando && almacenId ? t("El stock se mueve con Ingresar o Distribuir, no editando") : undefined}
           />
           <Input
             label={t("Stock Mínimo (opcional)")}

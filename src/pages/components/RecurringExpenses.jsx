@@ -5,6 +5,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang } from "../../i18n";
 import { Button, Input, Select, Modal, Badge, ConfirmDialog } from "../../components/ui";
 import { fmt2 } from "../../utils/numbers";
+import { fechaLocal, mesLocal } from "../../utils/date";
 
 const CATEGORIAS = [
   { value: "transporte", label: "Transporte", icon: "🚌" },
@@ -34,12 +35,12 @@ export default function RecurringExpenses({
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
-  const [mesGenerar, setMesGenerar] = useState(new Date().toISOString().split("T")[0].slice(0, 7));
+  const [mesGenerar, setMesGenerar] = useState(mesLocal());
   const [formData, setFormData] = useState({
     categoria: "otros",
     descripcion: "",
     monto: "",
-    fecha: new Date().toISOString().split("T")[0],
+    fecha: fechaLocal(),
     fecha_fin: "",
     frecuencia: "monthly",
   });
@@ -148,7 +149,7 @@ export default function RecurringExpenses({
       categoria: "otros",
       descripcion: "",
       monto: "",
-      fecha: new Date().toISOString().split("T")[0],
+      fecha: fechaLocal(),
       fecha_fin: "",
       frecuencia: "monthly",
     });

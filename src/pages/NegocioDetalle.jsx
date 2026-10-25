@@ -10,6 +10,7 @@ import {
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2, parseNum, a2, redondear } from "../utils/numbers";
+import { fechaLocal, mesLocal } from "../utils/date";
 import { Button, Input, Textarea, Modal, KpiCard, SectionCard, Badge, Select } from "../components/ui";
 import { applyDocumentPage, applyTicketPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -54,7 +55,7 @@ export default function NegocioDetalle() {
   const [ventas, setVentas] = useState([]);
   const [periodoVentas, setPeriodoVentas] = useState("dia");
   const [filtroFecha, setFiltroFecha] = useState("");
-  const [filtroMesVentas, setFiltroMesVentas] = useState(() => new Date().toISOString().slice(0, 7));
+  const [filtroMesVentas, setFiltroMesVentas] = useState(() => mesLocal());
   const [loadingVentas, setLoadingVentas] = useState(false);
   const [ventaSearch, setVentaSearch] = useState("");
   const [cantDraft, setCantDraft] = useState({});
@@ -76,13 +77,13 @@ export default function NegocioDetalle() {
       const mm = String(m).padStart(2, "0");
       return { desde: `${y}-${mm}-01`, hasta: `${y}-${mm}-${String(ultimo).padStart(2, "0")}` };
     }
-    const d = filtroFecha || new Date().toISOString().split("T")[0];
+    const d = filtroFecha || fechaLocal();
     return { desde: d, hasta: d };
   })();
 
   // Gastos
   const [gastos, setGastos] = useState([]);
-  const [filtroMes, setFiltroMes] = useState(() => new Date().toISOString().slice(0, 7));
+  const [filtroMes, setFiltroMes] = useState(() => mesLocal());
   const [loadingGastos, setLoadingGastos] = useState(false);
   const [showGastoModal, setShowGastoModal] = useState(false);
   const [gastoForm, setGastoForm] = useState({ categoria: "", descripcion: "", monto: "", fecha: "" });
@@ -101,7 +102,7 @@ export default function NegocioDetalle() {
   const [topProductos, setTopProductos] = useState([]);
   // Período del resumen (Día/Mes): rige pagos y desglose de gastos
   const [periodoResumen, setPeriodoResumen] = useState("mes");
-  const [fechaResumen, setFechaResumen] = useState(() => new Date().toISOString().split("T")[0]);
+  const [fechaResumen, setFechaResumen] = useState(() => fechaLocal());
   const [resumenPagosResumen, setResumenPagosResumen] = useState(null);
 
   // Rango [desde, hasta] del período del resumen elegido
@@ -112,7 +113,7 @@ export default function NegocioDetalle() {
       const mm = String(m).padStart(2, "0");
       return { desde: `${y}-${mm}-01`, hasta: `${y}-${mm}-${String(ultimo).padStart(2, "0")}` };
     }
-    const d = fechaResumen || new Date().toISOString().split("T")[0];
+    const d = fechaResumen || fechaLocal();
     return { desde: d, hasta: d };
   })();
 

@@ -108,8 +108,11 @@ pub async fn sync_configure(
     if url.is_empty() || key.is_empty() {
         return Err("La URL y la clave son obligatorias".to_string());
     }
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("La URL debe comenzar con http(s)://".to_string());
+    let es_local = url.starts_with("http://localhost")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://[::1]");
+    if !url.starts_with("https://") && !es_local {
+        return Err("La URL debe usar HTTPS (solo se permite HTTP en localhost)".to_string());
     }
 
     let test_cfg = SyncConfig {
@@ -122,9 +125,13 @@ pub async fn sync_configure(
         .await
         .map_err(|e| e.to_string())??;
 
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    write_config(&conn, CONFIG_KEY_URL, &url)?;
-    write_config(&conn, CONFIG_KEY_SERVICE, &key)?;
+    // El lock se libera antes de `view()`: el Mutex no es reentrante y
+    // `view()` vuelve a bloquearlo (deadlock que congelaba la app).
+    {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        write_config(&conn, CONFIG_KEY_URL, &url)?;
+        write_config(&conn, CONFIG_KEY_SERVICE, &key)?;
+    }
 
     let mut cfg = manager.config();
     cfg.url = url;
@@ -213,8 +220,16 @@ pub fn get_panel_url(db: State<Database>) -> Result<Option<String>, String> {
 #[tauri::command]
 pub fn set_panel_url(db: State<Database>, url: String) -> Result<(), String> {
     db.licencia.validar()?;
+    let url = url.trim();
+    if !url.is_empty()
+        && !url.starts_with("https://")
+        && !url.starts_with("http://localhost")
+        && !url.starts_with("http://127.0.0.1")
+    {
+        return Err("La URL del panel debe usar HTTPS".to_string());
+    }
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    write_config(&conn, CONFIG_KEY_PANEL_URL, url.trim())
+    write_config(&conn, CONFIG_KEY_PANEL_URL, url)
 }
 
 /// Verifica el PIN contra un hash bcrypt (`$2b$...`). Si el hash es

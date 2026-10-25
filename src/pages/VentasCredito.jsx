@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { CreditCard, RefreshCw, DollarSign, AlertCircle, CheckCircle, Clock, User, ChevronDown, ChevronUp, Banknote, Smartphone, Edit, X, Plus, Minus, Save, RotateCcw, Trash2, AlertTriangle } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
@@ -8,6 +8,11 @@ import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Input } from "../components/ui";
 import { applyTicketPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
+
+function safeFileSrc(path) {
+  if (!path) return "";
+  try { return convertFileSrc(path); } catch { return ""; }
+}
 
 export default function VentasCredito() {
   const { success, error } = useToast();
@@ -25,6 +30,7 @@ export default function VentasCredito() {
   const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
   const [tarjetaCodigo, setTarjetaCodigo] = useState("");
   const [qrImagePath, setQrImagePath] = useState(null);
+  const [showQrModal, setShowQrModal] = useState(false);
   const [editando, setEditando] = useState(null);
   const [itemsEdit, setItemsEdit] = useState([]);
   const [cancelando, setCancelando] = useState(null);
@@ -70,6 +76,7 @@ export default function VentasCredito() {
   function cancelarCobro() {
     setCobrando(null);
     setPagoRecibido(false);
+    setShowQrModal(false);
   }
 
   function calcularPago() {
@@ -374,6 +381,25 @@ export default function VentasCredito() {
                       </Button>
                     </div>
 
+                    {modoPagoCobro !== "efectivo" && qrImagePath && (
+                      <div className="flex flex-col items-center gap-1 mb-4">
+                        <div
+                          className="p-2 rounded-lg bg-white cursor-pointer"
+                          onClick={() => setShowQrModal(true)}
+                          title={t("Ampliar código QR")}
+                        >
+                          <img
+                            src={safeFileSrc(qrImagePath)}
+                            alt={t("QR de pago")}
+                            className="w-[130px] h-[130px] object-contain"
+                          />
+                        </div>
+                        <p className="text-xs text-surface-400">
+                          {t("Código:")} <span className="font-mono text-surface-300">{tarjetaCodigo}</span>
+                        </p>
+                      </div>
+                    )}
+
                     {modoPagoCobro === "mixto" && (
                       <div className="text-xs text-surface-500 text-center mb-2">
                         {t("Máx. transferencia: {limite} MN", { limite: transferenciaLimite })}
@@ -491,14 +517,14 @@ export default function VentasCredito() {
       </div>
 
       <Modal
-        isOpen={!!qrImagePath && modoPagoCobro !== "efectivo" && cobrando}
-        onClose={() => {}}
+        isOpen={showQrModal}
+        onClose={() => setShowQrModal(false)}
         title={t("Código QR de pago")}
         size="sm"
       >
         {qrImagePath && (
           <div className="flex justify-center p-4">
-            <img src={qrImagePath} alt={t("QR de pago")} className="w-[280px] h-[280px] object-contain" />
+            <img src={safeFileSrc(qrImagePath)} alt={t("QR de pago")} className="w-[280px] h-[280px] object-contain" />
           </div>
         )}
         <div className="flex justify-center pt-2 pb-4 text-xs text-surface-400">

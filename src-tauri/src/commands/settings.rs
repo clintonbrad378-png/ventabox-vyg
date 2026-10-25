@@ -1,15 +1,18 @@
 use sha2::{Sha256, Digest};
 use bcrypt::{hash, verify, DEFAULT_COST};
+use rusqlite::OptionalExtension;
 use tauri::State;
 use serde::{Deserialize, Serialize};
 use crate::database::Database;
 
-fn get_config_str(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+fn get_config_str(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT value FROM app_config WHERE key=?1",
         rusqlite::params![key],
         |row| row.get(0),
-    ).ok()
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 fn set_config_str(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
@@ -42,7 +45,7 @@ pub fn get_password_enabled(db: State<Database>) -> Result<bool, String> {
         "SELECT value FROM app_config WHERE key='password_enabled'",
         [],
         |row| row.get(0),
-    ).ok();
+    ).optional().map_err(|e| e.to_string())?;
     Ok(val.map(|v| v == "true").unwrap_or(false))
 }
 
@@ -64,7 +67,7 @@ pub fn has_password(db: State<Database>) -> Result<bool, String> {
         "SELECT value FROM app_config WHERE key='password_hash'",
         [],
         |row| row.get(0),
-    ).ok();
+    ).optional().map_err(|e| e.to_string())?;
     Ok(val.is_some())
 }
 
@@ -73,6 +76,9 @@ pub fn set_password(db: State<Database>, password: String) -> Result<(), String>
     db.licencia.validar()?;
     if password.len() < 4 {
         return Err("La contraseña debe tener al menos 4 caracteres".to_string());
+    }
+    if password.len() > 72 {
+        return Err("La contraseña no puede superar los 72 caracteres".to_string());
     }
     let hashed = hash(&password, DEFAULT_COST).map_err(|e| e.to_string())?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
@@ -90,7 +96,7 @@ pub fn verify_password(db: State<Database>, password: String) -> Result<bool, St
         "SELECT value FROM app_config WHERE key='password_hash'",
         [],
         |row| row.get(0),
-    ).ok();
+    ).optional().map_err(|e| e.to_string())?;
     match stored {
         Some(stored_hash) => {
             let (ok, legacy) = verify_password_hash(&password, &stored_hash)?;
@@ -122,7 +128,7 @@ pub fn get_enter_key_action(db: State<Database>) -> Result<EnterKeyConfig, Strin
         "SELECT value FROM app_config WHERE key='enter_key_action'",
         [],
         |row| row.get(0),
-    ).ok();
+    ).optional().map_err(|e| e.to_string())?;
     let action = val.unwrap_or_else(|| "cobrar".to_string());
     Ok(EnterKeyConfig { action })
 }
@@ -144,7 +150,7 @@ pub fn set_enter_key_action(db: State<Database>, action: String) -> Result<(), S
 #[tauri::command]
 pub fn get_tarjeta_codigo(db: State<Database>) -> Result<Option<String>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    Ok(get_config_str(&conn, "tarjeta_codigo"))
+    get_config_str(&conn, "tarjeta_codigo")
 }
 
 #[tauri::command]
@@ -160,7 +166,7 @@ pub fn set_tarjeta_codigo(db: State<Database>, codigo: String) -> Result<(), Str
 #[tauri::command]
 pub fn get_transferencia_limite(db: State<Database>) -> Result<i64, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let val = get_config_str(&conn, "transferencia_limite");
+    let val = get_config_str(&conn, "transferencia_limite")?;
     Ok(val.and_then(|v| v.parse().ok()).unwrap_or(1500))
 }
 
@@ -177,7 +183,7 @@ pub fn set_transferencia_limite(db: State<Database>, limite: i64) -> Result<(), 
 #[tauri::command]
 pub fn get_business_name(db: State<Database>) -> Result<String, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    Ok(get_config_str(&conn, "business_name").unwrap_or_else(|| "VentaBox Inventario".to_string()))
+    Ok(get_config_str(&conn, "business_name")?.unwrap_or_else(|| "VentaBox Inventario".to_string()))
 }
 
 #[tauri::command]
@@ -197,7 +203,7 @@ pub fn set_business_name(db: State<Database>, name: String) -> Result<(), String
 #[tauri::command]
 pub fn get_print_width(db: State<Database>) -> Result<i64, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let val = get_config_str(&conn, "print_width");
+    let val = get_config_str(&conn, "print_width")?;
     Ok(val.and_then(|v| v.parse().ok()).unwrap_or(80))
 }
 

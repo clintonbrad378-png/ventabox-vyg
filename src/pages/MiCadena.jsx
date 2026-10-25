@@ -9,6 +9,7 @@ import {
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
+import { fechaLocal, primerDiaMesLocal, anioInicioLocal } from "../utils/date";
 import { Button, KpiCard, SectionCard, Input, CollapsibleSection } from "../components/ui";
 import CadenaCharts from "./components/CadenaCharts";
 
@@ -62,8 +63,8 @@ export default function MiCadena() {
   const [loadingAnalitica, setLoadingAnalitica] = useState(false);
   const [incluirPrincipal, setIncluirPrincipal] = useState(true);
 
-  const hoy = new Date().toISOString().split("T")[0];
-  const inicioMes = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split("T")[0];
+  const hoy = fechaLocal();
+  const inicioMes = primerDiaMesLocal();
 
   const rangoAnalitica = (() => {
     const now = new Date();
@@ -75,10 +76,10 @@ export default function MiCadena() {
         const diff = now.getDate() - day + (day === 0 ? -6 : 1);
         const lunes = new Date(now);
         lunes.setDate(diff);
-        return { desde: lunes.toISOString().split("T")[0], hasta: hoy };
+        return { desde: fechaLocal(lunes), hasta: hoy };
       }
       case "year":
-        return { desde: `${now.getFullYear()}-01-01`, hasta: hoy };
+        return { desde: anioInicioLocal(now), hasta: hoy };
       case "custom":
         return { desde: fechaDesde || inicioMes, hasta: fechaHasta || hoy };
       default:
@@ -92,7 +93,7 @@ export default function MiCadena() {
       const data = await invoke("obtener_analitica_cadena", {
         desde: rangoAnalitica.desde,
         hasta: rangoAnalitica.hasta,
-        incluir_principal: incluirPrincipal,
+        incluirPrincipal: incluirPrincipal,
       });
       setAnalitica(data);
     } catch (e) {

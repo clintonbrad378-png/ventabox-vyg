@@ -6,6 +6,7 @@ import { useKeyboardShortcuts } from "@hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
 import { Button, SectionCard, Select, Badge, Input } from "../components/ui";
 import { fmt2 } from "../utils/numbers";
+import { fechaLocal, primerDiaMesLocal, anioInicioLocal, rangoAnterior } from "../utils/date";
 import ExpenseForm from "./components/ExpenseForm";
 import ExpenseTable from "./components/ExpenseTable";
 import ExpenseKpis from "./components/ExpenseKpis";
@@ -31,6 +32,7 @@ export default function Gastos() {
   const [mermas, setMermas] = useState([]);
   const [loading, setLoading] = useState(true);
   const [netProfit, setNetProfit] = useState(null);
+  const [netProfitPrev, setNetProfitPrev] = useState(null);
   const [monthlyEvolution, setMonthlyEvolution] = useState([]);
   const [expensesByCategory, setExpensesByCategory] = useState([]);
   const [expensesByTipo, setExpensesByTipo] = useState([]);
@@ -41,8 +43,8 @@ export default function Gastos() {
   const [refreshKey, setRefreshKey] = useState(0);
   const cargarToken = useRef(0);
 
-  const hoy = new Date().toISOString().split("T")[0];
-  const inicioMes = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split("T")[0];
+  const hoy = fechaLocal();
+  const inicioMes = primerDiaMesLocal();
 
   useEffect(() => {
     if (!fechaDesde) setFechaDesde(inicioMes);
@@ -58,12 +60,12 @@ export default function Gastos() {
         const day = now.getDay();
         const diff = now.getDate() - day + (day === 0 ? -6 : 1);
         const lunes = new Date(now.setDate(diff));
-        return { desde: lunes.toISOString().split("T")[0], hasta: hoy };
+        return { desde: fechaLocal(lunes), hasta: hoy };
       }
       case "month":
         return { desde: inicioMes, hasta: hoy };
       case "year":
-        return { desde: new Date(now.getFullYear(), 0, 1).toISOString().split("T")[0], hasta: hoy };
+        return { desde: anioInicioLocal(now), hasta: hoy };
       default:
         return { desde: fechaDesde, hasta: fechaHasta };
     }
@@ -74,11 +76,17 @@ export default function Gastos() {
     setLoading(true);
     try {
       const { desde, hasta } = p === "custom" ? { desde: customDesde, hasta: customHasta } : obtenerFechasPeriodo(p);
+      if (!desde || !hasta) {
+        if (token === cargarToken.current) setLoading(false);
+        return;
+      }
+      const anterior = rangoAnterior(desde, hasta);
 
-      const [expensesData, mermasData, profitData, evolutionData] = await Promise.all([
-        invoke("listar_gastos", { filters: { desde, hasta }, page: 1, page_size: 1000 }),
-        invoke("listar_mermas", { page: 1, page_size: 1000 }),
-        invoke("obtener_ganancia_neta_periodo", { desde, hasta, incluir_mermas: true }),
+      const [expensesData, mermasData, profitData, profitPrevData, evolutionData] = await Promise.all([
+        invoke("listar_gastos", { filters: { desde, hasta }, page: 1, pageSize: 1000 }),
+        invoke("listar_mermas", { page: 1, pageSize: 1000 }),
+        invoke("obtener_ganancia_neta_periodo", { desde, hasta, incluirMermas: true }),
+        invoke("obtener_ganancia_neta_periodo", { desde: anterior.desde, hasta: anterior.hasta, incluirMermas: true }),
         invoke("obtener_evolucion_mensual", { meses: 12 }),
       ]);
 
@@ -87,6 +95,7 @@ export default function Gastos() {
       setExpenses(expensesData.items || []);
       setMermas(mermasData.items || []);
       setNetProfit(profitData);
+      setNetProfitPrev(profitPrevData);
       setMonthlyEvolution(evolutionData || []);
       setExpensesByCategory(profitData ? [] : []);
     } catch (err) {
@@ -98,6 +107,7 @@ export default function Gastos() {
 
   const cargarResumenGastos = useCallback(async (p = periodo, customDesde = fechaDesde, customHasta = fechaHasta) => {
     const { desde, hasta } = p === "custom" ? { desde: customDesde, hasta: customHasta } : obtenerFechasPeriodo(p);
+    if (!desde || !hasta) return;
     try {
       const [summary, salarios] = await Promise.all([
         invoke("obtener_resumen_gastos", { desde, hasta }),
@@ -219,7 +229,7 @@ export default function Gastos() {
               max={hoy}
               className="w-40"
             />
-            <Button variant="outline" size="sm" onClick={() => { cargarDatos(); cargarResumenGastos(); }} disabled={loading}>
+            <Button variant="outline" size="sm" onClick={() => { cargarDatos(); cargarResumenGastos(); }} disabled={loading || !fechaDesde || !fechaHasta}>
               {t("Aplicar")}
             </Button>
           </>
@@ -294,6 +304,7 @@ export default function Gastos() {
                 expensesByCategory={expensesByCategory}
                 expensesByTipo={expensesByTipo}
                 netProfitData={netProfit}
+                previousNetProfit={netProfitPrev}
               />
             </SectionCard>
           </div>

@@ -197,8 +197,13 @@ pub fn generar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
     let fp = get_fingerprint().map_err(|_| LicenseError::FingerprintNoObtenido)?;
 
     let ruta_lic = default_licencia_path(app_dir);
-    if ruta_lic.exists() && validar_licencia(ruta_lic.to_str().unwrap_or("")).is_ok() {
-        return Err(LicenseError::LicenciaActiva);
+    if ruta_lic.exists() {
+        // Si ya hay un archivo de licencia (válido o no), no se genera demo:
+        // una licencia vencida o manipulada no debe convertirse en prueba nueva.
+        return match validar_licencia(ruta_lic.to_str().unwrap_or("")) {
+            Ok(_) => Err(LicenseError::LicenciaActiva),
+            Err(e) => Err(e),
+        };
     }
 
     if demo_marca_path(app_dir).exists() {

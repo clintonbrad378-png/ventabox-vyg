@@ -545,10 +545,7 @@ pub fn registrar_venta_negocio(db: State<Database>, input: NegocioSaleInput) -> 
                 rusqlite::params![cantidad, now, input.negocio_id, product_id],
             ).map_err(|e| e.to_string())?;
 
-            conn.execute(
-                "DELETE FROM negocio_inventory WHERE negocio_id=?1 AND product_id=?2 AND cantidad<=0",
-                rusqlite::params![input.negocio_id, product_id],
-            ).map_err(|e| e.to_string())?;
+            // La fila en 0 se conserva para mantener precio y stock mínimo.
 
             result_items.push(NegocioSaleItem {
                 id: item_id,
@@ -793,11 +790,32 @@ pub fn eliminar_producto_de_negocio(
             |row| Ok((row.get(0)?,)),
         ).map_err(|_| "Negocio no encontrado".to_string())?;
 
-        let nombre: String = conn.query_row(
-            "SELECT nombre FROM products WHERE id=?1",
-            rusqlite::params![product_id],
-            |row| row.get(0),
+        let (nombre, costo, disponible, precio_venta): (String, f64, f64, f64) = conn.query_row(
+            "SELECT p.nombre, p.precio_unitario, COALESCE(ni.cantidad, 0), COALESCE(ni.precio_venta, 0)
+             FROM products p
+             LEFT JOIN negocio_inventory ni ON ni.product_id=p.id AND ni.negocio_id=?2
+             WHERE p.id=?1",
+            rusqlite::params![product_id, negocio_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).map_err(|_| "Producto no encontrado".to_string())?;
+
+        // Quitar existencia sin merma ocultaría pérdidas reales del negocio.
+        if disponible > 0.0 {
+            conn.execute(
+                "INSERT INTO negocio_mermas
+                    (negocio_id, product_id, cantidad, precio_costo, precio_venta, destino, gasto_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+                rusqlite::params![
+                    negocio_id,
+                    product_id,
+                    disponible,
+                    costo,
+                    precio_venta,
+                    "Eliminado del inventario del negocio",
+                    now
+                ],
+            ).map_err(|e| e.to_string())?;
+        }
 
         conn.execute(
             "DELETE FROM negocio_inventory WHERE negocio_id=?1 AND product_id=?2",
@@ -1046,10 +1064,7 @@ pub fn registrar_merma_negocio(db: State<Database>, input: NegocioMermaInput) ->
              WHERE negocio_id = ?3 AND product_id = ?4",
             rusqlite::params![cantidad, now, input.negocio_id, input.product_id],
         ).map_err(|e| e.to_string())?;
-        conn.execute(
-            "DELETE FROM negocio_inventory WHERE negocio_id=?1 AND product_id=?2 AND cantidad<=0",
-            rusqlite::params![input.negocio_id, input.product_id],
-        ).map_err(|e| e.to_string())?;
+        // La fila en 0 se conserva para mantener precio y stock mínimo.
 
         // Registrar el gasto correspondiente en el negocio
         let desc_gasto = if destino.trim().is_empty() {

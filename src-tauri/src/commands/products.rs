@@ -246,13 +246,16 @@ pub fn descontinuar_sin_stock(db: State<Database>) -> Result<i64, String> {
     db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
-        // Solo se descontinúan productos sin stock en general Y que tampoco
-        // tengan stock en tienda (los creados/transferidos a tienda tienen
-        // cantidad_general = 0 pero siguen activos para la venta).
+        // Solo se descontinúan productos sin existencia en NINGÚN inventario:
+        // general, tienda, almacenes y negocios. Las filas en 0 se conservan
+        // por metadatos, así que hay que mirar la cantidad, no la existencia
+        // de la fila.
+        let sin_stock = "p.activo = 1 AND p.cantidad_general <= 0
+               AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.product_id = p.id AND si.cantidad > 0)
+               AND NOT EXISTS (SELECT 1 FROM warehouse_inventory wi WHERE wi.product_id = p.id AND wi.cantidad > 0)
+               AND NOT EXISTS (SELECT 1 FROM negocio_inventory ni WHERE ni.product_id = p.id AND ni.cantidad > 0)";
         let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM products p
-             WHERE p.activo = 1 AND p.cantidad_general = 0
-               AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.product_id = p.id)",
+            &format!("SELECT COUNT(*) FROM products p WHERE {}", sin_stock),
             [],
             |row| row.get(0),
         ).map_err(|e| e.to_string())?;
@@ -260,9 +263,10 @@ pub fn descontinuar_sin_stock(db: State<Database>) -> Result<i64, String> {
             return Ok(0);
         }
         conn.execute(
-            "UPDATE products SET activo = 0, updated_at = ?1
-             WHERE activo = 1 AND cantidad_general = 0
-               AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.product_id = products.id)",
+            &format!(
+                "UPDATE products SET activo = 0, updated_at = ?1 WHERE {}",
+                sin_stock.replace("p.", "products.")
+            ),
             rusqlite::params![now],
         ).map_err(|e| e.to_string())?;
         conn.execute(

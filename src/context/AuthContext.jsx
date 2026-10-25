@@ -75,11 +75,13 @@ export function AuthProvider({ children }) {
         } else {
           setAutenticado(false);
         }
-      } catch {
-        // Defensa: ante error del backend, acceso total temporal.
-        setUsuario(SESION_TOTAL.usuario);
-        setSecciones(SESION_TOTAL.secciones);
-        setAutenticado(true);
+      } catch (e) {
+        // Nunca abrir acceso total ante un fallo del backend: sería saltarse
+        // los PINs. Se deja la sesión cerrada y se registra el error.
+        console.error("No se pudieron cargar los usuarios:", e);
+        setUsuario(null);
+        setSecciones([]);
+        setAutenticado(false);
       } finally {
         setLoading(false);
       }

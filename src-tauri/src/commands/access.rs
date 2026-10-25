@@ -326,27 +326,30 @@ pub fn establecer_pin_usuario(
 #[tauri::command]
 pub fn eliminar_usuario(db: State<Database>, id: i64) -> Result<(), String> {
     db.licencia.validar()?;
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    if usuario_es_gerente_activo(&conn, id)? {
-        let otros = contar_gerentes_activos_excepto(&conn, Some(id))?;
-        if otros == 0 {
-            return Err(
-                "No se puede eliminar a este usuario: debe existir al menos un gerente activo".to_string(),
-            );
+    db.with_transaction(|conn| {
+        if usuario_es_gerente_activo(conn, id)? {
+            let otros = contar_gerentes_activos_excepto(conn, Some(id))?;
+            if otros == 0 {
+                return Err(
+                    "No se puede eliminar a este usuario: debe existir al menos un gerente activo".to_string(),
+                );
+            }
         }
-    }
-    conn.execute(
-        "DELETE FROM usuario_permisos WHERE usuario_id=?1",
-        rusqlite::params![id],
-    )
-    .map_err(|e| e.to_string())?;
-    let borrados = conn
-        .execute("DELETE FROM usuarios WHERE id=?1", rusqlite::params![id])
+        // usuario_permisos tiene ON DELETE CASCADE, pero se limpia también
+        // por compatibilidad con bases antiguas.
+        conn.execute(
+            "DELETE FROM usuario_permisos WHERE usuario_id=?1",
+            rusqlite::params![id],
+        )
         .map_err(|e| e.to_string())?;
-    if borrados == 0 {
-        return Err("El usuario no existe".to_string());
-    }
-    Ok(())
+        let borrados = conn
+            .execute("DELETE FROM usuarios WHERE id=?1", rusqlite::params![id])
+            .map_err(|e| e.to_string())?;
+        if borrados == 0 {
+            return Err("El usuario no existe".to_string());
+        }
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -407,33 +410,34 @@ pub fn guardar_permisos_usuario(
     secciones: Vec<String>,
 ) -> Result<Vec<String>, String> {
     db.licencia.validar()?;
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let es_gerente: i64 = conn
-        .query_row(
-            "SELECT es_gerente FROM usuarios WHERE id=?1",
-            rusqlite::params![usuario_id],
-            |row| row.get(0),
-        )
-        .map_err(|_| "El usuario no existe".to_string())?;
-    // Los gerentes siempre conservan acceso total.
-    let limpias = if es_gerente == 1 {
-        TODAS_LAS_SECCIONES.iter().map(|s| s.to_string()).collect()
-    } else {
-        validar_secciones(&secciones)?
-    };
-    conn.execute(
-        "DELETE FROM usuario_permisos WHERE usuario_id=?1",
-        rusqlite::params![usuario_id],
-    )
-    .map_err(|e| e.to_string())?;
-    for s in &limpias {
+    db.with_transaction(|conn| {
+        let es_gerente: i64 = conn
+            .query_row(
+                "SELECT es_gerente FROM usuarios WHERE id=?1",
+                rusqlite::params![usuario_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| "El usuario no existe".to_string())?;
+        // Los gerentes siempre conservan acceso total.
+        let limpias = if es_gerente == 1 {
+            TODAS_LAS_SECCIONES.iter().map(|s| s.to_string()).collect()
+        } else {
+            validar_secciones(&secciones)?
+        };
         conn.execute(
-            "INSERT INTO usuario_permisos (usuario_id, seccion) VALUES (?1, ?2)",
-            rusqlite::params![usuario_id, s],
+            "DELETE FROM usuario_permisos WHERE usuario_id=?1",
+            rusqlite::params![usuario_id],
         )
         .map_err(|e| e.to_string())?;
-    }
-    Ok(limpias)
+        for s in &limpias {
+            conn.execute(
+                "INSERT INTO usuario_permisos (usuario_id, seccion) VALUES (?1, ?2)",
+                rusqlite::params![usuario_id, s],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(limpias)
+    })
 }
 
 #[tauri::command]

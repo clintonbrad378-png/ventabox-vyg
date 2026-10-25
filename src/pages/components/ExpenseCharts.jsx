@@ -35,6 +35,7 @@ export default function ExpenseCharts({
   expensesByCategory = [],
   expensesByTipo = [],
   netProfitData = null,
+  previousNetProfit = null,
 }) {
   const { t } = useLang();
 
@@ -50,13 +51,36 @@ export default function ExpenseCharts({
     categoria: t(c.categoria),
     total: c.total,
     color: COLORS_CAT[i % COLORS_CAT.length],
-  })), [expensesByCategory]);
+  })), [expensesByCategory, t]);
 
   const tipoData = useMemo(() => expensesByTipo.map((t_, i) => ({
     tipo: t(t_.tipo === "recurring" ? "Recurrente" : "Puntual"),
     total: t_.total,
     color: COLORS_CAT[i % COLORS_CAT.length],
-  })), [expensesByTipo]);
+  })), [expensesByTipo, t]);
+
+  // Comparativo con el período inmediatamente anterior, calculado en el
+  // backend con datos reales (nunca estimado a partir del período actual).
+  const comparativoData = useMemo(() => {
+    if (!netProfitData) return [];
+    const prev = previousNetProfit || {};
+    return [
+      {
+        periodo: t("Actual"),
+        gananciaBruta: netProfitData.ganancia_bruta,
+        gastos: netProfitData.gastos_negocio,
+        mermas: netProfitData.mermas_incluidas,
+        gananciaNeta: netProfitData.ganancia_neta,
+      },
+      {
+        periodo: t("Anterior"),
+        gananciaBruta: prev.ganancia_bruta || 0,
+        gastos: prev.gastos_negocio || 0,
+        mermas: prev.mermas_incluidas || 0,
+        gananciaNeta: prev.ganancia_neta || 0,
+      },
+    ];
+  }, [netProfitData, previousNetProfit, t]);
 
   const CustomTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length) {
@@ -213,13 +237,10 @@ export default function ExpenseCharts({
 
       <SectionCard title={t("Comparativo Período Actual vs Anterior")} icon={Scale}>
         <div className="h-64">
-          {netProfitData && (
+          {comparativoData.length > 0 && (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
-                data={[
-                  { periodo: t("Actual"), gananciaBruta: netProfitData.ganancia_bruta, gastos: netProfitData.gastos_negocio, mermas: netProfitData.mermas_incluidas, gananciaNeta: netProfitData.ganancia_neta },
-                  { periodo: t("Anterior"), gananciaBruta: netProfitData.ganancia_bruta * 0.9, gastos: netProfitData.gastos_negocio * 0.95, mermas: netProfitData.mermas_incluidas * 1.1, gananciaNeta: netProfitData.ganancia_neta * 0.85 },
-                ]}
+                data={comparativoData}
                 layout="vertical"
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} />

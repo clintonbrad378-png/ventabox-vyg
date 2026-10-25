@@ -26,6 +26,20 @@ function Monospace({ children, className = "" }) {
   );
 }
 
+function resumenSincro(r) {
+  const partes = [];
+  if (r.ventas_enviadas > 0 || r.ventas_fallidas > 0) {
+    partes.push(`${r.ventas_enviadas} venta(s) enviada(s)${r.ventas_fallidas ? `, ${r.ventas_fallidas} con error` : ""}`);
+  }
+  if (r.productos_creados > 0) partes.push(`${r.productos_creados} producto(s) nuevo(s)`);
+  if (r.productos_actualizados > 0) partes.push(`${r.productos_actualizados} actualizado(s)`);
+  if (r.productos_reactivados > 0) partes.push(`${r.productos_reactivados} reactivado(s)`);
+  if (r.productos_desactivados > 0) partes.push(`${r.productos_desactivados} desactivado(s)`);
+  if (r.stock_actualizado > 0) partes.push(`${r.stock_actualizado} stock(s) ajustado(s)`);
+  if (r.limite_transferencia != null) partes.push(`Límite de transferencia: ${r.limite_transferencia}`);
+  return partes.join(" · ") || "Sin cambios pendientes";
+}
+
 export default function WifiSection() {
   const { success, error } = useToast();
   const { t } = useLang();
@@ -42,6 +56,9 @@ export default function WifiSection() {
   const [enviando, setEnviando] = useState(false);
   const [resultadoEnvio, setResultadoEnvio] = useState(null);
   const [pendientes, setPendientes] = useState(null);
+  const [sincronizando, setSincronizando] = useState(false);
+  const [resultadoSincro, setResultadoSincro] = useState(null);
+  const [errorSincro, setErrorSincro] = useState(null);
 
   useEffect(() => {
     setModo(esMovil ? "enviar" : "recibir");
@@ -143,10 +160,34 @@ export default function WifiSection() {
         success(t("Envío completado: {n} venta(s) nueva(s) recibida(s)", { n: r.enviadas }));
       }
       refrescarPendientes();
+      // Tras el envío, baja automáticamente los cambios del gerente: precios,
+      // productos, stock y configuración de la computadora.
+      await sincronizar(destinoLimpio);
     } catch (e) {
       error(String(e));
     } finally {
       setEnviando(false);
+    }
+  }
+
+  async function sincronizar(destinoLimpio = null) {
+    setSincronizando(true);
+    setErrorSincro(null);
+    try {
+      const d = destinoLimpio ?? {
+        ip: destino.ip.trim(),
+        puerto: Number(destino.puerto),
+        pin: destino.pin.trim(),
+      };
+      const r = await invoke("lan_sincronizar_catalogo", { destino: d });
+      setResultadoSincro(r);
+      success(t("Sincronización con la computadora: {resumen}", { resumen: resumenSincro(r) }));
+      refrescarPendientes();
+    } catch (e) {
+      setErrorSincro(String(e));
+      setResultadoSincro(null);
+    } finally {
+      setSincronizando(false);
     }
   }
 
@@ -159,7 +200,7 @@ export default function WifiSection() {
       <div className="space-y-4">
         <p className="text-sm text-surface-400">
           {t(
-            "Los dependientes venden desde el teléfono; al terminar el turno, activa el punto de acceso WiFi del teléfono y conecta la computadora a esa red; desde esta misma app en la computadora se reciben las ventas (se descuenta el stock, se suma a la caja y queda en el historial)."
+            "Los dependientes venden desde el teléfono; al terminar el turno, activa el punto de acceso WiFi del teléfono y conecta la computadora a esa red; desde esta misma app en la computadora se reciben las ventas (se descuenta el stock, se suma a la caja y queda en el historial). La sincronización ahora es en ambos sentidos: los cambios que el gerente haga en la computadora (productos nuevos o editados, precios, stock de tienda y límite de transferencia) se bajan al teléfono con «Sincronizar con la computadora» y de manera automática después de cada envío."
           )}
         </p>
 
@@ -240,6 +281,11 @@ export default function WifiSection() {
                   </div>
                 )}
                 <Badge variant="secondary" dot>{t("Esperando teléfonos…")}</Badge>
+                <p className="text-xs text-surface-500">
+                  {t(
+                    "Mientras este servidor está activo, los teléfonos también pueden pedir los cambios hechos aquí: botón «Sincronizar con la computadora» en su app (o al terminar de enviar sus ventas). Se comparte catálogo, precios, stock de tienda y el límite de transferencia."
+                  )}
+                </p>
               </div>
             ) : (
               <p className="text-sm text-surface-500">{t("El servidor está detenido.")}</p>
@@ -251,7 +297,7 @@ export default function WifiSection() {
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <p className="text-sm text-surface-400">
-                {t("Activa el punto de acceso de este teléfono, conecta la computadora a esa red y, en la computadora, abre «Recibir en computadora» e inicia el servidor. Después envía las ventas del turno.")}
+                {t("Activa el punto de acceso de este teléfono, conecta la computadora a esa red y, en la computadora, abre «Recibir en computadora» e inicia el servidor. Después envía las ventas del turno y sincroniza para bajar los cambios que el gerente haya hecho: productos, precios, stock y configuración (también se baja automáticamente al completar un envío).")}
               </p>
               <Button variant="ghost" size="sm" icon={RefreshCcw} onClick={refrescarPendientes}>
                 {t("Actualizar")}
@@ -292,11 +338,20 @@ export default function WifiSection() {
                 icon={Send}
                 onClick={enviar}
                 isLoading={enviando}
-                disabled={enviando || !pendientes || pendientes.cantidad === 0}
+                disabled={enviando || sincronizando || !pendientes || pendientes.cantidad === 0}
               >
                 {pendientes?.cantidad
                   ? t("Enviar {n} venta(s)", { n: pendientes.cantidad })
                   : t("No hay ventas pendientes")}
+              </Button>
+              <Button
+                variant="outline"
+                icon={RefreshCcw}
+                onClick={() => sincronizar()}
+                isLoading={sincronizando}
+                disabled={sincronizando || enviando}
+              >
+                {t("Sincronizar con la computadora")}
               </Button>
             </div>
 
@@ -321,8 +376,31 @@ export default function WifiSection() {
             {resultadoEnvio && (
               <div className="text-xs text-surface-400 space-y-1">
                 {resultadoEnvio.detalles.map((d, i) => (
-                  <p key={i}>{d}</p>
+                  <p key={`env-${i}`}>{d}</p>
                 ))}
+              </div>
+            )}
+
+            {(resultadoSincro || errorSincro) && (
+              <div className="rounded-xl border border-surface-700 bg-surface-900/40 p-4 space-y-2 text-xs">
+                <div className="flex items-center gap-2 text-sm">
+                  <CheckCircle2 size={16} className={errorSincro ? "text-warning-500" : "text-success-500"} />
+                  <span className="text-surface-200 font-semibold">{t("Actualización desde la computadora")}</span>
+                </div>
+                {errorSincro ? (
+                  <p className="text-danger-400">{errorSincro}</p>
+                ) : (
+                  <>
+                    <p className="text-surface-300">{resumenSincro(resultadoSincro)}</p>
+                    {resultadoSincro.detalles?.length > 0 && (
+                      <div className="text-surface-400 space-y-1">
+                        {resultadoSincro.detalles.map((d, i) => (
+                          <p key={`sync-${i}`}>{d}</p>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
 

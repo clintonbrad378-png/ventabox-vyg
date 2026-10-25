@@ -55,6 +55,27 @@ fn validar_negocio(conn: &rusqlite::Connection, negocio_id: Option<i64>) -> Resu
     Ok(())
 }
 
+fn validar_mes(mes: &str) -> Result<NaiveDate, String> {
+    let mes = mes.trim();
+    let fecha = NaiveDate::parse_from_str(&format!("{}-01", mes), "%Y-%m-%d")
+        .map_err(|_| "Mes inválido (formato AAAA-MM)".to_string())?;
+    if fecha.format("%Y-%m").to_string() != mes {
+        return Err("Mes inválido (formato AAAA-MM)".to_string());
+    }
+    Ok(fecha)
+}
+
+fn validar_rango(desde: &str, hasta: &str) -> Result<(), String> {
+    let d = NaiveDate::parse_from_str(desde.trim(), "%Y-%m-%d")
+        .map_err(|_| "La fecha inicial debe tener formato AAAA-MM-DD".to_string())?;
+    let h = NaiveDate::parse_from_str(hasta.trim(), "%Y-%m-%d")
+        .map_err(|_| "La fecha final debe tener formato AAAA-MM-DD".to_string())?;
+    if h < d {
+        return Err("La fecha final no puede ser anterior a la inicial".to_string());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Empleado {
     pub id: i64,
@@ -260,10 +281,9 @@ pub fn eliminar_empleado(db: State<Database>, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub fn generar_salarios_mes(db: State<Database>, mes: String) -> Result<String, String> {
     db.licencia.validar()?;
-    if NaiveDate::parse_from_str(&format!("{}-01", mes), "%Y-%m-%d").is_err() {
-        return Err("Mes inválido (formato AAAA-MM)".to_string());
-    }
-    let fecha = format!("{}-01", mes);
+    let objetivo = validar_mes(&mes)?;
+    let mes = objetivo.format("%Y-%m").to_string();
+    let fecha = objetivo.format("%Y-%m-%d").to_string();
 
     db.with_transaction(|conn| {
         let mut stmt = conn
@@ -289,28 +309,27 @@ pub fn generar_salarios_mes(db: State<Database>, mes: String) -> Result<String, 
         let now = ahora();
         let mut generados = 0;
         for (id, nombre, salario, frecuencia, fecha_ingreso) in empleados {
+            let salario = r2(salario);
+            if !(salario > 0.0) {
+                return Err(format!("El empleado '{}' tiene un salario inválido", nombre));
+            }
+            let inicio = match NaiveDate::parse_from_str(&fecha_ingreso, "%Y-%m-%d") {
+                Ok(f) => f,
+                Err(_) => return Err(format!("El empleado '{}' tiene una fecha de ingreso inválida", nombre)),
+            };
+            // Nunca generar salarios de meses anteriores al ingreso.
+            let mes_ingreso = NaiveDate::from_ymd_opt(inicio.year(), inicio.month(), 1)
+                .ok_or_else(|| format!("Fecha de ingreso inválida para '{}'", nombre))?;
+            if objetivo < mes_ingreso {
+                continue;
+            }
+
+            let diff = (objetivo.year() - inicio.year()) * 12
+                + (objetivo.month() as i32 - inicio.month() as i32);
             let corresponde = match frecuencia.as_str() {
                 "monthly" => true,
-                "quarterly" => {
-                    let inicio = NaiveDate::parse_from_str(&fecha_ingreso, "%Y-%m-%d").ok();
-                    let objetivo = NaiveDate::parse_from_str(&fecha, "%Y-%m-%d").ok();
-                    match (inicio, objetivo) {
-                        (Some(s), Some(t)) => {
-                            let diff = (t.year() - s.year()) * 12
-                                + (t.month() as i32 - s.month() as i32);
-                            diff % 3 == 0
-                        }
-                        _ => false,
-                    }
-                }
-                "yearly" => {
-                    let inicio = NaiveDate::parse_from_str(&fecha_ingreso, "%Y-%m-%d").ok();
-                    let objetivo = NaiveDate::parse_from_str(&fecha, "%Y-%m-%d").ok();
-                    match (inicio, objetivo) {
-                        (Some(s), Some(t)) => t.month() == s.month(),
-                        _ => false,
-                    }
-                }
+                "quarterly" => diff >= 0 && diff % 3 == 0,
+                "yearly" => diff >= 0 && diff % 12 == 0,
                 _ => false,
             };
             if !corresponde {
@@ -323,7 +342,7 @@ pub fn generar_salarios_mes(db: State<Database>, mes: String) -> Result<String, 
                     rusqlite::params![id, fecha],
                     |row| row.get(0),
                 )
-                .unwrap_or(1);
+                .map_err(|e| e.to_string())?;
             if existe == 0 {
                 conn.execute(
                     "INSERT INTO business_expenses (tipo, categoria, descripcion, monto, fecha, fecha_fin,
@@ -331,7 +350,7 @@ pub fn generar_salarios_mes(db: State<Database>, mes: String) -> Result<String, 
                      VALUES ('one_time', 'salarios', ?1, ?2, ?3, NULL, NULL, 1, 1, ?4, ?5, ?5)",
                     rusqlite::params![
                         format!("Salario {} ({})", nombre, mes),
-                        r2(salario),
+                        salario,
                         fecha,
                         id,
                         now
@@ -352,6 +371,9 @@ pub fn resumen_salarios(
     hasta: String,
     negocio_id: Option<i64>,
 ) -> Result<ResumenSalarios, String> {
+    validar_rango(&desde, &hasta)?;
+    let desde = desde.trim().to_string();
+    let hasta = hasta.trim().to_string();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let sql =
         "SELECT g.empleado_id, COALESCE(e.nombre, ?1), COALESCE(SUM(g.monto), 0)
@@ -402,12 +424,15 @@ pub fn listar_salarios_periodo(
     hasta: String,
     negocio_id: Option<i64>,
 ) -> Result<Vec<GastoSalario>, String> {
+    validar_rango(&desde, &hasta)?;
+    let desde = desde.trim().to_string();
+    let hasta = hasta.trim().to_string();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let sql =
         "SELECT g.id, g.empleado_id, e.nombre, g.monto, g.fecha, g.incluir_en_calculo
          FROM business_expenses g LEFT JOIN empleados e ON e.id = g.empleado_id
          WHERE g.activo=1 AND g.categoria='salarios' AND g.fecha >= ?1 AND g.fecha <= ?2
-           AND (?3 IS NULL OR e.negocio_id = ?3 OR g.empleado_id IS NULL)
+           AND (?3 IS NULL OR e.negocio_id = ?3)
          ORDER BY g.fecha DESC, g.id DESC";
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let map = |row: &rusqlite::Row| {

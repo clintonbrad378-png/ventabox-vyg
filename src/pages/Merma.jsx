@@ -80,7 +80,7 @@ export default function Merma() {
             `$${m.precio_costo.toFixed(2)}`,
             `$${(m.cantidad * m.precio_costo).toFixed(2)}`,
             m.destino || "—",
-            m.tipo_origen === "general" ? t("General") : t("Tienda"),
+            m.tipo_origen === "general" ? t("General") : m.tipo_origen === "almacen" ? t("Almacén") : t("Tienda"),
             m.incluir_en_calculo === 1 ? "Sí" : "No",
             m.created_at,
           ]),
@@ -249,7 +249,7 @@ export default function Merma() {
                     <Td className="text-surface-400">{m.destino || "—"}</Td>
                     <Td>
                       <Badge variant={m.tipo_origen === "general" ? "primary" : "secondary"} size="sm">
-                        {m.tipo_origen === "general" ? t("General") : t("Tienda")}
+                        {m.tipo_origen === "general" ? t("General") : m.tipo_origen === "almacen" ? t("Almacén") : t("Tienda")}
                       </Badge>
                     </Td>
                     <Td>
@@ -334,7 +334,7 @@ export default function Merma() {
                   <td className="py-2 text-right text-surface-300 font-mono">${m.precio_costo.toFixed(2)}</td>
                   <td className="py-2 text-right text-primary-500 font-mono">${(m.cantidad * m.precio_costo).toFixed(2)}</td>
                   <td className="py-2 text-surface-500">{m.destino || "—"}</td>
-                  <td className="py-2 text-surface-500">{m.tipo_origen === "general" ? t("General") : t("Tienda")}</td>
+                  <td className="py-2 text-surface-500">{m.tipo_origen === "general" ? t("General") : m.tipo_origen === "almacen" ? t("Almacén") : t("Tienda")}</td>
                   <td className="py-2 text-center">{m.incluir_en_calculo === 1 ? "✓" : "✗"}</td>
                   <td className="py-2 text-surface-500 text-xs">{m.created_at}</td>
                 </tr>

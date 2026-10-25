@@ -13,6 +13,7 @@ pub struct WasteEntry {
     pub precio_costo: f64,
     pub destino: String,
     pub tipo_origen: String,
+    pub incluir_en_calculo: i32,
     pub created_at: String,
 }
 
@@ -22,6 +23,7 @@ pub struct WasteInput {
     pub cantidad: f64,
     pub destino: Option<String>,
     pub tipo_origen: String,
+    pub incluir_en_calculo: Option<i32>,
 }
 
 #[tauri::command]
@@ -34,10 +36,14 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
     if input.tipo_origen != "general" && input.tipo_origen != "tienda" {
         return Err("El origen debe ser 'general' o 'tienda'".to_string());
     }
+    let incluir = input.incluir_en_calculo.unwrap_or(1);
+    if incluir != 0 && incluir != 1 {
+        return Err("incluir_en_calculo debe ser 0 o 1".to_string());
+    }
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let destino = input.destino.unwrap_or_default();
+        let destino = input.destino.unwrap_or_default().trim().to_string();
 
         let (nombre, precio_costo, um): (String, f64, String) = conn.query_row(
             "SELECT nombre, precio_unitario, unidad_medida FROM products WHERE id=?1 AND activo=1",
@@ -76,15 +82,13 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
                 rusqlite::params![cantidad, now, input.product_id],
             ).map_err(|e| e.to_string())?;
 
-            conn.execute(
-                "DELETE FROM store_inventory WHERE product_id=?1 AND cantidad <= 0",
-                rusqlite::params![input.product_id],
-            ).map_err(|e| e.to_string())?;
+            // La fila en 0 se conserva para no perder precio de venta,
+            // stock mínimo, unidad u origen. Los listados filtran > 0.
         }
 
         conn.execute(
-            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![input.product_id, cantidad, precio_costo, destino, input.tipo_origen, now],
+            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![input.product_id, cantidad, precio_costo, destino, input.tipo_origen, incluir, now],
         ).map_err(|e| e.to_string())?;
 
         let id = conn.last_insert_rowid();
@@ -106,6 +110,7 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
             precio_costo,
             destino,
             tipo_origen: input.tipo_origen,
+            incluir_en_calculo: incluir,
             created_at: now,
         })
     })
@@ -123,7 +128,7 @@ pub struct WastePage {
 pub fn listar_mermas(db: State<Database>, page: Option<i64>, page_size: Option<i64>) -> Result<WastePage, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let page = page.unwrap_or(1).max(1);
-    let page_size = page_size.unwrap_or(50).clamp(1, 500);
+    let page_size = page_size.unwrap_or(50).clamp(1, 5000);
     let offset = (page - 1) * page_size;
 
     let total: i64 = conn.query_row(
@@ -133,10 +138,12 @@ pub fn listar_mermas(db: State<Database>, page: Option<i64>, page_size: Option<i
     ).map_err(|e| e.to_string())?;
 
     let mut stmt = conn.prepare(
-        "SELECT w.id, w.product_id, p.nombre, w.cantidad, w.precio_costo, w.destino, w.tipo_origen, w.created_at
+        "SELECT w.id, w.product_id, COALESCE(p.nombre, 'Producto eliminado'), w.cantidad,
+                w.precio_costo, w.destino, w.tipo_origen,
+                COALESCE(w.incluir_en_calculo, 1), w.created_at
          FROM waste w
-         JOIN products p ON p.id = w.product_id
-         ORDER BY w.created_at DESC
+         LEFT JOIN products p ON p.id = w.product_id
+         ORDER BY w.created_at DESC, w.id DESC
          LIMIT ?1 OFFSET ?2"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map(rusqlite::params![page_size, offset], |row| {
@@ -148,7 +155,8 @@ pub fn listar_mermas(db: State<Database>, page: Option<i64>, page_size: Option<i
             precio_costo: row.get(4)?,
             destino: row.get(5)?,
             tipo_origen: row.get(6)?,
-            created_at: row.get(7)?,
+            incluir_en_calculo: row.get(7)?,
+            created_at: row.get(8)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())

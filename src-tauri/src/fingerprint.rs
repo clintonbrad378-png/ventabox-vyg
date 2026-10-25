@@ -1,6 +1,9 @@
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+
 pub fn get_fingerprint() -> Result<String, String> {
     let mut errores: Vec<String> = Vec::new();
 
@@ -56,10 +59,14 @@ pub fn get_fingerprint() -> Result<String, String> {
             return Ok(fingerprint_combinado(&partes.join("|")));
         }
 
-        if let Some(id) = try_file("/proc/sys/kernel/random/boot_id") {
-            return Ok(id);
+        // Sin machine-id ni UUID de placa (contenedores, equipos antiguos):
+        // se usa un identificador persistente propio. Nunca boot_id, que
+        // cambia en cada arranque e invalidaría la licencia al reiniciar.
+        match id_persistente_linux() {
+            Ok(Some(id)) => return Ok(id),
+            Ok(None) => errores.push("no hay directorio para guardar el id del equipo".to_string()),
+            Err(e) => errores.push(e),
         }
-        errores.push("boot_id no disponible".to_string());
     }
 
     #[cfg(target_os = "macos")]
@@ -294,8 +301,51 @@ fn try_file(path: &str) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn directorio_datos_linux() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("VENTABOX_DATA_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    if let Ok(dir) = std::env::var("XDG_DATA_HOME") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return Some(PathBuf::from(dir).join("VentaBox"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let home = home.trim();
+        if !home.is_empty() {
+            return Some(PathBuf::from(home).join(".local/share/VentaBox"));
+        }
+    }
+    None
+}
+
+/// Device id persistente para Linux cuando no hay identificadores de hardware.
+/// Se genera una sola vez y se guarda en el directorio de datos de la app.
+#[cfg(target_os = "linux")]
+fn id_persistente_linux() -> Result<Option<String>, String> {
+    let dir = match directorio_datos_linux() {
+        Some(d) => d,
+        None => return Ok(None),
+    };
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("No se pudo crear '{}': {}", dir.display(), e))?;
+    let archivo = dir.join("ventabox_device_id.txt");
+    if let Some(id) = try_file(archivo.to_str().unwrap_or("")) {
+        return Ok(Some(id));
+    }
+    let nuevo = generar_uuid_v4();
+    std::fs::write(&archivo, &nuevo)
+        .map_err(|e| format!("No se pudo guardar el id del equipo: {}", e))?;
+    Ok(Some(nuevo))
+}
+
 // UUID v4 canónico (rand ya es dependencia del proyecto).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn generar_uuid_v4() -> String {
     use rand::Rng;
     let mut rng = rand::thread_rng();

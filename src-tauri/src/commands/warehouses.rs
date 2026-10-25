@@ -22,6 +22,7 @@ pub struct WarehouseInventoryItem {
     pub categoria: String,
     pub descripcion: String,
     pub cantidad: f64,
+    pub cantidad_general: f64,
     pub unidad_medida: String,
     pub precio_unitario: f64,
     pub stock_minimo: f64,
@@ -112,11 +113,11 @@ pub fn listar_inventario_almacen(db: State<Database>, warehouse_id: i64) -> Resu
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
         "SELECT wi.id, wi.warehouse_id, p.id, p.nombre, COALESCE(p.categoria,''),
-                COALESCE(p.descripcion,''), wi.cantidad, p.unidad_medida,
-                p.precio_unitario, COALESCE(p.stock_minimo,0), wi.updated_at
+                COALESCE(p.descripcion,''), wi.cantidad, COALESCE(p.cantidad_general, 0),
+                p.unidad_medida, p.precio_unitario, COALESCE(p.stock_minimo,0), wi.updated_at
          FROM warehouse_inventory wi
          JOIN products p ON p.id = wi.product_id AND p.activo = 1
-         WHERE wi.warehouse_id = ?1
+         WHERE wi.warehouse_id = ?1 AND wi.cantidad > 0
          ORDER BY p.nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map(rusqlite::params![warehouse_id], |row| {
@@ -128,10 +129,11 @@ pub fn listar_inventario_almacen(db: State<Database>, warehouse_id: i64) -> Resu
             categoria: row.get(4)?,
             descripcion: row.get(5)?,
             cantidad: row.get(6)?,
-            unidad_medida: row.get(7)?,
-            precio_unitario: row.get(8)?,
-            stock_minimo: row.get(9)?,
-            updated_at: row.get(10)?,
+            cantidad_general: row.get(7)?,
+            unidad_medida: row.get(8)?,
+            precio_unitario: row.get(9)?,
+            stock_minimo: row.get(10)?,
+            updated_at: row.get(11)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -189,10 +191,8 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
             rusqlite::params![cantidad, now, input.warehouse_id, input.product_id],
         ).map_err(|e| e.to_string())?;
 
-        conn.execute(
-            "DELETE FROM warehouse_inventory WHERE warehouse_id=?1 AND product_id=?2 AND cantidad <= 0",
-            rusqlite::params![input.warehouse_id, input.product_id],
-        ).map_err(|e| e.to_string())?;
+        // Se conserva la fila aunque quede en 0: mantiene el producto en el
+        // catálogo del almacén y evita perder su información al volver a entrar.
 
         let existing: Option<(i64, f64)> = conn.query_row(
             "SELECT id, cantidad FROM store_inventory WHERE product_id=?1",
@@ -298,10 +298,7 @@ pub fn transferir_desde_almacen_a_negocio(
             rusqlite::params![cantidad, now, input.warehouse_id, input.product_id],
         ).map_err(|e| e.to_string())?;
 
-        conn.execute(
-            "DELETE FROM warehouse_inventory WHERE warehouse_id=?1 AND product_id=?2 AND cantidad <= 0",
-            rusqlite::params![input.warehouse_id, input.product_id],
-        ).map_err(|e| e.to_string())?;
+        // La fila en 0 se conserva para no perder el catálogo del almacén.
 
         conn.execute(
             "INSERT INTO negocio_inventory (negocio_id, product_id, cantidad, precio_venta, stock_minimo, unidad_medida, updated_at)
@@ -572,11 +569,30 @@ pub fn eliminar_producto_de_almacen(db: State<Database>, product_id: i64, wareho
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
-        let nombre: String = conn.query_row(
-            "SELECT p.nombre FROM products p WHERE p.id=?1",
-            rusqlite::params![product_id],
-            |row| row.get(0),
+        let (nombre, costo, cantidad): (String, f64, f64) = conn.query_row(
+            "SELECT p.nombre, p.precio_unitario, COALESCE(wi.cantidad, 0)
+             FROM products p
+             LEFT JOIN warehouse_inventory wi ON wi.product_id=p.id AND wi.warehouse_id=?2
+             WHERE p.id=?1",
+            rusqlite::params![product_id, warehouse_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|e| e.to_string())?;
+
+        // Si aún queda existencia, quitarla del almacén sin registrarla como
+        // merma haría desaparecer stock del negocio. Se registra la pérdida.
+        if cantidad > 0.0 {
+            conn.execute(
+                "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'almacen', 1, ?5)",
+                rusqlite::params![
+                    product_id,
+                    cantidad,
+                    costo,
+                    format!("Eliminado del almacén #{}", warehouse_id),
+                    now
+                ],
+            ).map_err(|e| e.to_string())?;
+        }
 
         conn.execute(
             "DELETE FROM warehouse_inventory WHERE warehouse_id=?1 AND product_id=?2",

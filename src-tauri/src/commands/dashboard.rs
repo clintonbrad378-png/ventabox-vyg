@@ -214,44 +214,54 @@ pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
             return Err("No hay ventas hoy para resetear".to_string());
         }
 
+        let mut item_ids: Vec<i64> = Vec::new();
+        let mut movement_ids: Vec<i64> = Vec::new();
+
         for sale_id in &ventas_ids {
-            let items: Vec<(i64, f64)> = {
+            let items: Vec<(i64, i64, f64, f64)> = {
                 let mut stmt = conn.prepare(
-                    "SELECT product_id, cantidad FROM sale_items WHERE sale_id = ?1"
+                    "SELECT id, product_id, cantidad, COALESCE(precio_unitario, 0)
+                     FROM sale_items WHERE sale_id = ?1"
                 ).map_err(|e| e.to_string())?;
                 let rows = stmt.query_map(rusqlite::params![sale_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                 }).map_err(|e| e.to_string())?;
                 rows.filter_map(|r| r.ok()).collect()
             };
 
-            for (product_id, cantidad) in &items {
-                let updated = conn.execute(
-                    "UPDATE store_inventory SET cantidad = cantidad + ?1, updated_at = ?2 WHERE product_id = ?3",
-                    rusqlite::params![cantidad, now, product_id],
-                ).map_err(|e| e.to_string())?;
-
-                if updated == 0 {
-                    let inserted = conn.execute(
-                        "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
-                         SELECT ?1, ?2, 0, p.precio_unitario, p.unidad_medida, ?3, ''
-                         FROM products p WHERE p.id = ?1",
-                        rusqlite::params![product_id, cantidad, now],
+            for (item_id, product_id, cantidad, precio_venta) in &items {
+                item_ids.push(*item_id);
+                let restaurado = crate::commands::sales::restaurar_stock_tienda(
+                    conn, *product_id, *cantidad, *precio_venta, &now,
+                )?;
+                if !restaurado {
+                    let desc = format!(
+                        "No se pudo restaurar stock del producto #{} al resetear ventas (ya no existe en el inventario)",
+                        product_id
+                    );
+                    conn.execute(
+                        "INSERT INTO movements (tipo, descripcion, product_id, cantidad, created_at) VALUES ('warning', ?1, ?2, ?3, ?4)",
+                        rusqlite::params![desc, product_id, cantidad, now],
                     ).map_err(|e| e.to_string())?;
-
-                    if inserted == 0 {
-                        let desc = format!(
-                            "No se pudo restaurar stock del producto #{} al resetear ventas (ya no existe en el inventario)",
-                            product_id
-                        );
-                        conn.execute(
-                            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, created_at) VALUES ('warning', ?1, ?2, ?3, ?4)",
-                            rusqlite::params![desc, product_id, cantidad, now],
-                        ).map_err(|e| e.to_string())?;
-                    }
                 }
             }
 
+            let movs: Vec<i64> = {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM movements WHERE tipo = 'sale' AND referencia_id = ?1"
+                ).map_err(|e| e.to_string())?;
+                let rows = stmt.query_map(rusqlite::params![sale_id], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                rows.filter_map(|r| r.ok()).collect()
+            };
+            movement_ids.extend(movs);
+
+            // wifi_imports tiene cascada desde v34; se limpia también aquí
+            // para bases antiguas que aún no la tengan.
+            conn.execute(
+                "DELETE FROM wifi_imports WHERE sale_id = ?1",
+                rusqlite::params![sale_id],
+            ).map_err(|e| e.to_string())?;
             conn.execute(
                 "DELETE FROM sale_items WHERE sale_id = ?1",
                 rusqlite::params![sale_id],
@@ -268,10 +278,29 @@ pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
             rusqlite::params_from_iter(params),
         ).map_err(|e| e.to_string())?;
 
+        for movement_id in &movement_ids {
+            conn.execute(
+                "DELETE FROM movements WHERE id = ?1",
+                rusqlite::params![movement_id],
+            ).map_err(|e| e.to_string())?;
+        }
+
+        // Propagar los borrados a la nube fila por fila.
+        for item_id in &item_ids {
+            crate::sync::registrar_tombstone_id(conn, "sale_items", *item_id)?;
+        }
+        for sale_id in &ventas_ids {
+            crate::sync::registrar_tombstone_id(conn, "sales", *sale_id)?;
+        }
+        for movement_id in &movement_ids {
+            crate::sync::registrar_tombstone_id(conn, "movements", *movement_id)?;
+        }
+
         conn.execute(
             "DELETE FROM day_closures WHERE fecha = ?1",
             rusqlite::params![hoy],
         ).map_err(|e| e.to_string())?;
+        crate::sync::registrar_tombstone(conn, "day_closures", &hoy)?;
 
         conn.execute(
             "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('reset', ?1, ?2)",

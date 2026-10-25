@@ -1,8 +1,64 @@
-use chrono::{Local, NaiveDate, Datelike};
+use chrono::{Datelike, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::database::Database;
 use crate::util::r2;
+
+fn validar_fecha(valor: &str, campo: &str) -> Result<NaiveDate, String> {
+    NaiveDate::parse_from_str(valor.trim(), "%Y-%m-%d")
+        .map_err(|_| format!("{} debe tener formato AAAA-MM-DD", campo))
+}
+
+fn validar_rango(desde: &str, hasta: &str) -> Result<(), String> {
+    let d = validar_fecha(desde, "La fecha inicial")?;
+    let h = validar_fecha(hasta, "La fecha final")?;
+    if h < d {
+        return Err("La fecha final no puede ser anterior a la inicial".to_string());
+    }
+    Ok(())
+}
+
+fn validar_mes(mes: &str) -> Result<NaiveDate, String> {
+    let mes = mes.trim();
+    let fecha = NaiveDate::parse_from_str(&format!("{}-01", mes), "%Y-%m-%d")
+        .map_err(|_| "El mes debe tener formato AAAA-MM".to_string())?;
+    if fecha.format("%Y-%m").to_string() != mes {
+        return Err("El mes debe tener formato AAAA-MM".to_string());
+    }
+    Ok(fecha)
+}
+
+fn validar_gasto(input: &ExpenseInput) -> Result<(), String> {
+    let monto = r2(input.monto);
+    if !monto.is_finite() || monto <= 0.0 {
+        return Err("El monto debe ser mayor a 0".to_string());
+    }
+    if input.tipo != "recurring" && input.tipo != "one_time" {
+        return Err("El tipo debe ser 'recurring' o 'one_time'".to_string());
+    }
+    if input.categoria.trim().is_empty() {
+        return Err("La categoría es obligatoria".to_string());
+    }
+    if input.categoria.trim().len() > 60 {
+        return Err("La categoría no puede superar los 60 caracteres".to_string());
+    }
+    let fecha = NaiveDate::parse_from_str(input.fecha.trim(), "%Y-%m-%d")
+        .map_err(|_| "La fecha debe tener formato AAAA-MM-DD".to_string())?;
+    if let Some(fin) = input.fecha_fin.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let fin = NaiveDate::parse_from_str(fin, "%Y-%m-%d")
+            .map_err(|_| "La fecha final debe tener formato AAAA-MM-DD".to_string())?;
+        if fin < fecha {
+            return Err("La fecha final no puede ser anterior a la inicial".to_string());
+        }
+    }
+    if input.tipo == "recurring" {
+        let frecuencia = input.frecuencia.as_deref().unwrap_or("");
+        if !["monthly", "quarterly", "yearly"].contains(&frecuencia) {
+            return Err("La frecuencia debe ser monthly, quarterly o yearly".to_string());
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Expense {
@@ -90,19 +146,22 @@ pub struct MonthlyEvolution {
 #[tauri::command]
 pub fn crear_gasto(db: State<Database>, input: ExpenseInput) -> Result<Expense, String> {
     db.licencia.validar()?;
+    validar_gasto(&input)?;
     let monto = r2(input.monto);
-    if !(monto > 0.0) {
-        return Err("El monto debe ser mayor a 0".to_string());
-    }
-    if input.tipo != "recurring" && input.tipo != "one_time" {
-        return Err("El tipo debe ser 'recurring' o 'one_time'".to_string());
-    }
-    if input.tipo == "recurring" && input.frecuencia.is_none() {
-        return Err("Los gastos recurrentes requieren frecuencia".to_string());
-    }
 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let descripcion = input.descripcion.unwrap_or_default();
+    let descripcion = input.descripcion.unwrap_or_default().trim().to_string();
+    let categoria = input.categoria.trim().to_string();
+    let fecha = input.fecha.trim().to_string();
+    let fecha_fin = input
+        .fecha_fin
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty());
+    let frecuencia = if input.tipo == "recurring" {
+        input.frecuencia.map(|f| f.trim().to_string())
+    } else {
+        None
+    };
 
     db.with_transaction(|conn| {
         conn.execute(
@@ -110,12 +169,12 @@ pub fn crear_gasto(db: State<Database>, input: ExpenseInput) -> Result<Expense, 
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
                 input.tipo,
-                input.categoria,
+                categoria,
                 descripcion,
                 monto,
-                input.fecha,
-                input.fecha_fin,
-                input.frecuencia,
+                fecha,
+                fecha_fin,
+                frecuencia,
                 1,
                 1,
                 now,
@@ -128,12 +187,12 @@ pub fn crear_gasto(db: State<Database>, input: ExpenseInput) -> Result<Expense, 
         Ok(Expense {
             id,
             tipo: input.tipo,
-            categoria: input.categoria,
+            categoria,
             descripcion: descripcion.clone(),
             monto,
-            fecha: input.fecha,
-            fecha_fin: input.fecha_fin,
-            frecuencia: input.frecuencia,
+            fecha,
+            fecha_fin,
+            frecuencia,
             activo: 1,
             incluir_en_calculo: 1,
             created_at: now.clone(),
@@ -145,30 +204,45 @@ pub fn crear_gasto(db: State<Database>, input: ExpenseInput) -> Result<Expense, 
 #[tauri::command]
 pub fn editar_gasto(db: State<Database>, id: i64, input: ExpenseInput) -> Result<Expense, String> {
     db.licencia.validar()?;
+    validar_gasto(&input)?;
     let monto = r2(input.monto);
-    if !(monto > 0.0) {
-        return Err("El monto debe ser mayor a 0".to_string());
-    }
 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let descripcion = input.descripcion.clone().unwrap_or_default().trim().to_string();
+    let categoria = input.categoria.trim().to_string();
+    let fecha = input.fecha.trim().to_string();
+    let fecha_fin = input
+        .fecha_fin
+        .clone()
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty());
+    let frecuencia = if input.tipo == "recurring" {
+        input.frecuencia.clone().map(|f| f.trim().to_string())
+    } else {
+        None
+    };
 
     db.with_transaction(|conn| {
-        conn.execute(
+        let updated = conn.execute(
             "UPDATE business_expenses
              SET tipo = ?1, categoria = ?2, descripcion = ?3, monto = ?4, fecha = ?5, fecha_fin = ?6, frecuencia = ?7, updated_at = ?8
              WHERE id = ?9",
             rusqlite::params![
                 input.tipo,
-                input.categoria,
-                input.descripcion.unwrap_or_default(),
+                categoria,
+                descripcion,
                 monto,
-                input.fecha,
-                input.fecha_fin,
-                input.frecuencia,
+                fecha,
+                fecha_fin,
+                frecuencia,
                 now,
                 id
             ],
         ).map_err(|e| e.to_string())?;
+
+        if updated == 0 {
+            return Err("Gasto no encontrado".to_string());
+        }
 
         let row = conn.query_row(
             "SELECT id, tipo, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, activo, incluir_en_calculo, created_at, updated_at
@@ -201,10 +275,14 @@ pub fn eliminar_gasto(db: State<Database>, id: i64) -> Result<String, String> {
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        conn.execute(
-            "UPDATE business_expenses SET activo = 0, updated_at = ?1 WHERE id = ?2",
+        let updated = conn.execute(
+            "UPDATE business_expenses SET activo = 0, updated_at = ?1 WHERE id = ?2 AND activo = 1",
             rusqlite::params![now, id],
         ).map_err(|e| e.to_string())?;
+
+        if updated == 0 {
+            return Err("Gasto no encontrado o ya eliminado".to_string());
+        }
 
         conn.execute(
             "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('expense_delete', ?1, ?2)",
@@ -219,18 +297,25 @@ pub fn eliminar_gasto(db: State<Database>, id: i64) -> Result<String, String> {
 pub fn listar_gastos(db: State<Database>, filters: Option<ExpenseFilters>, page: Option<i64>, page_size: Option<i64>) -> Result<ExpensePage, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let page = page.unwrap_or(1).max(1);
-    let page_size = page_size.unwrap_or(50).clamp(1, 500);
+    let page_size = page_size.unwrap_or(50).clamp(1, 5000);
     let offset = (page - 1) * page_size;
 
     let f = filters.unwrap_or_default();
+    let desde = f.desde.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    let hasta = f.hasta.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+    if let (Some(d), Some(h)) = (desde.as_deref(), hasta.as_deref()) {
+        validar_rango(d, h)?;
+    } else if desde.is_some() || hasta.is_some() {
+        return Err("Debes indicar la fecha inicial y la final".to_string());
+    }
     let mut where_clauses = vec!["activo = 1".to_string()];
     let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![];
 
-    if let Some(desde) = f.desde {
+    if let Some(desde) = desde {
         where_clauses.push(format!("fecha >= ?{}", params.len() + 1));
         params.push(Box::new(desde));
     }
-    if let Some(hasta) = f.hasta {
+    if let Some(hasta) = hasta {
         where_clauses.push(format!("fecha <= ?{}", params.len() + 1));
         params.push(Box::new(hasta));
     }
@@ -297,6 +382,9 @@ pub fn listar_gastos(db: State<Database>, filters: Option<ExpenseFilters>, page:
 
 #[tauri::command]
 pub fn obtener_resumen_gastos(db: State<Database>, desde: String, hasta: String) -> Result<ExpenseSummary, String> {
+    validar_rango(&desde, &hasta)?;
+    let desde = desde.trim().to_string();
+    let hasta = hasta.trim().to_string();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn.prepare(
@@ -376,17 +464,19 @@ pub fn obtener_gastos_recurrentes_activos(db: State<Database>) -> Result<Vec<Exp
 #[tauri::command]
 pub fn generar_gastos_recurrentes_mes(db: State<Database>, mes: String) -> Result<String, String> {
     db.licencia.validar()?;
+    let mes = mes.trim().to_string();
+    validar_mes(&mes)?;
 
     db.with_transaction(|conn| {
         let mut stmt = conn.prepare(
             "SELECT id, categoria, descripcion, monto, fecha, fecha_fin, frecuencia, incluir_en_calculo
              FROM business_expenses
              WHERE activo = 1 AND tipo = 'recurring'
-               AND fecha <= ?1
-               AND (fecha_fin IS NULL OR fecha_fin >= ?2)"
+               AND substr(fecha, 1, 7) <= ?1
+               AND (fecha_fin IS NULL OR fecha_fin = '' OR substr(fecha_fin, 1, 7) >= ?1)"
         ).map_err(|e| e.to_string())?;
 
-        let recurring = stmt.query_map(rusqlite::params![mes, mes], |row| {
+        let recurring = stmt.query_map(rusqlite::params![mes], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -435,7 +525,7 @@ pub fn generar_gastos_recurrentes_mes(db: State<Database>, mes: String) -> Resul
                      WHERE tipo = 'one_time' AND categoria = ?1 AND fecha = ?2 AND descripcion = ?3 AND monto = ?4",
                     rusqlite::params![categoria, target_date, descripcion, r2(monto)],
                     |row| row.get(0),
-                ).unwrap_or(1);
+                ).map_err(|e| e.to_string())?;
 
                 if exists == 0 {
                     conn.execute(
@@ -454,6 +544,9 @@ pub fn generar_gastos_recurrentes_mes(db: State<Database>, mes: String) -> Resul
 
 #[tauri::command]
 pub fn obtener_ganancia_neta_periodo(db: State<Database>, desde: String, hasta: String, incluir_mermas: Option<bool>) -> Result<NetProfitData, String> {
+    validar_rango(&desde, &hasta)?;
+    let desde = desde.trim().to_string();
+    let hasta = hasta.trim().to_string();
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let incluir_mermas = incluir_mermas.unwrap_or(true);
 
@@ -461,7 +554,8 @@ pub fn obtener_ganancia_neta_periodo(db: State<Database>, desde: String, hasta: 
         "SELECT COALESCE(SUM(si.ganancia), 0)
          FROM sale_items si
          JOIN sales s ON s.id = si.sale_id
-         WHERE DATE(s.created_at) >= ?1 AND DATE(s.created_at) <= ?2",
+         WHERE COALESCE(s.estado, 'completada') = 'completada'
+           AND DATE(s.created_at) >= ?1 AND DATE(s.created_at) <= ?2",
         rusqlite::params![desde, hasta],
         |row| row.get(0),
     ).map_err(|e| e.to_string())?;
@@ -470,7 +564,8 @@ pub fn obtener_ganancia_neta_periodo(db: State<Database>, desde: String, hasta: 
         "SELECT COALESCE(SUM(si.subtotal), 0)
          FROM sale_items si
          JOIN sales s ON s.id = si.sale_id
-         WHERE DATE(s.created_at) >= ?1 AND DATE(s.created_at) <= ?2",
+         WHERE COALESCE(s.estado, 'completada') = 'completada'
+           AND DATE(s.created_at) >= ?1 AND DATE(s.created_at) <= ?2",
         rusqlite::params![desde, hasta],
         |row| row.get(0),
     ).map_err(|e| e.to_string())?;
@@ -513,16 +608,31 @@ pub fn obtener_evolucion_mensual(db: State<Database>, meses: i64) -> Result<Vec<
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut results = Vec::new();
 
+    if meses < 1 {
+        return Ok(results);
+    }
+    let meses = meses.min(120);
+    let hoy = Local::now().date_naive();
+    let inicio_actual = NaiveDate::from_ymd_opt(hoy.year(), hoy.month(), 1)
+        .ok_or_else(|| "Fecha actual inválida".to_string())?;
+
     for i in 0..meses {
-        let date = Local::now() - chrono::Duration::days(i * 30);
-        let mes_inicio = date.format("%Y-%m-01").to_string();
-        let mes_fin = (date + chrono::Duration::days(31)).format("%Y-%m-%d").to_string();
+        let inicio = inicio_actual
+            .checked_sub_months(Months::new(i as u32))
+            .ok_or_else(|| "Rango de meses inválido".to_string())?;
+        let siguiente = inicio
+            .checked_add_months(Months::new(1))
+            .ok_or_else(|| "Rango de meses inválido".to_string())?;
+        let fin = siguiente - chrono::Duration::days(1);
+        let mes_inicio = inicio.format("%Y-%m-%d").to_string();
+        let mes_fin = fin.format("%Y-%m-%d").to_string();
 
         let ganancia_bruta: f64 = conn.query_row(
             "SELECT COALESCE(SUM(si.ganancia), 0)
              FROM sale_items si
              JOIN sales s ON s.id = si.sale_id
-             WHERE DATE(s.created_at) >= ?1 AND DATE(s.created_at) <= ?2",
+             WHERE COALESCE(s.estado, 'completada') = 'completada'
+               AND DATE(s.created_at) >= ?1 AND DATE(s.created_at) <= ?2",
             rusqlite::params![mes_inicio, mes_fin],
             |row| row.get(0),
         ).map_err(|e| e.to_string())?;
@@ -546,7 +656,7 @@ pub fn obtener_evolucion_mensual(db: State<Database>, meses: i64) -> Result<Vec<
         let ganancia_neta = ganancia_bruta - gastos - mermas;
 
         results.push(MonthlyEvolution {
-            mes: date.format("%Y-%m").to_string(),
+            mes: inicio.format("%Y-%m").to_string(),
             ganancia_bruta: r2(ganancia_bruta),
             gastos: r2(gastos),
             mermas: r2(mermas),
@@ -561,13 +671,19 @@ pub fn obtener_evolucion_mensual(db: State<Database>, meses: i64) -> Result<Vec<
 #[tauri::command]
 pub fn toggle_incluir_en_calculo_gasto(db: State<Database>, id: i64, valor: i32) -> Result<String, String> {
     db.licencia.validar()?;
+    if valor != 0 && valor != 1 {
+        return Err("El valor debe ser 0 o 1".to_string());
+    }
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
-        conn.execute(
+        let updated = conn.execute(
             "UPDATE business_expenses SET incluir_en_calculo = ?1, updated_at = ?2 WHERE id = ?3",
             rusqlite::params![valor, now, id],
         ).map_err(|e| e.to_string())?;
+        if updated == 0 {
+            return Err("Gasto no encontrado".to_string());
+        }
         Ok("Actualizado".to_string())
     })
 }
@@ -575,12 +691,18 @@ pub fn toggle_incluir_en_calculo_gasto(db: State<Database>, id: i64, valor: i32)
 #[tauri::command]
 pub fn toggle_incluir_en_calculo_merma(db: State<Database>, id: i64, valor: i32) -> Result<String, String> {
     db.licencia.validar()?;
+    if valor != 0 && valor != 1 {
+        return Err("El valor debe ser 0 o 1".to_string());
+    }
 
     db.with_transaction(|conn| {
-        conn.execute(
+        let updated = conn.execute(
             "UPDATE waste SET incluir_en_calculo = ?1 WHERE id = ?2",
             rusqlite::params![valor, id],
         ).map_err(|e| e.to_string())?;
+        if updated == 0 {
+            return Err("Merma no encontrada".to_string());
+        }
         Ok("Actualizado".to_string())
     })
 }

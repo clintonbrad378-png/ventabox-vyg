@@ -8,6 +8,7 @@ import {
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
+import { fechaLocal } from "../utils/date";
 import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -39,7 +40,7 @@ export default function Reportes() {
   const [fechaHasta, setFechaHasta] = useState("");
   const cargarToken = useRef(0);
 
-  const hoy = new Date().toISOString().split("T")[0];
+  const hoy = fechaLocal();
 
   const cargar = useCallback(async (p, cat, whId, desde = "", hasta = "") => {
     const token = ++cargarToken.current;

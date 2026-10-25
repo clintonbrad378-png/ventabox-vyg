@@ -78,8 +78,30 @@ pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Re
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("No se pudo crear directorio: {}", e))?;
             }
-            fs::copy(&ruta, &destino)
-                .map_err(|e| format!("No se pudo copiar la licencia: {}", e))?;
+
+            // Si el usuario elige la licencia que ya está instalada, copiarla
+            // sobre sí misma podría truncarla. En ese caso se omite la copia.
+            let misma_ruta = match (fs::canonicalize(&ruta), fs::canonicalize(&destino)) {
+                (Ok(origen), Ok(destino)) => origen == destino,
+                _ => false,
+            };
+            if !misma_ruta {
+                // Se lee primero y se escribe en un temporal para no destruir
+                // la licencia vigente si la copia falla a mitad de camino.
+                let contenido = fs::read(&ruta)
+                    .map_err(|e| format!("No se pudo leer la licencia: {}", e))?;
+                let temporal = destino.with_extension("lic.tmp");
+                fs::write(&temporal, contenido)
+                    .map_err(|e| format!("No se pudo escribir la licencia: {}", e))?;
+                if fs::rename(&temporal, &destino).is_err() {
+                    // Windows no reemplaza un archivo existente con rename.
+                    let _ = fs::remove_file(&destino);
+                    fs::rename(&temporal, &destino).map_err(|e| {
+                        let _ = fs::remove_file(&temporal);
+                        format!("No se pudo instalar la licencia: {}", e)
+                    })?;
+                }
+            }
 
             // La licencia real reemplaza a la demo (si existía).
             // La marca de demo usada se conserva: la prueba sigue siendo una sola vez.

@@ -18,13 +18,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let app_dir = app.path().app_data_dir().expect("failed to get app data dir");
-            // Android: fingerprint.rs necesita saber dónde persistir el device
-            // id (no existe /etc/machine-id en Android). Se exporta una vez
-            // al arrancar; en escritorio no cambia nada.
-            #[cfg(target_os = "android")]
+            let app_dir = app.path().app_data_dir()?;
+            // fingerprint.rs necesita saber dónde persistir el id del equipo
+            // cuando no hay identificadores de hardware (Android y algunos
+            // equipos Linux/contenedores). Se exporta antes de crear la BD.
             std::env::set_var("VENTABOX_DATA_DIR", &app_dir);
-            let db = Database::new(app_dir.clone()).expect("failed to initialize database");
+            let db = Database::new(app_dir.clone())?;
             let sync_manager = new_manager(app_dir, &db);
             spawn_scheduler(sync_manager.clone());
             app.manage(db);
@@ -188,7 +187,11 @@ pub fn run() {
             commands::lan::lan_probar_conexion,
             commands::lan::lan_enviar_ventas,
             commands::lan::lan_ventas_pendientes,
+            commands::lan::lan_sincronizar_catalogo,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .unwrap_or_else(|error| {
+            eprintln!("No se pudo iniciar VentaBox: {}", error);
+            std::process::exit(1);
+        });
 }

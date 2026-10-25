@@ -12,6 +12,7 @@ import {
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
+import { fechaLocal } from "../utils/date";
 import { applyDocumentPage } from "../utils/print";
 import { Button, SectionCard, KpiCard, Input, Select } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -19,7 +20,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as 
 const MESES_ANALISIS = 12;
 
 function toISO(d) {
-  return d.toISOString().split("T")[0];
+  return fechaLocal(d);
 }
 
 function parseISO(s) {
@@ -114,12 +115,12 @@ export default function Almanaque() {
       if (String(negocioId) === "0") {
         const [v, profit, g] = await Promise.all([
           invoke("listar_ventas_del_dia", { fecha: f }),
-          invoke("obtener_ganancia_neta_periodo", { desde: f, hasta: f, incluir_mermas: true }),
-          invoke("listar_gastos", { filters: { desde: f, hasta: f }, page: 1, page_size: 500 }),
+          invoke("obtener_ganancia_neta_periodo", { desde: f, hasta: f, incluirMermas: true }),
+          invoke("listar_gastos", { filters: { desde: f, hasta: f }, page: 1, pageSize: 500 }),
         ]);
         let mermasTodas = [];
         try {
-          const mp = await invoke("listar_mermas", { page: 1, page_size: 500 });
+          const mp = await invoke("listar_mermas", { page: 1, pageSize: 500 });
           mermasTodas = (mp.items || mp || []).filter((m) => String(m.created_at || "").startsWith(f));
         } catch (_) {}
         const lista = v || [];
@@ -194,7 +195,7 @@ export default function Almanaque() {
       if (String(negocioId) === "0") {
         const res = await Promise.all(
           mesesLista.map((m) =>
-            invoke("obtener_ganancia_neta_periodo", { desde: m.desde, hasta: m.hasta, incluir_mermas: true }).catch(() => null)
+            invoke("obtener_ganancia_neta_periodo", { desde: m.desde, hasta: m.hasta, incluirMermas: true }).catch(() => null)
           )
         );
         setMensual(mesesLista.map((m, i) => ({

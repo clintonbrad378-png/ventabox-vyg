@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useLang } from "../../i18n";
 import { Button, Input, Select, Modal } from "../../components/ui";
 import { a2 } from "../../utils/numbers";
+import { fechaLocal } from "../../utils/date";
 
 const CATEGORIAS = [
   { value: "transporte", label: "Transporte", icon: "🚌" },
@@ -47,7 +48,7 @@ export default function ExpenseForm({
         setCategoria("otros");
         setDescripcion("");
         setMonto("");
-        setFecha(new Date().toISOString().split("T")[0]);
+        setFecha(fechaLocal());
         setFechaFin("");
         setFrecuencia("");
       }
@@ -89,7 +90,7 @@ export default function ExpenseForm({
     }
   }, [tipo, categoria, descripcion, monto, fecha, fechaFin, frecuencia, onSubmit, onClose, t]);
 
-  const hoy = new Date().toISOString().split("T")[0];
+  const hoy = fechaLocal();
 
   return (
     <Modal

@@ -115,17 +115,33 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Unidades".to_string());
 
-            let cantidad: f64 = col_map.get("cantidad")
+            let cantidad_raw = col_map.get("cantidad")
                 .and_then(|k| row.get(*k))
-                .and_then(|s| s.trim().replace(',', ".").parse().ok())
-                .map(r2)
-                .unwrap_or(0.0);
+                .map(|s| s.trim())
+                .unwrap_or("");
+            let cantidad: f64 = match cantidad_raw.replace(',', ".").parse::<f64>() {
+                Ok(v) if v >= 0.0 => r2(v),
+                _ => {
+                    errors.push(format!("Fila {}: cantidad inválida '{}'", fila, cantidad_raw));
+                    continue;
+                }
+            };
 
-            let stock_minimo: f64 = col_map.get("stock_minimo")
+            let stock_minimo_raw = col_map.get("stock_minimo")
                 .and_then(|k| row.get(*k))
-                .and_then(|s| s.trim().replace(',', ".").parse().ok())
-                .map(r2)
-                .unwrap_or(0.0);
+                .map(|s| s.trim())
+                .unwrap_or("");
+            let stock_minimo: f64 = if stock_minimo_raw.is_empty() {
+                0.0
+            } else {
+                match stock_minimo_raw.replace(',', ".").parse::<f64>() {
+                    Ok(v) if v >= 0.0 => r2(v),
+                    _ => {
+                        errors.push(format!("Fila {}: stock_minimo inválido '{}'", fila, stock_minimo_raw));
+                        continue;
+                    }
+                }
+            };
 
             // Validar precio_venta ANTES de insertar el producto para no dejar
             // productos huérfanos de filas que luego fallan.
@@ -141,19 +157,28 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
 
             let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
+            // Savepoint por fila: si falla la inserción en tienda o el
+            // movimiento, se revierte también el producto de esa fila.
+            conn.execute_batch("SAVEPOINT import_fila").map_err(|e| e.to_string())?;
+
+            // En destino "tienda" el stock vive en store_inventory. Ponerlo
+            // también en products.cantidad_general duplicaba el inventario.
+            let cantidad_general = if destino == "tienda" { 0.0 } else { cantidad };
             let result = conn.execute(
                 "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, activo, created_at, updated_at)
                  VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
-                rusqlite::params![nombre, categoria, precio, cantidad, unidad_medida, stock_minimo, now, now],
+                rusqlite::params![nombre, categoria, precio, cantidad_general, unidad_medida, stock_minimo, now, now],
             );
 
             if let Err(e) = result {
+                let _ = conn.execute_batch("ROLLBACK TO import_fila; RELEASE import_fila");
                 errors.push(format!("Fila {}: error al insertar '{}': {}", fila, nombre_raw, e));
                 continue;
             }
 
             let product_id = conn.last_insert_rowid();
 
+            let mut row_error: Option<String> = None;
             if destino == "tienda" {
                 if let Some(pv) = precio_venta {
                     if cantidad > 0.0 {
@@ -162,27 +187,37 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, '')",
                             rusqlite::params![product_id, cantidad, stock_minimo, pv, unidad_medida, now],
                         ) {
-                            errors.push(format!("Fila {}: error al insertar en tienda '{}': {}", fila, nombre_raw, e));
-                            continue;
+                            row_error = Some(format!("Fila {}: error al insertar en tienda '{}': {}", fila, nombre_raw, e));
                         }
                     }
                 }
             }
 
-            if let Err(e) = conn.execute(
-                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-                 VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![format!("Importado: '{}' desde archivo", nombre), product_id, cantidad, unidad_medida, now],
-            ) {
-                errors.push(format!("Fila {}: error al registrar movimiento: {}", fila, e));
+            if row_error.is_none() {
+                if let Err(e) = conn.execute(
+                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+                     VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![format!("Importado: '{}' desde archivo", nombre), product_id, cantidad, unidad_medida, now],
+                ) {
+                    row_error = Some(format!("Fila {}: error al registrar movimiento: {}", fila, e));
+                }
             }
 
-            imported += 1;
+            match row_error {
+                Some(err) => {
+                    let _ = conn.execute_batch("ROLLBACK TO import_fila; RELEASE import_fila");
+                    errors.push(err);
+                }
+                None => {
+                    conn.execute_batch("RELEASE import_fila").map_err(|e| e.to_string())?;
+                    imported += 1;
+                }
+            }
         }
 
         // Si TODAS las filas fallaron, la importación no tiene sentido:
         // rollback completo para no dejar datos parciales.
-        if (errors.len() as i64) >= total_filas {
+        if imported == 0 {
             return Err(format!(
                 "La importación falló en todas las {} filas. No se importó nada. Primer error: {}",
                 total_filas,

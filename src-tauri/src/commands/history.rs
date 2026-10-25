@@ -43,7 +43,7 @@ pub fn listar_resumen_dias(db: State<Database>) -> Result<Vec<DaySummary>, Strin
     let mut stmt = conn.prepare(
         "SELECT DATE(created_at) as fecha, SUM(total) as total_ventas, COUNT(*) as cantidad
          FROM sales
-         WHERE COALESCE(estado, 'completada') = 'completada'
+         WHERE COALESCE(estado, 'completada') IN ('completada', 'pendiente')
          GROUP BY DATE(created_at)
          ORDER BY fecha DESC"
     ).map_err(|e| e.to_string())?;
@@ -152,11 +152,45 @@ pub fn listar_ventas_hoy(db: State<Database>) -> Result<Vec<TodaySaleItem>, Stri
 #[tauri::command]
 pub fn limpiar_historial_ventas(db: State<Database>) -> Result<String, String> {
     db.licencia.validar()?;
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let deleted = conn.execute("DELETE FROM sale_items", []).map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM sales", []).map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM day_closures", []).map_err(|e| e.to_string())?;
-    Ok(format!("Historial de ventas limpiado ({} registros eliminados)", deleted))
+    db.with_transaction(|conn| {
+        // Todo o nada: antes se borraban sale_items y luego podía fallar
+        // sales por la FK de wifi_imports, dejando ventas sin detalle.
+        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        // Registrar los borrados en la nube antes de eliminar las filas
+        // locales: el sync los aplicará sin reemplazar tablas completas.
+        conn.execute(
+            "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
+             SELECT 'sale_items', CAST(id AS TEXT), ?1 FROM sale_items",
+            rusqlite::params![now],
+        ).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
+             SELECT 'sales', CAST(id AS TEXT), ?1 FROM sales",
+            rusqlite::params![now],
+        ).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
+             SELECT 'day_closures', fecha, ?1 FROM day_closures",
+            rusqlite::params![now],
+        ).map_err(|e| e.to_string())?;
+
+        let wifi = conn
+            .execute("DELETE FROM wifi_imports", [])
+            .map_err(|e| e.to_string())?;
+        let items = conn
+            .execute("DELETE FROM sale_items", [])
+            .map_err(|e| e.to_string())?;
+        let sales = conn
+            .execute("DELETE FROM sales", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM day_closures", [])
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Historial de ventas limpiado ({} ventas y {} líneas eliminadas)",
+            sales,
+            items + wifi
+        ))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -288,11 +322,23 @@ pub fn resumen_caja(
     // Recaudado de las completadas del día.
     let mut total_efectivo = 0.0;
     let mut total_transferencia = 0.0;
+    let mut total_vendido = 0.0;
     let mut num_ventas: i64 = 0;
     for v in &ventas {
         if v.estado == "completada" {
-            total_efectivo += v.monto_efectivo;
-            total_transferencia += v.monto_transferencia;
+            // Ventas antiguas pueden tener ambos montos en 0 aunque estén
+            // completadas; se usa el total según el modo para no perder caja.
+            if v.monto_efectivo + v.monto_transferencia <= 0.005 {
+                if v.modo_pago == "transferencia" {
+                    total_transferencia += v.total;
+                } else {
+                    total_efectivo += v.total;
+                }
+            } else {
+                total_efectivo += v.monto_efectivo;
+                total_transferencia += v.monto_transferencia;
+            }
+            total_vendido += v.total;
             num_ventas += 1;
         }
     }
@@ -322,8 +368,16 @@ pub fn resumen_caja(
     // Desglose por dependiente (completadas del día + sus cobros viejos).
     // El filtro aquí no aplica: el desglose siempre es global del día.
     let sql_dep =
-        "SELECT COALESCE(s.dependiente, ''), COALESCE(SUM(s.monto_efectivo), 0),
-                COALESCE(SUM(s.monto_transferencia), 0), COUNT(*)
+        "SELECT COALESCE(s.dependiente, ''),
+                COALESCE(SUM(CASE
+                    WHEN COALESCE(s.monto_efectivo,0)+COALESCE(s.monto_transferencia,0) <= 0.005
+                         AND COALESCE(s.modo_pago,'efectivo') <> 'transferencia'
+                    THEN s.total ELSE COALESCE(s.monto_efectivo,0) END), 0),
+                COALESCE(SUM(CASE
+                    WHEN COALESCE(s.monto_efectivo,0)+COALESCE(s.monto_transferencia,0) <= 0.005
+                    THEN CASE WHEN COALESCE(s.modo_pago,'efectivo')='transferencia' THEN s.total ELSE 0 END
+                    ELSE COALESCE(s.monto_transferencia,0) END), 0),
+                COUNT(*)
          FROM sales s
          WHERE DATE(s.created_at) = ?1 AND COALESCE(s.estado, 'completada') = 'completada'
          GROUP BY COALESCE(s.dependiente, '') ORDER BY 1";
@@ -423,8 +477,10 @@ pub fn resumen_caja(
             total_efectivo,
             total_transferencia,
             num_ventas,
+            // El ticket promedio es de las ventas del día, no del dinero
+            // recaudado (que también incluye cobros de créditos anteriores).
             ticket_promedio: if num_ventas > 0 {
-                r2(total_recaudado / num_ventas as f64)
+                r2(total_vendido / num_ventas as f64)
             } else {
                 0.0
             },

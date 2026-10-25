@@ -4,13 +4,14 @@ import { Wallet, RefreshCw, Banknote, CreditCard, ShoppingCart, AlertCircle, Loc
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
+import { fechaLocal } from "../utils/date";
 import {
   Button, Input, Select, SectionCard, Badge,
   Table, TableHeader, TableBody, TableRow, Th, Td, KpiCard,
 } from "../components/ui";
 
 function hoyISO() {
-  return new Date().toISOString().split("T")[0];
+  return fechaLocal();
 }
 
 function horaCorta(createdAt) {

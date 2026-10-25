@@ -1,10 +1,10 @@
-use rusqlite::{Connection, Result};
+use rusqlite::{Connection, OptionalExtension, Result};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 27] = [
+const EXPECTED_TABLES: [&str; 28] = [
     "products",
     "store_inventory",
     "movements",
@@ -32,6 +32,7 @@ const EXPECTED_TABLES: [&str; 27] = [
     "compra_items",
     "price_history",
     "wifi_imports",
+    "sync_tombstones",
 ];
 
 /// Se asegura de que `table` exista creándola si falta (para bases creadas
@@ -50,10 +51,8 @@ fn asegurar_tabla(conn: &Connection, nombre: &str, sql: &str) {
     }
 }
 
-/// Añade columnas nuevas a tablas existentes sin romper bases antiguas.
-fn asegurar_columna(conn: &Connection, tabla: &str, columna: &str, ddl: &str) {
-    let tiene = conn
-        .prepare(&format!("PRAGMA table_info({})", tabla))
+fn tiene_columna(conn: &Connection, tabla: &str, columna: &str) -> bool {
+    conn.prepare(&format!("PRAGMA table_info({})", tabla))
         .and_then(|mut stmt| {
             let rows = stmt.query_map([], |row| {
                 let name: String = row.get(1)?;
@@ -68,12 +67,50 @@ fn asegurar_columna(conn: &Connection, tabla: &str, columna: &str, ddl: &str) {
             }
             Ok(false)
         })
-        .unwrap_or(false);
-    if !tiene {
+        .unwrap_or(false)
+}
+
+/// Añade columnas nuevas a tablas existentes sin romper bases antiguas.
+fn asegurar_columna(conn: &Connection, tabla: &str, columna: &str, ddl: &str) {
+    if !tiene_columna(conn, tabla, columna) {
         if let Err(e) = conn.execute(&format!("ALTER TABLE {} ADD COLUMN {}", tabla, ddl), []) {
             eprintln!("No se pudo añadir {}.{}: {}", tabla, columna, e);
         }
     }
+}
+
+fn ahora() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+fn tabla_existe(conn: &Connection, tabla: &str) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+        rusqlite::params![tabla],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
+fn registrar_migracion(conn: &Connection, version: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+        rusqlite::params![version, ahora()],
+    )?;
+    Ok(())
+}
+
+/// Ejecuta una migración de forma atómica. Si el closure falla, la
+/// transacción se revierte y la versión NO se marca como aplicada.
+fn migrar_en_transaccion<F>(conn: &Connection, f: F) -> Result<()>
+where
+    F: FnOnce(&Connection) -> Result<()>,
+{
+    let tx = conn.unchecked_transaction()?;
+    f(&tx)?;
+    tx.commit()?;
+    Ok(())
 }
 
 enum DatabaseHealth {
@@ -155,14 +192,10 @@ impl Database {
     }
 
     fn open_or_recreate(db_path: &std::path::Path) -> Result<Connection> {
-        let conn = match Connection::open(db_path) {
-            Ok(conn) => conn,
-            Err(e) => {
-                eprintln!("No se pudo abrir la base de datos ({}), recreando con respaldo...", e);
-                Self::backup_and_recreate(db_path)?;
-                Connection::open(db_path)?
-            }
-        };
+        // Un fallo al abrir (permisos, disco lleno, base bloqueada) NO significa
+        // que la base esté corrupta: recrearla borraría datos buenos. Solo se
+        // recrea cuando `quick_check` confirma corrupción real.
+        let conn = Connection::open(db_path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let _ = conn.busy_timeout(std::time::Duration::from_secs(10));
 
@@ -450,10 +483,11 @@ impl Database {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 origen TEXT NOT NULL,
                 folio TEXT NOT NULL,
-                sale_id INTEGER NOT NULL REFERENCES sales(id),
+                sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
                 created_at TEXT NOT NULL,
                 UNIQUE(origen, folio)
-            );",
+            );
+            CREATE INDEX IF NOT EXISTS idx_wifi_imports_sale ON wifi_imports(sale_id);",
         );
         // sales.subida_lan: fila de la cola de envío por WiFi (móvil).
         // 0 = pendiente de enviar; 1 = enviada (o generada en escritorio,
@@ -475,12 +509,50 @@ impl Database {
     }
 
     fn backup_and_recreate(db_path: &std::path::Path) -> Result<()> {
-        let backup = std::path::PathBuf::from(format!("{}.corrupt.bak", db_path.display()));
-        if std::fs::rename(db_path, &backup).is_err() {
-            std::fs::remove_file(db_path).ok();
+        // Nunca se borra la base original: si el renombrado falla, se devuelve
+        // el error y la app no arranca en un estado destructivo.
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let mut backup = std::path::PathBuf::from(format!(
+            "{}.corrupt-{}.bak",
+            db_path.display(),
+            stamp
+        ));
+        let mut n = 1;
+        while backup.exists() {
+            backup = std::path::PathBuf::from(format!(
+                "{}.corrupt-{}-{}.bak",
+                db_path.display(),
+                stamp,
+                n
+            ));
+            n += 1;
         }
-        std::fs::remove_file(db_path.with_extension("db-wal")).ok();
-        std::fs::remove_file(db_path.with_extension("db-shm")).ok();
+
+        std::fs::rename(db_path, &backup).map_err(|e| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                Some(format!(
+                    "No se pudo respaldar la base corrupta en '{}': {}",
+                    backup.display(),
+                    e
+                )),
+            )
+        })?;
+        // Mover también WAL/SHM para que el respaldo sea consistente y no
+        // contaminen la base nueva.
+        for suffix in ["-wal", "-shm"] {
+            let origen = std::path::PathBuf::from(format!("{}{}", db_path.display(), suffix));
+            if origen.exists() {
+                let destino = std::path::PathBuf::from(format!("{}{}", backup.display(), suffix));
+                if let Err(e) = std::fs::rename(&origen, &destino) {
+                    eprintln!(
+                        "No se pudo mover '{}' al respaldo ({}); se conserva en su sitio",
+                        origen.display(),
+                        e
+                    );
+                }
+            }
+        }
         eprintln!("Base de datos corrupta respaldada en: {}", backup.display());
 
         let conn = Connection::open(db_path).map_err(|e| {
@@ -514,6 +586,8 @@ impl Database {
             return DatabaseHealth::Fresh;
         }
 
+        // Una tabla que falta en una base antigua no es corrupción: `initialize`
+        // la crea con CREATE TABLE IF NOT EXISTS sin tocar los datos existentes.
         for table in EXPECTED_TABLES {
             let exists: i64 = conn
                 .query_row(
@@ -523,13 +597,13 @@ impl Database {
                 )
                 .unwrap_or(0);
             if exists == 0 {
-                return DatabaseHealth::Corrupt(format!("falta la tabla '{}'", table));
+                eprintln!("Aviso: falta la tabla '{}'; se creará al inicializar", table);
             }
         }
         DatabaseHealth::Ok
     }
 
-    fn initialize(&self) -> Result<()> {
+    pub(crate) fn initialize(&self) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
             Some("Mutex poisoned".into())
@@ -825,9 +899,20 @@ impl Database {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 origen TEXT NOT NULL,
                 folio TEXT NOT NULL,
-                sale_id INTEGER NOT NULL REFERENCES sales(id),
+                sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
                 created_at TEXT NOT NULL,
                 UNIQUE(origen, folio)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wifi_imports_sale ON wifi_imports(sale_id);
+
+            -- Borrados locales que deben propagarse a la nube. Se guardan por
+            -- tabla y clave (id numérico o fecha) para no reemplazar tablas
+            -- completas: así no se borran ventas de otros equipos.
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                tabla TEXT NOT NULL,
+                clave TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (tabla, clave)
             );
         ")?;
         // Cola de envío por WiFi en móviles (0 = pendiente de enviar).
@@ -889,17 +974,19 @@ impl Database {
             (23, "ALTER TABLE movements ADD COLUMN created_at TEXT DEFAULT ''"), // existing migration in some versions
         ];
 
-        // Run new versioned migrations
+        // Run new versioned migrations. Una migración solo se marca cuando
+        // realmente se aplicó; si falla, el arranque se detiene para no seguir
+        // operando con un esquema a medias (antes se marcaba con .ok()).
         for (version, sql) in migrations {
             if version > current_version {
-                if let Err(e) = conn.execute(sql, []) {
-                    eprintln!("Migración v{} omitida ({}): {}", version, sql, e);
-                } else {
-                    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-                    conn.execute(
-                        "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                        rusqlite::params![version, now],
-                    ).ok();
+                match conn.execute(sql, []) {
+                    Ok(_) => registrar_migracion(&conn, version)?,
+                    Err(e) if e.to_string().contains("duplicate column name") => {
+                        // Columna ya presente de una versión anterior: la
+                        // migración es idempotente y puede marcarse.
+                        registrar_migracion(&conn, version)?;
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }
@@ -909,155 +996,125 @@ impl Database {
             let has_unique: bool = conn
                 .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='products' AND sql LIKE '%UNIQUE%'")
                 .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-                .map(|count| count > 0)
-                .unwrap_or(false);
+                .map(|count| count > 0)?;
             if has_unique {
-                conn.execute_batch("PRAGMA foreign_keys=OFF").ok();
-                conn.execute_batch(
-                    "CREATE TABLE products_new (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        nombre TEXT NOT NULL,
-                        descripcion TEXT DEFAULT '',
-                        categoria TEXT DEFAULT '',
-                        precio_unitario REAL NOT NULL,
-                        cantidad_general REAL NOT NULL DEFAULT 0,
-                        unidad_medida TEXT NOT NULL DEFAULT 'Unidades',
-                        stock_minimo REAL NOT NULL DEFAULT 0,
-                        activo INTEGER NOT NULL DEFAULT 1,
-                        created_at TEXT NOT NULL,
-                        updated_at TEXT NOT NULL
-                    );
-                    INSERT INTO products_new SELECT id, nombre, descripcion, COALESCE(categoria,''), precio_unitario, COALESCE(cantidad_general,0), COALESCE(unidad_medida,'Unidades'), COALESCE(stock_minimo,0), COALESCE(activo,1), created_at, updated_at FROM products;
-                    DROP TABLE products;
-                    ALTER TABLE products_new RENAME TO products;"
-                ).ok();
-                conn.execute_batch("PRAGMA foreign_keys=ON").ok();
+                // La tabla se recrea con claves foráneas desactivadas. El
+                // cambio de PRAGMA debe hacerse FUERA de la transacción.
+                conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+                let tx = match conn.unchecked_transaction() {
+                    Ok(tx) => tx,
+                    Err(e) => {
+                        conn.execute_batch("PRAGMA foreign_keys=ON").ok();
+                        return Err(e);
+                    }
+                };
+                let result = tx
+                    .execute_batch(
+                        "CREATE TABLE products_new (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            nombre TEXT NOT NULL,
+                            descripcion TEXT DEFAULT '',
+                            categoria TEXT DEFAULT '',
+                            precio_unitario REAL NOT NULL,
+                            cantidad_general REAL NOT NULL DEFAULT 0,
+                            unidad_medida TEXT NOT NULL DEFAULT 'Unidades',
+                            stock_minimo REAL NOT NULL DEFAULT 0,
+                            activo INTEGER NOT NULL DEFAULT 1,
+                            created_at TEXT NOT NULL,
+                            updated_at TEXT NOT NULL
+                        );
+                        INSERT INTO products_new SELECT id, nombre, descripcion, COALESCE(categoria,''), precio_unitario, COALESCE(cantidad_general,0), COALESCE(unidad_medida,'Unidades'), COALESCE(stock_minimo,0), COALESCE(activo,1), created_at, updated_at FROM products;
+                        DROP TABLE products;
+                        ALTER TABLE products_new RENAME TO products;",
+                    )
+                    .and_then(|_| registrar_migracion(&tx, 24));
+                match result {
+                    Ok(()) => tx.commit()?,
+                    Err(e) => {
+                        drop(tx);
+                        conn.execute_batch("PRAGMA foreign_keys=ON").ok();
+                        return Err(e);
+                    }
+                }
+                conn.execute_batch("PRAGMA foreign_keys=ON")?;
+            } else {
+                registrar_migracion(&conn, 24)?;
             }
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (24, ?1)",
-                rusqlite::params![now],
-            ).ok();
         }
 
         // Deduplicate warehouse_inventory and enforce UNIQUE(warehouse_id, product_id) - v25
         if current_version < 25 {
-            let has_index: i64 = conn
-                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_warehouse_inventory_uniq'")
-                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-                .unwrap_or(0);
-            if has_index == 0 {
-                if let Err(e) = conn.execute_batch(
-                    "UPDATE warehouse_inventory
-                     SET cantidad = (
-                         SELECT SUM(w2.cantidad) FROM warehouse_inventory w2
-                         WHERE w2.warehouse_id = warehouse_inventory.warehouse_id
-                           AND w2.product_id = warehouse_inventory.product_id
-                     )
-                     WHERE id IN (
-                         SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
-                     );
-                     DELETE FROM warehouse_inventory
-                     WHERE id NOT IN (
-                         SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
-                     );
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_inventory_uniq
-                         ON warehouse_inventory (warehouse_id, product_id);"
-                ) {
-                    eprintln!("Migración v25 warehouse_inventory UNIQUE falló: {}", e);
+            migrar_en_transaccion(&conn, |c| {
+                let has_index: i64 = c
+                    .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_warehouse_inventory_uniq'")
+                    .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))?;
+                if has_index == 0 {
+                    c.execute_batch(
+                        "UPDATE warehouse_inventory
+                         SET cantidad = (
+                             SELECT SUM(w2.cantidad) FROM warehouse_inventory w2
+                             WHERE w2.warehouse_id = warehouse_inventory.warehouse_id
+                               AND w2.product_id = warehouse_inventory.product_id
+                         )
+                         WHERE id IN (
+                             SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
+                         );
+                         DELETE FROM warehouse_inventory
+                         WHERE id NOT IN (
+                             SELECT MAX(id) FROM warehouse_inventory GROUP BY warehouse_id, product_id
+                         );
+                         CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouse_inventory_uniq
+                             ON warehouse_inventory (warehouse_id, product_id);",
+                    )?;
                 }
-            }
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (25, ?1)",
-                rusqlite::params![now],
-            ).ok();
+                registrar_migracion(c, 25)
+            })?;
         }
 
         // Indexes for business_expenses - v26
         if current_version < 26 {
-            let has_expense_idx: i64 = conn
-                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_business_expenses_fecha'")
-                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-                .unwrap_or(0);
-            if has_expense_idx == 0 {
-                if let Err(e) = conn.execute_batch(
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
                     "CREATE INDEX IF NOT EXISTS idx_business_expenses_fecha ON business_expenses(fecha);
                      CREATE INDEX IF NOT EXISTS idx_business_expenses_tipo ON business_expenses(tipo);
-                     CREATE INDEX IF NOT EXISTS idx_business_expenses_categoria ON business_expenses(categoria);"
-                ) {
-                    eprintln!("Migración v26 business_expenses indexes falló: {}", e);
-                }
-            }
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (26, ?1)",
-                rusqlite::params![now],
-            ).ok();
+                     CREATE INDEX IF NOT EXISTS idx_business_expenses_categoria ON business_expenses(categoria);",
+                )?;
+                registrar_migracion(c, 26)
+            })?;
         }
 
         // Indexes for movements (hot query paths) - v27
         if current_version < 27 {
-            let has_mov_idx: i64 = conn
-                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_movements_product_id'")
-                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-                .unwrap_or(0);
-            if has_mov_idx == 0 {
-                if let Err(e) = conn.execute_batch(
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
                     "CREATE INDEX IF NOT EXISTS idx_movements_product_id ON movements(product_id);
                      CREATE INDEX IF NOT EXISTS idx_movements_referencia_id ON movements(referencia_id);
-                     CREATE INDEX IF NOT EXISTS idx_movements_tipo ON movements(tipo);"
-                ) {
-                    eprintln!("Migración v27 movements indexes falló: {}", e);
-                }
-            }
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (27, ?1)",
-                rusqlite::params![now],
-            ).ok();
+                     CREATE INDEX IF NOT EXISTS idx_movements_tipo ON movements(tipo);",
+                )?;
+                registrar_migracion(c, 27)
+            })?;
         }
 
         // Indexes for sales (hot query paths) - v28
         if current_version < 28 {
-            let has_sales_idx: i64 = conn
-                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_sales_created_at'")
-                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-                .unwrap_or(0);
-            if has_sales_idx == 0 {
-                if let Err(e) = conn.execute_batch(
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
                     "CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
-                     CREATE INDEX IF NOT EXISTS idx_sales_estado ON sales(estado);"
-                ) {
-                    eprintln!("Migración v28 sales indexes falló: {}", e);
-                }
-            }
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (28, ?1)",
-                rusqlite::params![now],
-            ).ok();
+                     CREATE INDEX IF NOT EXISTS idx_sales_estado ON sales(estado);",
+                )?;
+                registrar_migracion(c, 28)
+            })?;
         }
 
         // Indexes for negocio_sales (hot query paths) - v29
         if current_version < 29 {
-            let has_negocio_sales_idx: i64 = conn
-                .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_negocio_sales_negocio_id'")
-                .and_then(|mut stmt| stmt.query_row([], |row| row.get::<_, i64>(0)))
-                .unwrap_or(0);
-            if has_negocio_sales_idx == 0 {
-                if let Err(e) = conn.execute_batch(
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
                     "CREATE INDEX IF NOT EXISTS idx_negocio_sales_negocio_id ON negocio_sales(negocio_id);
-                     CREATE INDEX IF NOT EXISTS idx_negocio_sales_created_at ON negocio_sales(created_at);"
-                ) {
-                    eprintln!("Migración v29 negocio_sales indexes falló: {}", e);
-                }
-            }
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (29, ?1)",
-                rusqlite::params![now],
-            ).ok();
+                     CREATE INDEX IF NOT EXISTS idx_negocio_sales_created_at ON negocio_sales(created_at);",
+                )?;
+                registrar_migracion(c, 29)
+            })?;
         }
 
         // Control de acceso por roles y usuarios - v30
@@ -1066,114 +1123,101 @@ conn.execute(
         // contraseña global legacy (app_config.password_hash), se migra como
         // PIN inicial del usuario Gerente para no perder la protección.
         if current_version < 30 {
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            let num_roles: i64 = conn
-                .query_row("SELECT COUNT(*) FROM roles", [], |row| row.get(0))
-                .unwrap_or(0);
-            if num_roles == 0 {
-                let todas: [&str; 20] = [
-                    "dashboard", "ventas", "ventas-credito", "inventario-tienda",
-                    "inventario-general", "entrantes", "almacenes", "movimientos",
-                    "historial", "almanaque", "reportes", "merma", "gastos",
-                    "menu-venta", "cadena", "negocios", "configuracion",
-                    "empleados", "distribuidores", "mi-caja",
-                ];
-                let dependiente: [&str; 3] = ["ventas", "ventas-credito", "mi-caja"];
-                let gerente_id: i64 = conn.query_row(
-                    "INSERT INTO roles (nombre, descripcion, es_sistema, created_at, updated_at)
-                     VALUES ('Gerente', 'Acceso total al sistema. No se puede eliminar ni restringir.', 1, ?1, ?1)
-                     RETURNING id",
-                    rusqlite::params![now],
-                    |row| row.get(0),
-                ).unwrap_or(0);
-                let dependiente_id: i64 = conn.query_row(
-                    "INSERT INTO roles (nombre, descripcion, es_sistema, created_at, updated_at)
-                     VALUES ('Dependiente', 'Acceso básico a ventas. Configurable por el gerente.', 0, ?1, ?1)
-                     RETURNING id",
-                    rusqlite::params![now],
-                    |row| row.get(0),
-                ).unwrap_or(0);
-                if gerente_id > 0 {
+            migrar_en_transaccion(&conn, |c| {
+                if !tiene_columna(c, "usuarios", "role_id") || !tabla_existe(c, "roles") {
+                    // Esquema ya migrado por otra instalación/versión.
+                    return registrar_migracion(c, 30);
+                }
+                let now = ahora();
+                let num_roles: i64 = c
+                    .query_row("SELECT COUNT(*) FROM roles", [], |row| row.get(0))?;
+                if num_roles == 0 {
+                    let todas: [&str; 20] = [
+                        "dashboard", "ventas", "ventas-credito", "inventario-tienda",
+                        "inventario-general", "entrantes", "almacenes", "movimientos",
+                        "historial", "almanaque", "reportes", "merma", "gastos",
+                        "menu-venta", "cadena", "negocios", "configuracion",
+                        "empleados", "distribuidores", "mi-caja",
+                    ];
+                    let dependiente: [&str; 3] = ["ventas", "ventas-credito", "mi-caja"];
+                    let gerente_id: i64 = c.query_row(
+                        "INSERT INTO roles (nombre, descripcion, es_sistema, created_at, updated_at)
+                         VALUES ('Gerente', 'Acceso total al sistema. No se puede eliminar ni restringir.', 1, ?1, ?1)
+                         RETURNING id",
+                        rusqlite::params![now],
+                        |row| row.get(0),
+                    )?;
+                    let dependiente_id: i64 = c.query_row(
+                        "INSERT INTO roles (nombre, descripcion, es_sistema, created_at, updated_at)
+                         VALUES ('Dependiente', 'Acceso básico a ventas. Configurable por el gerente.', 0, ?1, ?1)
+                         RETURNING id",
+                        rusqlite::params![now],
+                        |row| row.get(0),
+                    )?;
                     for s in todas {
-                        conn.execute(
+                        c.execute(
                             "INSERT OR IGNORE INTO role_permisos (role_id, seccion) VALUES (?1, ?2)",
                             rusqlite::params![gerente_id, s],
-                        ).ok();
+                        )?;
                     }
-                }
-                if dependiente_id > 0 {
                     for s in dependiente {
-                        conn.execute(
+                        c.execute(
                             "INSERT OR IGNORE INTO role_permisos (role_id, seccion) VALUES (?1, ?2)",
                             rusqlite::params![dependiente_id, s],
-                        ).ok();
+                        )?;
                     }
+                    let legacy_hash: Option<String> = c
+                        .query_row(
+                            "SELECT value FROM app_config WHERE key='password_hash'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    c.execute(
+                        "INSERT OR IGNORE INTO usuarios (nombre, pin_hash, role_id, activo, created_at, updated_at)
+                         VALUES ('Gerente', ?1, ?2, 1, ?3, ?3)",
+                        rusqlite::params![legacy_hash, gerente_id, now],
+                    )?;
                 }
-                if gerente_id > 0 {
-                    let legacy_hash: Option<String> = conn.query_row(
-                        "SELECT value FROM app_config WHERE key='password_hash'",
-                        [],
-                        |row| row.get(0),
-                    ).ok();
-                    match legacy_hash {
-                        Some(h) => {
-                            conn.execute(
-                                "INSERT OR IGNORE INTO usuarios (nombre, pin_hash, role_id, activo, created_at, updated_at)
-                                 VALUES ('Gerente', ?1, ?2, 1, ?3, ?3)",
-                                rusqlite::params![h, gerente_id, now],
-                            ).ok();
-                        }
-                        None => {
-                            conn.execute(
-                                "INSERT OR IGNORE INTO usuarios (nombre, pin_hash, role_id, activo, created_at, updated_at)
-                                 VALUES ('Gerente', NULL, ?1, 1, ?2, ?2)",
-                                rusqlite::params![gerente_id, now],
-                            ).ok();
-                        }
-                    }
-                }
-            }
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (30, ?1)",
-                rusqlite::params![now],
-            ).ok();
+                registrar_migracion(c, 30)
+            })?;
         }
 
         // Empleados, distribuidores e historial de compras - v31:
         // - columna business_expenses.empleado_id para vincular salarios generados
         // - normaliza el permiso legacy "mermas" a "merma" (clave del frontend)
         if current_version < 31 {
-            if let Err(e) = conn.execute(
-                "ALTER TABLE business_expenses ADD COLUMN empleado_id INTEGER REFERENCES empleados(id)",
-                [],
-            ) {
-                eprintln!("Migración v31 (empleado_id) omitida: {}", e);
-            }
-            conn.execute(
-                "UPDATE role_permisos SET seccion='merma' WHERE seccion='mermas'",
-                [],
-            ).ok();
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (31, ?1)",
-                rusqlite::params![now],
-            ).ok();
+            migrar_en_transaccion(&conn, |c| {
+                if !tiene_columna(c, "business_expenses", "empleado_id") {
+                    c.execute(
+                        "ALTER TABLE business_expenses ADD COLUMN empleado_id INTEGER REFERENCES empleados(id)",
+                        [],
+                    )?;
+                }
+                if tabla_existe(c, "role_permisos") {
+                    c.execute(
+                        "UPDATE role_permisos SET seccion='merma' WHERE seccion='mermas'",
+                        [],
+                    )?;
+                }
+                registrar_migracion(c, 31)
+            })?;
         }
 
         // Mi Caja (resumen de caja del dependiente) - v32: se otorga a los
         // roles no-sistema existentes para que aparezca sin reconfigurar.
         // El gerente puede revocarla por rol desde Control de Acceso.
         if current_version < 32 {
-            conn.execute(
-                "INSERT OR IGNORE INTO role_permisos (role_id, seccion)
-                 SELECT id, 'mi-caja' FROM roles WHERE es_sistema=0",
-                [],
-            ).ok();
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (32, ?1)",
-                rusqlite::params![now],
-            ).ok();
+            migrar_en_transaccion(&conn, |c| {
+                if tabla_existe(c, "role_permisos") {
+                    c.execute(
+                        "INSERT OR IGNORE INTO role_permisos (role_id, seccion)
+                         SELECT id, 'mi-caja' FROM roles WHERE es_sistema=0",
+                        [],
+                    )?;
+                }
+                registrar_migracion(c, 32)
+            })?;
         }
 
         // Permisos por usuario (fin de los roles) - v33:
@@ -1183,43 +1227,119 @@ conn.execute(
         //    (nadie pierde accesos)
         // 4. elimina role_permisos, la columna usuarios.role_id y roles
         if current_version < 33 {
-            conn.execute_batch(
-                "CREATE TABLE IF NOT EXISTS usuario_permisos (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
-                    seccion TEXT NOT NULL,
-                    UNIQUE(usuario_id, seccion)
-                );
-                CREATE INDEX IF NOT EXISTS idx_usuario_permisos_usuario ON usuario_permisos(usuario_id);"
-            ).ok();
-            if let Err(e) = conn.execute(
-                "ALTER TABLE usuarios ADD COLUMN es_gerente INTEGER NOT NULL DEFAULT 0",
-                [],
-            ) {
-                eprintln!("Migración v33 (es_gerente) omitida: {}", e);
-            }
-            conn.execute(
-                "UPDATE usuarios SET es_gerente=1 WHERE role_id IN (SELECT id FROM roles WHERE es_sistema=1)",
-                [],
-            ).ok();
-            conn.execute(
-                "INSERT OR IGNORE INTO usuario_permisos (usuario_id, seccion)
-                 SELECT u.id, p.seccion FROM usuarios u
-                 JOIN role_permisos p ON p.role_id = u.role_id",
-                [],
-            ).ok();
-            conn.execute("DROP TABLE IF EXISTS role_permisos", []).ok();
-            conn.execute("DROP INDEX IF EXISTS idx_usuarios_role", []).ok();
-            if let Err(e) = conn.execute("ALTER TABLE usuarios DROP COLUMN role_id", []) {
-                eprintln!("Migración v33 (drop role_id) omitida: {}", e);
-            }
-            conn.execute("DROP TABLE IF EXISTS roles", []).ok();
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (33, ?1)",
-                rusqlite::params![now],
-            ).ok();
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS usuario_permisos (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+                        seccion TEXT NOT NULL,
+                        UNIQUE(usuario_id, seccion)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_usuario_permisos_usuario ON usuario_permisos(usuario_id);",
+                )?;
+                if !tiene_columna(c, "usuarios", "es_gerente") {
+                    c.execute(
+                        "ALTER TABLE usuarios ADD COLUMN es_gerente INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )?;
+                }
+                if tiene_columna(c, "usuarios", "role_id") && tabla_existe(c, "roles") {
+                    c.execute(
+                        "UPDATE usuarios SET es_gerente=1 WHERE role_id IN (SELECT id FROM roles WHERE es_sistema=1)",
+                        [],
+                    )?;
+                    if tabla_existe(c, "role_permisos") {
+                        c.execute(
+                            "INSERT OR IGNORE INTO usuario_permisos (usuario_id, seccion)
+                             SELECT u.id, p.seccion FROM usuarios u
+                             JOIN role_permisos p ON p.role_id = u.role_id",
+                            [],
+                        )?;
+                    }
+                }
+                c.execute("DROP TABLE IF EXISTS role_permisos", [])?;
+                c.execute("DROP INDEX IF EXISTS idx_usuarios_role", [])?;
+                if tiene_columna(c, "usuarios", "role_id") {
+                    c.execute("ALTER TABLE usuarios DROP COLUMN role_id", [])?;
+                }
+                c.execute("DROP TABLE IF EXISTS roles", [])?;
+                registrar_migracion(c, 33)
+            })?;
         }
+
+        // Wifi imports debe borrarse en cascada con su venta - v34.
+        // Sin esto, limpiar el historial falla y deja ventas sin detalle.
+        if current_version < 34 {
+            let definicion: Option<String> = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='wifi_imports'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match definicion {
+                None => {
+                    conn.execute_batch(
+                        "CREATE TABLE wifi_imports (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            origen TEXT NOT NULL,
+                            folio TEXT NOT NULL,
+                            sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+                            created_at TEXT NOT NULL,
+                            UNIQUE(origen, folio)
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_wifi_imports_sale ON wifi_imports(sale_id);",
+                    )?;
+                    registrar_migracion(&conn, 34)?;
+                }
+                Some(sql) if sql.to_uppercase().contains("ON DELETE CASCADE") => {
+                    conn.execute(
+                        "CREATE INDEX IF NOT EXISTS idx_wifi_imports_sale ON wifi_imports(sale_id)",
+                        [],
+                    )?;
+                    registrar_migracion(&conn, 34)?;
+                }
+                Some(_) => {
+                    // SQLite no permite cambiar una FK con ALTER TABLE: se
+                    // recrea la tabla conservando todos los datos.
+                    conn.execute_batch("PRAGMA foreign_keys=OFF")?;
+                    let tx = match conn.unchecked_transaction() {
+                        Ok(tx) => tx,
+                        Err(e) => {
+                            conn.execute_batch("PRAGMA foreign_keys=ON").ok();
+                            return Err(e);
+                        }
+                    };
+                    let result = tx
+                        .execute_batch(
+                            "CREATE TABLE wifi_imports_new (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                origen TEXT NOT NULL,
+                                folio TEXT NOT NULL,
+                                sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+                                created_at TEXT NOT NULL,
+                                UNIQUE(origen, folio)
+                            );
+                            INSERT INTO wifi_imports_new (id, origen, folio, sale_id, created_at)
+                                SELECT id, origen, folio, sale_id, created_at FROM wifi_imports;
+                            DROP TABLE wifi_imports;
+                            ALTER TABLE wifi_imports_new RENAME TO wifi_imports;
+                            CREATE INDEX IF NOT EXISTS idx_wifi_imports_sale ON wifi_imports(sale_id);",
+                        )
+                        .and_then(|_| registrar_migracion(&tx, 34));
+                    match result {
+                        Ok(()) => tx.commit()?,
+                        Err(e) => {
+                            drop(tx);
+                            conn.execute_batch("PRAGMA foreign_keys=ON").ok();
+                            return Err(e);
+                        }
+                    }
+                    conn.execute_batch("PRAGMA foreign_keys=ON")?;
+                }
+            }
+        }
+
 Ok(())
     }
 

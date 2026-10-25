@@ -7,16 +7,17 @@ import {
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2, parseNum, a2 } from "../utils/numbers";
+import { fechaLocal, primerDiaMesLocal } from "../utils/date";
 import {
   Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog,
   Table, TableHeader, TableBody, TableRow, Th, Td, KpiCard,
 } from "../components/ui";
 
 function inicioMes() {
-  return new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split("T")[0];
+  return primerDiaMesLocal();
 }
 function hoy() {
-  return new Date().toISOString().split("T")[0];
+  return fechaLocal();
 }
 
 function DistribuidorModal({ abierto, onCerrar, onGuardado, editando }) {

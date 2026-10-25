@@ -241,7 +241,9 @@ export default function Almacenes() {
       descripcion: item.descripcion || "",
       categoria: item.categoria || "",
       precio_unitario: String(item.precio_unitario),
-      cantidad_general: String(item.cantidad),
+      // El stock del almacén no se edita aquí: se envía el stock general
+      // del producto para que editar_producto no lo sobrescriba.
+      cantidad_general: String(item.cantidad_general ?? item.cantidad ?? 0),
       unidad_medida: item.unidad_medida,
       stock_minimo: String(item.stock_minimo || ""),
     });

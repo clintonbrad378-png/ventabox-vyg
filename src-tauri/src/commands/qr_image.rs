@@ -33,6 +33,17 @@ pub fn save_qr_image(app: AppHandle, db: State<Database>, source_path: String) -
     let filename = format!("qr_image.{}", ext);
     let dest = qr_dir.join(&filename);
 
+    // Eliminar versiones anteriores con otra extensión: si no, get_qr_image
+    // podía devolver la imagen vieja y el usuario seguía viendo el QR anterior.
+    if let Ok(entries) = fs::read_dir(&qr_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.file_stem().and_then(|s| s.to_str()) == Some("qr_image") && path != dest {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
     fs::copy(&source, &dest)
         .map_err(|e| format!("No se pudo copiar la imagen: {}", e))?;
 
@@ -48,20 +59,40 @@ pub fn save_qr_image(app: AppHandle, db: State<Database>, source_path: String) -
 }
 
 #[tauri::command]
-pub fn get_qr_image(app: AppHandle) -> Result<Option<String>, String> {
+pub fn get_qr_image(app: AppHandle, db: State<Database>) -> Result<Option<String>, String> {
     let qr_dir = get_qr_dir(&app)?;
 
-    let entries = fs::read_dir(&qr_dir).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if let Some(name) = path.file_stem() {
-            if name == "qr_image" {
-                return Ok(Some(path.to_string_lossy().to_string()));
-            }
+    // La ruta guardada manda. Solo si no existe se busca la imagen más
+    // reciente (no la primera que devuelva el sistema de archivos).
+    let guardada: Option<String> = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT value FROM app_config WHERE key='qr_image_path'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()
+    };
+    if let Some(path) = guardada {
+        if PathBuf::from(&path).is_file() {
+            return Ok(Some(path));
         }
     }
 
-    Ok(None)
+    let mut candidatas: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let entries = fs::read_dir(&qr_dir).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_stem().and_then(|s| s.to_str()) == Some("qr_image") {
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(modificado) = meta.modified() {
+                    candidatas.push((modificado, path));
+                }
+            }
+        }
+    }
+    candidatas.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(candidatas.first().map(|(_, p)| p.to_string_lossy().to_string()))
 }
 
 #[tauri::command]

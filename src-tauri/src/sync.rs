@@ -34,6 +34,35 @@ const UPSERT_TABLES: [&str; 7] = [
 /// Tablas pequeñas que se reemplazan completas para reflejar borrados locales.
 const REPLACE_TABLES: [&str; 2] = ["store_inventory", "warehouse_inventory"];
 
+/// Tablas cuyos borrados locales se propagan a la nube por clave concreta.
+/// Nunca se reemplaza la tabla completa de ventas: eso borraría las ventas
+/// registradas por otros equipos.
+const TABLAS_CON_TOMBSTONE: [&str; 5] =
+    ["sale_items", "sales", "movements", "waste", "day_closures"];
+
+/// Registra un borrado local para que el próximo sync lo elimine también en
+/// Supabase. Es idempotente: si ya había un tombstone para esa fila, se
+/// conserva el original.
+pub fn registrar_tombstone(conn: &Connection, tabla: &str, clave: &str) -> Result<(), String> {
+    if !TABLAS_CON_TOMBSTONE.contains(&tabla) {
+        return Err(format!("Tabla no válida para tombstone: {}", tabla));
+    }
+    let clave = clave.trim();
+    if clave.is_empty() {
+        return Err("La clave del tombstone no puede estar vacía".to_string());
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at) VALUES (?1, ?2, ?3)",
+        params![tabla, clave, chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn registrar_tombstone_id(conn: &Connection, tabla: &str, id: i64) -> Result<(), String> {
+    registrar_tombstone(conn, tabla, &id.to_string())
+}
+
 #[derive(Debug, Clone)]
 pub struct SyncConfig {
     pub url: String,
@@ -209,6 +238,13 @@ impl SyncManager {
             }
         }
 
+        // Después de subir los datos, aplicar los borrados locales. Se hace al
+        // final para que un upsert no vuelva a crear una fila ya eliminada.
+        match self.procesar_tombstones(&conn, &api) {
+            Ok(n) => total_rows += n as u64,
+            Err(e) => errored.push(format!("borrados: {}", e)),
+        }
+
         let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         if errored.is_empty() {
             let _ = api.push_sync_marker(&now);
@@ -220,6 +256,72 @@ impl SyncManager {
             synced_rows: total_rows,
             last_ok: errored.is_empty(),
         }
+    }
+
+    /// Aplica a la nube los borrados locales registrados en `sync_tombstones`.
+    /// Procesa por tablas en orden hijo -> padre y elimina cada tombstone solo
+    /// cuando Supabase confirmó el DELETE (si falla, se reintenta al próximo sync).
+    fn procesar_tombstones(&self, conn: &Connection, api: &SupabaseApi) -> Result<usize, String> {
+        let mut borrados = 0usize;
+        for tabla in TABLAS_CON_TOMBSTONE {
+            loop {
+                let claves: Vec<String> = {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT clave FROM sync_tombstones WHERE tabla=?1 ORDER BY created_at, clave LIMIT 500",
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map(params![tabla], |row| row.get::<_, String>(0))
+                        .map_err(|e| e.to_string())?;
+                    rows.filter_map(|r| r.ok()).collect()
+                };
+                if claves.is_empty() {
+                    break;
+                }
+
+                let filtro = if tabla == "day_closures" {
+                    // Solo fechas AAAA-MM-DD: evita inyectar texto en la URL.
+                    let validas: Vec<&str> = claves
+                        .iter()
+                        .map(|c| c.as_str())
+                        .filter(|c| chrono::NaiveDate::parse_from_str(c, "%Y-%m-%d").is_ok())
+                        .collect();
+                    if validas.is_empty() {
+                        Self::olvidar_tombstones(conn, tabla, &claves)?;
+                        continue;
+                    }
+                    format!("?fecha=in.({})", validas.join(","))
+                } else {
+                    let ids: Vec<String> = claves
+                        .iter()
+                        .filter_map(|c| c.parse::<i64>().ok().map(|i| i.to_string()))
+                        .collect();
+                    if ids.is_empty() {
+                        Self::olvidar_tombstones(conn, tabla, &claves)?;
+                        continue;
+                    }
+                    format!("?id=in.({})", ids.join(","))
+                };
+
+                borrados += api.delete_all(tabla, &filtro)?;
+                Self::olvidar_tombstones(conn, tabla, &claves)?;
+            }
+        }
+        Ok(borrados)
+    }
+
+    fn olvidar_tombstones(conn: &Connection, tabla: &str, claves: &[String]) -> Result<(), String> {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        for clave in claves {
+            tx.execute(
+                "DELETE FROM sync_tombstones WHERE tabla=?1 AND clave=?2",
+                params![tabla, clave],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     fn pull_table(&self, conn: &Connection, table: &str) -> Result<Vec<Value>, String> {
@@ -264,7 +366,11 @@ impl SyncManager {
     /// toca la local, así la siguiente sincronización no vuelve a subir el
     /// historial. Productos e inventarios no se tocan.
     pub fn limpiar_historial(&self, desde: &str, hasta: &str) -> Result<String, String> {
-        if hasta <= desde {
+        let desde_fecha = chrono::NaiveDate::parse_from_str(desde, "%Y-%m-%d")
+            .map_err(|_| "La fecha inicial debe tener formato AAAA-MM-DD".to_string())?;
+        let hasta_fecha = chrono::NaiveDate::parse_from_str(hasta, "%Y-%m-%d")
+            .map_err(|_| "La fecha final debe tener formato AAAA-MM-DD".to_string())?;
+        if hasta_fecha <= desde_fecha {
             return Err("El rango de fechas no es válido".to_string());
         }
         let cfg = self.config();
@@ -276,9 +382,16 @@ impl SyncManager {
         let filtro_fecha = format!("?created_at=gte.{}&created_at=lt.{}", desde, hasta);
 
         // Los detalles de venta se borran primero (por sale_id del rango),
-        // antes de borrar las ventas en sí.
+        // antes de borrar las ventas en sí. La query de ids debe llevar `?`
+        // y `&`: antes se concatenaba mal y la limpieza fallaba siempre.
         let mut nube_total = 0usize;
-        let sale_ids = api.select_ids("sales", &format!("?select=id{}", &filtro_fecha[1..]))?;
+        let sale_ids = api.select_ids(
+            "sales",
+            &format!(
+                "?select=id&created_at=gte.{}&created_at=lt.{}&order=id.asc",
+                desde, hasta
+            ),
+        )?;
         for chunk in sale_ids.chunks(500) {
             let inlist = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
             nube_total += api.delete_all("sale_items", &format!("?sale_id=in.({})", inlist))?;
@@ -318,36 +431,51 @@ fn borrar_historial_local(
         conn.execute(sql, params![desde, hasta]).map_err(|e| e.to_string())
     }
 
-    let items = del(
-        conn,
+    if hasta <= desde {
+        return Ok((0, 0, 0, 0, 0, 0));
+    }
+
+    // Todo o nada: si falla el borrado de ventas (por ejemplo, una FK sin
+    // cascada), no deben quedar ventas sin sus items.
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // wifi_imports se borra explícitamente para bases anteriores a v34; en
+    // las nuevas también cae por ON DELETE CASCADE.
+    let wifi = del(
+        &tx,
+        "DELETE FROM wifi_imports WHERE sale_id IN (SELECT id FROM sales WHERE created_at >= ?1 AND created_at < ?2)",
+        desde, hasta,
+    )?;
+    let items = wifi + del(
+        &tx,
         "DELETE FROM sale_items WHERE sale_id IN (SELECT id FROM sales WHERE created_at >= ?1 AND created_at < ?2)",
         desde, hasta,
     )?;
     let sales = del(
-        conn,
+        &tx,
         "DELETE FROM sales WHERE created_at >= ?1 AND created_at < ?2",
         desde, hasta,
     )?;
     let movements = del(
-        conn,
+        &tx,
         "DELETE FROM movements WHERE created_at >= ?1 AND created_at < ?2",
         desde, hasta,
     )?;
     let waste = del(
-        conn,
+        &tx,
         "DELETE FROM waste WHERE created_at >= ?1 AND created_at < ?2",
         desde, hasta,
     )?;
     let expenses = del(
-        conn,
+        &tx,
         "DELETE FROM business_expenses WHERE created_at >= ?1 AND created_at < ?2",
         desde, hasta,
     )?;
     let closures = del(
-        conn,
+        &tx,
         "DELETE FROM day_closures WHERE fecha >= ?1 AND fecha < ?2",
         desde, hasta,
     )?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok((items, sales, movements, waste, expenses, closures))
 }
 
@@ -495,34 +623,20 @@ impl SupabaseApi {
     fn replace(&self, table: &str, rows: &[Value]) -> Result<(), String> {
         self.upsert(table, rows.to_vec())?;
 
-        let ids: Vec<String> = rows
+        let local: std::collections::HashSet<i64> = rows
             .iter()
             .filter_map(|r| r.get("id").and_then(|v| v.as_i64()))
-            .map(|i| i.to_string())
             .collect();
 
-        if ids.is_empty() {
-            let del_url = format!("{}/rest/v1/{}?id=gte.0", self.base, table);
-            let resp = Self::agent()
-                .delete(&del_url)
-                .set("apikey", &self.service_key)
-                .set("Authorization", &format!("Bearer {}", self.service_key))
-                .set("Prefer", "return=minimal")
-                .call()
-                .map_err(|e| format!("HTTP {}", e))?;
-            if !(200..300).contains(&resp.status()) {
-                return Err(format!("delete status {}", resp.status()));
-            }
-            return Ok(());
-        }
-
-        for chunk in ids.chunks(500) {
-            let del_url = format!(
-                "{}/rest/v1/{}?id=not.in.({})",
-                self.base,
-                table,
-                chunk.join(",")
-            );
+        // Antes se hacía `id=not.in.(chunk)` por cada bloque de 500: con más
+        // de 500 filas, cada DELETE borraba las filas de los otros bloques y
+        // solo sobrevivía el último. Ahora se calcula la diferencia real
+        // (ids remotos que ya no están locales) y se borra solo esa lista.
+        let remotos = self.select_ids(table, "?select=id")?;
+        let sobran: Vec<i64> = remotos.into_iter().filter(|id| !local.contains(id)).collect();
+        for chunk in sobran.chunks(500) {
+            let inlist = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            let del_url = format!("{}/rest/v1/{}?id=in.({})", self.base, table, inlist);
             let resp = Self::agent()
                 .delete(&del_url)
                 .set("apikey", &self.service_key)
@@ -574,6 +688,14 @@ impl SupabaseApi {
     fn select_ids(&self, tabla: &str, query: &str) -> Result<Vec<i64>, String> {
         let mut ids = Vec::new();
         let mut offset = 0usize;
+        // Sin ORDER BY, PostgREST/SQLite no garantiza el mismo orden entre
+        // páginas y la paginación por offset puede duplicar u omitir ids.
+        let query = if query.to_lowercase().contains("order=") {
+            query.to_string()
+        } else {
+            let sep = if query.contains('?') { '&' } else { '?' };
+            format!("{}{}order=id.asc", query, sep)
+        };
         loop {
             let url = format!("{}/rest/v1/{}{}", self.base, tabla, query);
             let resp = Self::agent()
@@ -583,17 +705,22 @@ impl SupabaseApi {
                 .set("Range", &format!("{}-{}", offset, offset + 999))
                 .call()
                 .map_err(|e| format!("HTTP {}", e))?;
-            if !(200..300).contains(&resp.status()) {
-                return Err(format!("status {}", resp.status()));
+            let status = resp.status();
+            if !(200..300).contains(&status) {
+                return Err(format!("status {}", status));
             }
-            let body = resp.into_string().unwrap_or_default();
-            let rows: Vec<Value> = serde_json::from_str(&body).unwrap_or_default();
+            let body = resp
+                .into_string()
+                .map_err(|e| format!("No se pudo leer la respuesta: {}", e))?;
+            let rows: Vec<Value> = serde_json::from_str(&body)
+                .map_err(|e| format!("Respuesta JSON inválida: {}", e))?;
             if rows.is_empty() {
                 break;
             }
+            let n = rows.len();
             ids.extend(rows.iter().filter_map(|r| r.get("id").and_then(|v| v.as_i64())));
-            offset += rows.len();
-            if rows.len() < 1000 {
+            offset += n;
+            if n < 1000 {
                 break;
             }
         }
@@ -662,6 +789,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE sales (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE sale_items (id INTEGER PRIMARY KEY, sale_id INTEGER);\
+             CREATE TABLE wifi_imports (id INTEGER PRIMARY KEY, sale_id INTEGER);\
              CREATE TABLE movements (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE business_expenses (id INTEGER PRIMARY KEY, created_at TEXT);\
@@ -691,6 +819,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE sales (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE sale_items (id INTEGER PRIMARY KEY, sale_id INTEGER);\
+             CREATE TABLE wifi_imports (id INTEGER PRIMARY KEY, sale_id INTEGER);\
              CREATE TABLE movements (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE business_expenses (id INTEGER PRIMARY KEY, created_at TEXT);\

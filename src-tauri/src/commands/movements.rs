@@ -243,10 +243,7 @@ fn deshacer_entrada(
                 "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
                 rusqlite::params![cantidad, now, product_id],
             ).map_err(|e| e.to_string())?;
-            conn.execute(
-                "DELETE FROM store_inventory WHERE product_id=?1 AND cantidad <= 0",
-                rusqlite::params![product_id],
-            ).map_err(|e| e.to_string())?;
+            // Se conserva la fila en 0 para no perder sus metadatos.
         }
         _ => {
             let wid = warehouse_id.ok_or("No se pudo determinar el almacén de esta entrada")?;
@@ -254,10 +251,7 @@ fn deshacer_entrada(
                 "UPDATE warehouse_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE warehouse_id=?3 AND product_id=?4",
                 rusqlite::params![cantidad, now, wid, product_id],
             ).map_err(|e| e.to_string())?;
-            conn.execute(
-                "DELETE FROM warehouse_inventory WHERE warehouse_id=?1 AND product_id=?2 AND cantidad <= 0",
-                rusqlite::params![wid, product_id],
-            ).map_err(|e| e.to_string())?;
+            // Se conserva la fila en 0 para no perder sus metadatos.
         }
     }
 

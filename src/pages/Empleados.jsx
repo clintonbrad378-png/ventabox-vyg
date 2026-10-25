@@ -4,6 +4,7 @@ import { Users, Plus, RefreshCw, Pencil, Trash2, Banknote, CalendarDays, Store }
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
+import { fechaLocal, mesLocal } from "../utils/date";
 import {
   Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog,
   Table, TableHeader, TableBody, TableRow, Th, Td, KpiCard,
@@ -16,7 +17,7 @@ const FRECUENCIAS = [
 ];
 
 function mesActual() {
-  return new Date().toISOString().split("T")[0].slice(0, 7);
+  return mesLocal();
 }
 
 function rangoMes(mes) {
@@ -42,7 +43,7 @@ function EmpleadoModal({ abierto, onCerrar, onGuardado, editando, negocios }) {
       setPuesto(editando?.puesto || "");
       setSalario(editando ? String(editando.salario) : "");
       setFrecuencia(editando?.frecuencia || "monthly");
-      setFechaIngreso(editando?.fecha_ingreso || new Date().toISOString().split("T")[0]);
+      setFechaIngreso(editando?.fecha_ingreso || fechaLocal());
       setNegocioId(editando?.negocio_id ? String(editando.negocio_id) : "");
     }
   }, [abierto, editando]);

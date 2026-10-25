@@ -64,30 +64,26 @@ pub fn get_ponderar_costo(db: State<Database>) -> Result<PonderacionConfig, Stri
 #[tauri::command]
 pub fn set_ponderar_costo(db: State<Database>, activa: bool, modo: String) -> Result<(), String> {
     db.licencia.validar()?;
-    if activa && modo != MODO_SIMPLE && modo != MODO_PONDERADO {
+    let modo = modo.trim();
+    if modo != MODO_SIMPLE && modo != MODO_PONDERADO {
         return Err(
             "Modo inválido. Debe ser 'simple' o 'ponderado'".to_string(),
         );
     }
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let estado = if activa { "true" } else { "false" };
-    conn.execute(
+    tx.execute(
         "INSERT OR REPLACE INTO app_config (key, value) VALUES ('ponderar_costo', ?1)",
         rusqlite::params![estado],
     )
     .map_err(|e| e.to_string())?;
-    conn.execute(
+    tx.execute(
         "INSERT OR REPLACE INTO app_config (key, value) VALUES ('ponderar_costo_modo', ?1)",
-        rusqlite::params![get_modo(&conn)], // conserva el modo válido actual
+        rusqlite::params![modo],
     )
     .map_err(|e| e.to_string())?;
-    if modo == MODO_SIMPLE || modo == MODO_PONDERADO {
-        conn.execute(
-            "UPDATE app_config SET value=?1 WHERE key='ponderar_costo_modo'",
-            rusqlite::params![modo],
-        )
-        .map_err(|e| e.to_string())?;
-    }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -102,8 +98,8 @@ pub fn registrar_observacion_costo(
     cantidad: f64,
     now: &str,
 ) -> Result<(), String> {
-    if !(precio.is_finite()) || precio < 0.0 {
-        return Ok(()); // costo vacío/nulo: no se observa
+    if !(precio.is_finite()) || precio <= 0.0 {
+        return Ok(()); // costo vacío/nulo/cero: no se observa
     }
     let cantidad = if cantidad.is_finite() && cantidad > 0.0 { cantidad } else { 1.0 };
     conn.execute(
@@ -118,27 +114,30 @@ pub fn registrar_observacion_costo(
 /// Devuelve `None` si no hay observaciones para el producto.
 pub fn costo_promedio(conn: &rusqlite::Connection, product_id: i64) -> Result<Option<f64>, String> {
     let modo = get_modo(conn);
-    let ponderado = modo == MODO_PONDERADO;
-    let (suma, total_cant): (f64, f64) = if ponderado {
-        conn.query_row(
+    if modo == MODO_PONDERADO {
+        let (suma, total_cant): (f64, f64) = conn.query_row(
             "SELECT COALESCE(SUM(precio*cantidad), 0), COALESCE(SUM(cantidad), 0)
-             FROM price_history WHERE product_id=?1",
+             FROM price_history WHERE product_id=?1 AND precio > 0",
             rusqlite::params![product_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        if total_cant <= 0.0 {
+            return Ok(None);
+        }
+        Ok(Some(r2(suma / total_cant)))
     } else {
-        conn.query_row(
-            "SELECT COALESCE(AVG(precio), 0), 1.0 FROM price_history WHERE product_id=?1",
+        let (promedio, observaciones): (f64, i64) = conn.query_row(
+            "SELECT COALESCE(AVG(precio), 0), COUNT(*) FROM price_history WHERE product_id=?1 AND precio > 0",
             rusqlite::params![product_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .map_err(|e| e.to_string())?
-    };
-    if total_cant <= 0.0 {
-        return Ok(None);
+        .map_err(|e| e.to_string())?;
+        if observaciones == 0 {
+            return Ok(None);
+        }
+        Ok(Some(r2(promedio)))
     }
-    Ok(Some(r2(suma / total_cant)))
 }
 
 /// Si la ponderación está activada recalcula el costo del producto a partir
@@ -217,11 +216,18 @@ pub fn recalcular_costos_ponderados(db: State<Database>) -> Result<RecalcularRes
     db.licencia.validar()?;
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
+        if !ponderacion_activa(conn) {
+            return Err(
+                "La ponderación está desactivada. Actívala antes de recalcular los costos."
+                    .to_string(),
+            );
+        }
         let ids: Vec<i64> = {
             let mut stmt = conn
                 .prepare(
                     "SELECT DISTINCT h.product_id FROM price_history h
-                     JOIN products p ON p.id = h.product_id AND p.activo = 1",
+                     JOIN products p ON p.id = h.product_id AND p.activo = 1
+                     WHERE h.precio > 0",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
@@ -271,7 +277,7 @@ pub fn historial_costos(db: State<Database>, input: HistorialInput) -> Result<Ve
     let mut stmt = conn
         .prepare(
             "SELECT precio, cantidad, created_at FROM price_history
-             WHERE product_id=?1 ORDER BY id DESC LIMIT 50",
+             WHERE product_id=?1 AND precio > 0 ORDER BY id DESC LIMIT 50",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
