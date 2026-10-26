@@ -23,7 +23,10 @@
 //! el teléfono primero empuja sus ventas pendientes (para que la computadora
 //! descunte ese stock) y después descarga `/api/catalogo` y lo aplica en una
 //! transacción: crea lo que falte, actualiza precios/datos, ajusta la cantidad
-//! de tienda a la de la computadora y desactiva los productos eliminados.
+//! de tienda a la de la computadora y desactiva los productos que no aparecen
+//! en el catálogo de la computadora (eliminados por el gerente o que solo
+//! existían en el teléfono): tras sincronizar, ambos comparten la misma base
+//! de productos y esta es la que vive en la computadora.
 //! Los movimientos de ajuste quedan registrados en `movements` con la marca
 //! "sincronización WiFi" para trazabilidad.
 //!
@@ -150,10 +153,7 @@ impl LanServerState {
     }
 
     fn listar_dispositivos(&self) -> Vec<DispositivoVisto> {
-        let guard = self
-            .dispositivos
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = self.dispositivos.lock().unwrap_or_else(|e| e.into_inner());
         let mut lista: Vec<DispositivoVisto> = guard.values().cloned().collect();
         for d in &mut lista {
             d.primera = false;
@@ -247,7 +247,11 @@ fn ips_locales() -> Vec<String> {
         ]
         .iter()
         .any(|prefijo| ip.starts_with(*prefijo));
-        if hotspot { 0 } else { 1 }
+        if hotspot {
+            0
+        } else {
+            1
+        }
     });
     ips
 }
@@ -288,10 +292,7 @@ pub fn lan_servidor_iniciar(
     let listener = TcpListener::bind(("0.0.0.0", PUERTO_PREFERIDO))
         .or_else(|_| TcpListener::bind(("0.0.0.0", 0)))
         .map_err(|e| format!("No se pudo abrir el puerto de transferencia: {}", e))?;
-    let puerto = listener
-        .local_addr()
-        .map_err(|e| e.to_string())?
-        .port();
+    let puerto = listener.local_addr().map_err(|e| e.to_string())?.port();
 
     let detener = Arc::new(AtomicBool::new(false));
     let app_para_conexiones = app.clone();
@@ -331,7 +332,12 @@ pub fn lan_servidor_detener(state: State<LanServerState>) -> Result<(), String> 
 /// Bucle de aceptación no bloqueante: observar `detener` permite cerrar el
 /// servidor de forma portable (Linux, Windows, Android) sin depender del
 /// comportamiento de accept tras cerrar el socket.
-fn atender_conexiones(app: AppHandle, listener: TcpListener, pin: String, detener: Arc<AtomicBool>) {
+fn atender_conexiones(
+    app: AppHandle,
+    listener: TcpListener,
+    pin: String,
+    detener: Arc<AtomicBool>,
+) {
     listener
         .set_nonblocking(true)
         .expect("no blocking listener");
@@ -384,7 +390,12 @@ fn registrar_visita(app: &AppHandle, id: Option<&str>, nombre: Option<&str>, ip:
     }
 }
 
-fn responder_descubrimiento(app: AppHandle, puerto_tcp: u16, pin: String, detener: Arc<AtomicBool>) {
+fn responder_descubrimiento(
+    app: AppHandle,
+    puerto_tcp: u16,
+    pin: String,
+    detener: Arc<AtomicBool>,
+) {
     let Ok(socket) = UdpSocket::bind(("0.0.0.0", PUERTO_DISCOVERY)) else {
         return;
     };
@@ -519,7 +530,14 @@ fn leer_peticion(mut stream: &TcpStream) -> Result<Peticion, String> {
     }
     let body = buffer[inicio_body..inicio_body + content_length].to_vec();
 
-    Ok(Peticion { metodo, ruta, pin, device, nombre, body })
+    Ok(Peticion {
+        metodo,
+        ruta,
+        pin,
+        device,
+        nombre,
+        body,
+    })
 }
 
 fn responder(mut stream: &TcpStream, status: u16, cuerpo: &Value) {
@@ -548,12 +566,21 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
     let resultado = (|| -> Result<(), String> {
         let peticion = leer_peticion(&stream)?;
         if peticion.pin.as_deref().unwrap_or("") != pin {
-            responder(&stream, 401, &json!({"ok": false, "error": "PIN incorrecto"}));
+            responder(
+                &stream,
+                401,
+                &json!({"ok": false, "error": "PIN incorrecto"}),
+            );
             return Ok(());
         }
         match (peticion.metodo.as_str(), peticion.ruta.as_str()) {
             ("POST", "/api/ping") => {
-                registrar_visita(&app, peticion.device.as_deref(), peticion.nombre.as_deref(), peer_ip.clone());
+                registrar_visita(
+                    &app,
+                    peticion.device.as_deref(),
+                    peticion.nombre.as_deref(),
+                    peer_ip.clone(),
+                );
                 let negocio: String = {
                     let db = app.state::<Database>();
                     let conn = db.conn.lock().map_err(|e| e.to_string())?;
@@ -583,7 +610,11 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
                 let nombre_lote = lote.dispositivo.clone().unwrap_or_default();
                 registrar_visita(
                     &app,
-                    Some(if id_lote.trim().is_empty() { "sin-id" } else { id_lote.as_str() }),
+                    Some(if id_lote.trim().is_empty() {
+                        "sin-id"
+                    } else {
+                        id_lote.as_str()
+                    }),
                     Some(nombre_lote.as_str()),
                     peer_ip.clone(),
                 );
@@ -601,7 +632,12 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
             // El teléfono pide la fotografía completa del inventario/config de
             // la computadora para sincronizar los cambios que hizo el gerente.
             ("POST", "/api/catalogo") => {
-                registrar_visita(&app, peticion.device.as_deref(), peticion.nombre.as_deref(), peer_ip.clone());
+                registrar_visita(
+                    &app,
+                    peticion.device.as_deref(),
+                    peticion.nombre.as_deref(),
+                    peer_ip.clone(),
+                );
                 let catalogo = construir_catalogo(&app)?;
                 responder(&stream, 200, &catalogo);
                 Ok(())
@@ -681,7 +717,8 @@ fn procesar_lote(app: &AppHandle, lote: &LoteWifi) -> Vec<ResultadoVenta> {
 
     let mut resultados = Vec::with_capacity(lote.ventas.len());
     for venta in &lote.ventas {
-        let resultado = db.with_transaction(|conn| importar_venta(conn, &origen, &dispositivo, venta));
+        let resultado =
+            db.with_transaction(|conn| importar_venta(conn, &origen, &dispositivo, venta));
         match resultado {
             Ok((id, ya, aviso)) => resultados.push(ResultadoVenta {
                 folio: venta.folio.clone(),
@@ -701,6 +738,29 @@ fn procesar_lote(app: &AppHandle, lote: &LoteWifi) -> Vec<ResultadoVenta> {
             }),
         }
     }
+
+    // Aviso a la interfaz local: llegó una actualización de ventas por WiFi y
+    // el inventario/la caja ya cambiaron, así que las secciones abiertas (punto
+    // de venta, caja, historial…) pueden refrescarse al instante sin esperar a
+    // que el usuario cambie de sección y vuelva.
+    let fallidas = resultados.iter().filter(|r| !r.ok).count();
+    let nuevas = resultados
+        .iter()
+        .filter(|r| r.ok && !r.ya_importada)
+        .count();
+    let ya_importadas = resultados.iter().filter(|r| r.ok && r.ya_importada).count();
+    if nuevas > 0 || ya_importadas > 0 || fallidas > 0 {
+        emitir(
+            app,
+            "lan-ventas-recibidas",
+            json!({
+                "nuevas": nuevas,
+                "ya_importadas": ya_importadas,
+                "fallidas": fallidas,
+            }),
+        );
+    }
+
     resultados
 }
 
@@ -807,7 +867,9 @@ fn importar_venta(
                 )
                 .map_err(|e| e.to_string())?;
                 let id = conn.last_insert_rowid();
-                crate::commands::pricing::registrar_observacion_costo(conn, id, costo_item, cantidad, &now)?;
+                crate::commands::pricing::registrar_observacion_costo(
+                    conn, id, costo_item, cantidad, &now,
+                )?;
                 conn.execute(
                     "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
                      VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
@@ -823,7 +885,10 @@ fn importar_venta(
                 (
                     id,
                     costo_item,
-                    Some(format!("Producto '{}' creado (no existía)", nombre_normalizado)),
+                    Some(format!(
+                        "Producto '{}' creado (no existía)",
+                        nombre_normalizado
+                    )),
                 )
             }
         };
@@ -870,7 +935,14 @@ fn importar_venta(
             // La fila se conserva en 0 para no perder precio/mínimo/unidad.
         }
 
-        filas.push((product_id, nombre, cantidad, precio_venta, precio_costo, aviso));
+        filas.push((
+            product_id,
+            nombre,
+            cantidad,
+            precio_venta,
+            precio_costo,
+            aviso,
+        ));
     }
 
     // Totales (recalculados aquí para que computadora y teléfono coincidan).
@@ -969,7 +1041,11 @@ fn importar_venta(
     )
     .map_err(|e| e.to_string())?;
 
-    let aviso = if avisos.is_empty() { None } else { Some(avisos.join("; ")) };
+    let aviso = if avisos.is_empty() {
+        None
+    } else {
+        Some(avisos.join("; "))
+    };
     Ok((sale_id, false, aviso))
 }
 
@@ -1087,20 +1163,18 @@ fn http_post_json(
     for (k, v) in extras {
         peticion = peticion.set(k, v);
     }
-    let response = peticion
-        .send_json(body.clone())
-        .map_err(|e| match e {
-            ureq::Error::Status(code, resp) => {
-                let cuerpo = resp.into_string().unwrap_or_default();
-                if let Ok(v) = serde_json::from_str::<Value>(&cuerpo) {
-                    if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-                        return format!("El servidor respondió {} : {}", code, err);
-                    }
+    let response = peticion.send_json(body.clone()).map_err(|e| match e {
+        ureq::Error::Status(code, resp) => {
+            let cuerpo = resp.into_string().unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<Value>(&cuerpo) {
+                if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
+                    return format!("El servidor respondió {} : {}", code, err);
                 }
-                format!("El servidor respondió con error {}", code)
             }
-            otro => format!("No se pudo conectar: {}", otro),
-        })?;
+            format!("El servidor respondió con error {}", code)
+        }
+        otro => format!("No se pudo conectar: {}", otro),
+    })?;
     let texto = response
         .into_string()
         .map_err(|e| format!("Respuesta ilegible: {}", e))?;
@@ -1210,7 +1284,10 @@ fn ping_destino(
     validar_destino(destino)?;
     let url = format!("http://{}:{}/api/ping", destino.ip.trim(), destino.puerto);
     let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), extras)?;
-    let ok = respuesta.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
+    let ok = respuesta
+        .get("ok")
+        .and_then(|o| o.as_bool())
+        .unwrap_or(false);
     if !ok {
         return Err("El servidor no aceptó la conexión".to_string());
     }
@@ -1309,8 +1386,14 @@ fn recoger_pendientes(db: &Database) -> Result<VentasPendientes, String> {
         let rows = stmt
             .query_map([], |row| {
                 Ok((
-                    row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
-                    row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?,
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
@@ -1392,7 +1475,10 @@ pub fn lan_enviar_ventas(
 /// comando clásico y por `lan_sincronizar_catalogo` (que empuja las ventas
 /// antes de descargar el catálogo, para que la computadora descunte ese stock)
 /// y por el envío automático.
-fn enviar_ventas_interno(db: &Database, destino: &ServidorDestino) -> Result<EnvioResultado, String> {
+fn enviar_ventas_interno(
+    db: &Database,
+    destino: &ServidorDestino,
+) -> Result<EnvioResultado, String> {
     validar_destino(&destino)?;
     let dispositivo_local = dispositivo_id(db)?;
     let pendientes = recoger_pendientes(db)?;
@@ -1466,7 +1552,10 @@ fn enviar_ventas_interno(db: &Database, destino: &ServidorDestino) -> Result<Env
                 .and_then(|f| f.as_str())
                 .and_then(|f| f.parse::<i64>().ok());
             let Some(id) = folio else { continue };
-            let ok = resultado.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
+            let ok = resultado
+                .get("ok")
+                .and_then(|o| o.as_bool())
+                .unwrap_or(false);
             if !ok {
                 fallidas += 1;
                 let error = resultado
@@ -1585,9 +1674,10 @@ fn agregar_detalle(detalles: &mut Vec<String>, texto: String) {
 }
 
 /// Aplica el catálogo de la computadora sobre la base local del teléfono, en
-/// una transacción. La computadora es la autoridad de los productos que ambos
-/// equipos comparten; los productos que solo existen en el teléfono no se
-/// tocan (ellos viajan a la computadora con sus ventas).
+/// una transacción. La computadora es la autoridad sobre la base de productos:
+/// después de sincronizar, el teléfono termina con el mismo catálogo que ella
+/// (los productos que solo existían en el teléfono se desactivan, no se
+/// borran, para conservar el historial de ventas local).
 fn aplicar_catalogo(
     conn: &rusqlite::Connection,
     catalogo: &CatalogoRespuesta,
@@ -1632,10 +1722,21 @@ fn aplicar_catalogo(
                 res.productos_creados += 1;
                 agregar_detalle(
                     &mut res.detalles,
-                    format!("Producto '{}' creado desde la computadora", nombre_normalizado),
+                    format!(
+                        "Producto '{}' creado desde la computadora",
+                        nombre_normalizado
+                    ),
                 );
                 if let Some(tienda) = &producto.tienda {
-                    aplicar_stock_catalogo(conn, id, &nombre_normalizado, producto, tienda, ahora, &mut res)?;
+                    aplicar_stock_catalogo(
+                        conn,
+                        id,
+                        &nombre_normalizado,
+                        producto,
+                        tienda,
+                        ahora,
+                        &mut res,
+                    )?;
                 }
             }
             Some((id, activo_local, costo_local)) => {
@@ -1649,16 +1750,30 @@ fn aplicar_catalogo(
                         res.productos_reactivados += 1;
                         agregar_detalle(
                             &mut res.detalles,
-                            format!("Producto '{}' reactivado desde la computadora", nombre_normalizado),
+                            format!(
+                                "Producto '{}' reactivado desde la computadora",
+                                nombre_normalizado
+                            ),
                         );
                     }
                     actualizar_producto_sincro(
-                        conn, id, producto, &nombre_normalizado, costo_local, ahora,
+                        conn,
+                        id,
+                        producto,
+                        &nombre_normalizado,
+                        costo_local,
+                        ahora,
                     )?;
                     res.productos_actualizados += 1;
                     if let Some(tienda) = &producto.tienda {
                         aplicar_stock_catalogo(
-                            conn, id, &nombre_normalizado, producto, tienda, ahora, &mut res,
+                            conn,
+                            id,
+                            &nombre_normalizado,
+                            producto,
+                            tienda,
+                            ahora,
+                            &mut res,
                         )?;
                     }
                 } else {
@@ -1685,11 +1800,91 @@ fn aplicar_catalogo(
                         res.productos_desactivados += 1;
                         agregar_detalle(
                             &mut res.detalles,
-                            format!("Producto '{}' desactivado (eliminado en la computadora)", nombre_normalizado),
+                            format!(
+                                "Producto '{}' desactivado (eliminado en la computadora)",
+                                nombre_normalizado
+                            ),
                         );
                     }
                 }
             }
+        }
+    }
+
+    // La computadora manda su catálogo completo: los productos que aquí sí
+    // estaban activos y no aparecen en el catálogo (ni siquiera como
+    // eliminados) se desactivan, igual que si el gerente los hubiera borrado
+    // en la computadora. No se borran para conservar ventas/movimientos.
+    // La coincidencia usa la misma regla LOWER() del nucleo para no desactivar
+    // por accidente un producto que sí aparece bajo otra capitalización.
+    if !catalogo.productos.is_empty() {
+        conn.execute(
+            "CREATE TEMP TABLE vb_catalogo_nombres (nombre TEXT PRIMARY KEY)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        {
+            let mut insertar = conn
+                .prepare("INSERT OR IGNORE INTO vb_catalogo_nombres (nombre) VALUES (?1)")
+                .map_err(|e| e.to_string())?;
+            for producto in &catalogo.productos {
+                let nombre_normalizado = capitalizar(&producto.nombre);
+                if nombre_normalizado.trim().is_empty() {
+                    continue;
+                }
+                insertar
+                    .execute(rusqlite::params![nombre_normalizado])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+
+        let locales_a_desactivar: Vec<(i64, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT p.id, p.nombre, COALESCE(p.unidad_medida, 'Unidades')
+                     FROM products p
+                     WHERE p.activo = 1
+                       AND NOT EXISTS (
+                           SELECT 1 FROM vb_catalogo_nombres c
+                           WHERE LOWER(p.nombre) = LOWER(c.nombre)
+                       )
+                     ORDER BY p.id",
+                )
+                .map_err(|e| e.to_string())?;
+            let filas = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(|e| e.to_string())?;
+            filas.filter_map(|r| r.ok()).collect()
+        };
+
+        let _ = conn.execute("DROP TABLE IF EXISTS vb_catalogo_nombres", []);
+
+        for (id, nombre, _unidad) in locales_a_desactivar {
+            conn.execute(
+                "UPDATE products SET activo = 0, updated_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, ahora],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO movements (tipo, descripcion, product_id, created_at)
+                 VALUES ('delete', ?1, ?2, ?3)",
+                rusqlite::params![
+                    format!(
+                        "Producto '{}' desactivado por sincronización WiFi (solo existía en este dispositivo, no en la computadora)",
+                        nombre
+                    ),
+                    id, ahora
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            res.productos_desactivados += 1;
+            agregar_detalle(
+                &mut res.detalles,
+                format!(
+                    "Producto '{}' desactivado (no pertenece a la base de la computadora)",
+                    nombre
+                ),
+            );
         }
     }
 
@@ -1735,7 +1930,9 @@ fn crear_producto_sincro(
                 "Producto '{}' creado por sincronización WiFi desde la computadora",
                 nombre_normalizado
             ),
-            id, unidad, ahora
+            id,
+            unidad,
+            ahora
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -1791,7 +1988,8 @@ fn actualizar_producto_sincro(
                     "Costo de '{}' actualizado por sincronización WiFi: ${:.2} → ${:.2}",
                     nombre_normalizado, costo_local, costo_nuevo
                 ),
-                id, ahora
+                id,
+                ahora
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1904,11 +2102,15 @@ fn aplicar_stock_catalogo(
 /// 1. Empuja las ventas pendientes (la computadora descuenta ese stock).
 /// 2. Descarga `/api/catalogo` con toda la foto del inventario/config.
 /// 3. Aplica los cambios en una transacción: crea, actualiza, ajusta stock y
-///    desactiva productos eliminados por el gerente.
-/// Reutilizado por el comando manual y por el envío automático.
+///    desactiva productos desconocidos (eliminados por el gerente o que solo
+///    existían en el teléfono).
+/// Reutilizado por el comando manual y por el envío automático. Cuando la
+/// sincronización cambia el inventario local, emite `lan-catalogo-aplicado`
+/// para que las secciones abiertas se refresquen al instante.
 fn sincronizar_catalogo_interno(
     db: &Database,
     destino: &ServidorDestino,
+    app: Option<&AppHandle>,
 ) -> Result<SincroResultado, String> {
     validar_destino(&destino)?;
 
@@ -1919,10 +2121,18 @@ fn sincronizar_catalogo_interno(
         .map_err(|e| format!("No se pudo sincronizar (falló el envío de ventas): {}", e))?;
 
     // 2) Descarga del catálogo de la computadora.
-    let url = format!("http://{}:{}/api/catalogo", destino.ip.trim(), destino.puerto);
+    let url = format!(
+        "http://{}:{}/api/catalogo",
+        destino.ip.trim(),
+        destino.puerto
+    );
     let extras = encabezados_dispositivo(db);
     let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), &extras)?;
-    if !respuesta.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
+    if !respuesta
+        .get("ok")
+        .and_then(|o| o.as_bool())
+        .unwrap_or(false)
+    {
         return Err("La computadora no respondió con su catálogo".to_string());
     }
     let catalogo: CatalogoRespuesta = serde_json::from_value(respuesta)
@@ -1966,15 +2176,37 @@ fn sincronizar_catalogo_interno(
     }
     detalles.append(&mut res.detalles);
     res.detalles = detalles;
+
+    if let Some(ap) = app {
+        let cambio_productos = res.productos_creados
+            + res.productos_actualizados
+            + res.productos_reactivados
+            + res.productos_desactivados;
+        if cambio_productos > 0 || res.stock_actualizado > 0 {
+            emitir(
+                ap,
+                "lan-catalogo-aplicado",
+                json!({
+                    "productos_creados": res.productos_creados,
+                    "productos_actualizados": res.productos_actualizados,
+                    "productos_reactivados": res.productos_reactivados,
+                    "productos_desactivados": res.productos_desactivados,
+                    "stock_actualizado": res.stock_actualizado,
+                }),
+            );
+        }
+    }
+
     Ok(res)
 }
 
 #[tauri::command]
 pub fn lan_sincronizar_catalogo(
+    app: AppHandle,
     db: State<Database>,
     destino: ServidorDestino,
 ) -> Result<SincroResultado, String> {
-    sincronizar_catalogo_interno(&db, &destino)
+    sincronizar_catalogo_interno(&db, &destino, Some(&app))
 }
 
 // ---------------------------------------------------------------------------
@@ -2051,7 +2283,9 @@ fn descubrir_servidores(duracion_ms: u64) -> Vec<ServidorDescubierto> {
 }
 
 #[tauri::command]
-pub fn lan_descubrir_servidor(duracion_ms: Option<u64>) -> Result<Vec<ServidorDescubierto>, String> {
+pub fn lan_descubrir_servidor(
+    duracion_ms: Option<u64>,
+) -> Result<Vec<ServidorDescubierto>, String> {
     Ok(descubrir_servidores(duracion_ms.unwrap_or(1500)))
 }
 
@@ -2170,7 +2404,11 @@ pub fn bucle_auto_envio(app: AppHandle) {
         if !cfg.activo {
             if conectado.is_some() {
                 conectado = None;
-                emitir(&app, "lan-conexion-cambiada", json!({ "conectado": false, "motivo": "auto_desactivado" }));
+                emitir(
+                    &app,
+                    "lan-conexion-cambiada",
+                    json!({ "conectado": false, "motivo": "auto_desactivado" }),
+                );
             }
             continue;
         }
@@ -2183,7 +2421,11 @@ pub fn bucle_auto_envio(app: AppHandle) {
                 if servidores.is_empty() {
                     if conectado != Some(false) {
                         conectado = Some(false);
-                        emitir(&app, "lan-conexion-cambiada", json!({ "conectado": false, "motivo": "sin_servidor" }));
+                        emitir(
+                            &app,
+                            "lan-conexion-cambiada",
+                            json!({ "conectado": false, "motivo": "sin_servidor" }),
+                        );
                     }
                     continue;
                 }
@@ -2244,7 +2486,7 @@ pub fn bucle_auto_envio(app: AppHandle) {
                         ultimo_envio.get_or_insert(Instant::now());
                         continue;
                     }
-                    match sincronizar_catalogo_interno(&db, &destino) {
+                    match sincronizar_catalogo_interno(&db, &destino, Some(&app)) {
                         Ok(res) => {
                             ultimo_envio = Some(Instant::now());
                             emitir(
@@ -2358,7 +2600,11 @@ mod tests {
         {
             let conn = db.conn.lock().unwrap();
             let sale_items: i64 = conn
-                .query_row("SELECT COUNT(*) FROM sale_items WHERE sale_id=?1", [sale_id], |r| r.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM sale_items WHERE sale_id=?1",
+                    [sale_id],
+                    |r| r.get(0),
+                )
                 .unwrap();
             assert_eq!(sale_items, 1);
             let movs: i64 = conn
@@ -2426,7 +2672,9 @@ mod tests {
                 .unwrap();
             assert_eq!(creados, 2);
             let total: f64 = conn
-                .query_row("SELECT total FROM sales WHERE id=?1", [sale_id], |r| r.get(0))
+                .query_row("SELECT total FROM sales WHERE id=?1", [sale_id], |r| {
+                    r.get(0)
+                })
                 .unwrap();
             assert!((total - 49.0).abs() < 0.01, "total: {}", total);
         }
@@ -2465,7 +2713,9 @@ mod tests {
         }
 
         let catalogo = CatalogoRespuesta {
-            config: Some(CatalogoConfig { limite_transferencia: Some(2000) }),
+            config: Some(CatalogoConfig {
+                limite_transferencia: Some(2000),
+            }),
             productos: vec![
                 CatalogoProducto {
                     nombre: "Frijol 1kg".to_string(),
@@ -2475,7 +2725,11 @@ mod tests {
                     precio_costo: 12.0,
                     stock_minimo: 2.0,
                     activo: true,
-                    tienda: Some(CatalogoTienda { cantidad: 8.0, precio_venta: 16.0, stock_minimo: 1.5 }),
+                    tienda: Some(CatalogoTienda {
+                        cantidad: 8.0,
+                        precio_venta: 16.0,
+                        stock_minimo: 1.5,
+                    }),
                 },
                 CatalogoProducto {
                     nombre: "Cacahuates 100g".to_string(),
@@ -2485,7 +2739,11 @@ mod tests {
                     precio_costo: 6.0,
                     stock_minimo: 0.0,
                     activo: true,
-                    tienda: Some(CatalogoTienda { cantidad: 6.0, precio_venta: 9.5, stock_minimo: 0.0 }),
+                    tienda: Some(CatalogoTienda {
+                        cantidad: 6.0,
+                        precio_venta: 9.5,
+                        stock_minimo: 0.0,
+                    }),
                 },
                 CatalogoProducto {
                     nombre: "Dulce Viejo".to_string(),
@@ -2516,10 +2774,16 @@ mod tests {
         };
 
         assert_eq!(res.productos_creados, 1, "solo Cacahuates debe crearse");
-        assert_eq!(res.productos_actualizados, 1, "solo Frijol 1kg se actualiza");
+        assert_eq!(
+            res.productos_actualizados, 1,
+            "solo Frijol 1kg se actualiza"
+        );
         assert_eq!(res.productos_desactivados, 1, "Dulce Viejo se desactiva");
         assert_eq!(res.limite_transferencia, Some(2000));
-        assert_eq!(res.stock_actualizado, 2, "Frijol (ajuste) y Cacahuates (entró)");
+        assert_eq!(
+            res.stock_actualizado, 2,
+            "Frijol (ajuste) y Cacahuates (entró)"
+        );
 
         {
             let conn = db.conn.lock().unwrap();
@@ -2546,7 +2810,12 @@ mod tests {
             assert!((sm - 1.5).abs() < 0.01, "sm: {}", sm);
 
             let cacahuate_activo: i64 = conn
-                .query_row("SELECT activo FROM products WHERE nombre='Cacahuates 100g'", [], |r| r.get(0)).unwrap();
+                .query_row(
+                    "SELECT activo FROM products WHERE nombre='Cacahuates 100g'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert_eq!(cacahuate_activo, 1);
             let ccantidad: f64 = conn
                 .query_row(
@@ -2556,15 +2825,33 @@ mod tests {
             assert!((ccantidad - 6.0).abs() < 0.01);
 
             let viejo_activo: i64 = conn
-                .query_row("SELECT activo FROM products WHERE nombre='Dulce Viejo'", [], |r| r.get(0)).unwrap();
-            assert_eq!(viejo_activo, 0, "el producto eliminado en la PC queda desactivado");
+                .query_row(
+                    "SELECT activo FROM products WHERE nombre='Dulce Viejo'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                viejo_activo, 0,
+                "el producto eliminado en la PC queda desactivado"
+            );
 
             let fantasma: i64 = conn
-                .query_row("SELECT COUNT(*) FROM products WHERE nombre='Fantasma Eliminado'", [], |r| r.get(0)).unwrap();
+                .query_row(
+                    "SELECT COUNT(*) FROM products WHERE nombre='Fantasma Eliminado'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert_eq!(fantasma, 0, "productos muertos desconocidos no se crean");
 
             let limite: String = conn
-                .query_row("SELECT value FROM app_config WHERE key='transferencia_limite'", [], |r| r.get(0)).unwrap();
+                .query_row(
+                    "SELECT value FROM app_config WHERE key='transferencia_limite'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert_eq!(limite, "2000");
 
             let ajustes: i64 = conn
@@ -2572,7 +2859,11 @@ mod tests {
                     "SELECT COUNT(*) FROM movements WHERE tipo='stock_adjust' AND descripcion LIKE 'Sincronización WiFi%'",
                     [], |r| r.get(0),
                 ).unwrap();
-            assert!(ajustes >= 2, "deben quedar movimientos de ajuste: {}", ajustes);
+            assert!(
+                ajustes >= 2,
+                "deben quedar movimientos de ajuste: {}",
+                ajustes
+            );
 
             // Reaplicar el mismo catálogo es idempotente: no cambia el stock.
             // Se reutiliza el guard actual: volver a bloquear el mismo Mutex
@@ -2580,6 +2871,133 @@ mod tests {
             let res2 = aplicar_catalogo(&conn, &catalogo, ahora).unwrap();
             assert_eq!(res2.productos_creados, 0);
             assert_eq!(res2.stock_actualizado, 0);
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sincroniza_desactiva_productos_s_del_telefono() {
+        let dir = std::env::temp_dir().join(format!("vb_lan_{}_{}", "t", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+        let ahora = "2026-10-25 10:00:00";
+
+        // Contenido del teléfono: un producto con la MISMA base (aunque aquí
+        // con otra capitalización) y uno que solo existe en el teléfono.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO products (nombre, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+                 VALUES ('harina 1kg', 4.0, 0, 'Kg', 1, '2026-10-01 09:00:00', '2026-10-01 09:00:00')",
+                [],
+            ).unwrap();
+            let pid_propio = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                 VALUES (?1, 3, 0, 7.0, 'Kg', '2026-10-01 09:00:00', '')",
+                rusqlite::params![pid_propio],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO products (nombre, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+                 VALUES ('Solo Del Telefono', 2.0, 0, 'Unidades', 1, '2026-10-01 09:00:00', '2026-10-01 09:00:00')",
+                [],
+            ).unwrap();
+            let pid_solo = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                 VALUES (?1, 2, 0, 5.0, 'Unidades', '2026-10-01 09:00:00', '')",
+                rusqlite::params![pid_solo],
+            ).unwrap();
+        }
+
+        // El catálogo de la computadora trae 'Harina 1kg' (misma base, otra
+        // capitalización) pero no 'Solo Del Telefono'.
+        let catalogo = CatalogoRespuesta {
+            config: None,
+            productos: vec![CatalogoProducto {
+                nombre: "Harina 1kg".to_string(),
+                descripcion: String::new(),
+                categoria: "Básicos".to_string(),
+                unidad_medida: "Kg".to_string(),
+                precio_costo: 4.0,
+                stock_minimo: 0.0,
+                activo: true,
+                tienda: Some(CatalogoTienda {
+                    cantidad: 3.0,
+                    precio_venta: 7.0,
+                    stock_minimo: 0.0,
+                }),
+            }],
+        };
+
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            aplicar_catalogo(&conn, &catalogo, ahora).unwrap()
+        };
+
+        assert_eq!(
+            res.productos_desactivados, 1,
+            "solo el producto ajeno se desactiva"
+        );
+        assert_eq!(
+            res.stock_actualizado, 0,
+            "la harina ya coincide (3 == 3, sin ajuste)"
+        );
+
+        {
+            let conn = db.conn.lock().unwrap();
+            let harina_activo: i64 = conn
+                .query_row(
+                    "SELECT activo FROM products WHERE nombre='Harina 1kg'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                harina_activo, 1,
+                "la harina sigue activa (coincidencia sin mayúsculas)"
+            );
+
+            let solo_activo: i64 = conn
+                .query_row(
+                    "SELECT activo FROM products WHERE nombre='Solo Del Telefono'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                solo_activo, 0,
+                "el producto ajeno queda desactivado (no borrado)"
+            );
+            let historial: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM movements WHERE tipo='delete' AND product_id=(SELECT id FROM products WHERE nombre='Solo Del Telefono')",
+                    [], |r| r.get(0),
+                ).unwrap();
+            assert_eq!(historial, 1, "queda movimiento de auditoría");
+
+            // Un catálogo vacío (PC nueva/sin productos) no debe vaciar la base local.
+            let res_vacio = aplicar_catalogo(
+                &conn,
+                &CatalogoRespuesta {
+                    config: None,
+                    productos: vec![],
+                },
+                ahora,
+            )
+            .unwrap();
+            assert_eq!(
+                res_vacio.productos_desactivados, 0,
+                "catálogo vacío no desactiva nada"
+            );
+            let activos: i64 = conn
+                .query_row("SELECT COUNT(*) FROM products WHERE activo=1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(activos, 1);
         }
 
         fs::remove_dir_all(&dir).ok();

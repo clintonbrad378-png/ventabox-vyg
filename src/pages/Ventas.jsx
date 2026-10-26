@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock, Check, Banknote, Smartphone, CreditCard as CreditCardIcon, ExternalLink, AlertCircle } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
@@ -26,8 +27,34 @@ function safeFileSrc(path) {
 
 const STORAGE_KEY = "ventabox_dependiente_fijo";
 
+// Al llegar una acción de WiFi (venta recibida en la computadora o catálogo
+// sincronizado en el teléfono) el stock local cambia. Con esta función el
+// carrito abierto se alinea con el inventario fresco: se actualiza stock y
+// precio, se recorta la cantidad al nuevo stock disponible y se retira lo
+// que ya no tiene existencias (por ejemplo, lo que vendió el dependiente
+// desde su teléfono).
+function alinearCarritoConInventario(prev, inventario) {
+  let ajustes = 0;
+  const siguiente = prev.map((p) => {
+    const nuevo = inventario.find((i) => i.product_id === p.product_id);
+    if (!nuevo) {
+      ajustes += 1;
+      return null;
+    }
+    const stock = nuevo.cantidad ?? 0;
+    if (stock <= 0) {
+      ajustes += 1;
+      return null;
+    }
+    const cantidad = redondear(Math.min(p.cantidad ?? 1, stock));
+    if (cantidad !== p.cantidad || stock !== p.stock) ajustes += 1;
+    return { ...p, stock, cantidad, precio_unitario: nuevo.precio_venta ?? p.precio_unitario };
+  }).filter(Boolean);
+  return { siguiente, ajustes };
+}
+
 export default function Ventas() {
-  const { success, error } = useToast();
+  const { success, error, info } = useToast();
   const { t } = useLang();
   const navigate = useNavigate();
   const [inventario, setInventario] = useState([]);
@@ -54,6 +81,9 @@ export default function Ventas() {
   const [showQrModal, setShowQrModal] = useState(false);
   const [showConfirmMixto, setShowConfirmMixto] = useState(false);
   const [businessName, setBusinessName] = useState("VentaBox Inventario");
+  const carritoRef = useRef(carrito);
+  useEffect(() => { carritoRef.current = carrito; }, [carrito]);
+  const inventarioRef = useRef([]);
   const accionPendienteRef = useRef("normal");
   const busquedaRef = useRef(null);
   const processingRef = useRef(false);
@@ -65,16 +95,38 @@ export default function Ventas() {
   const cambio = efectivoNum === null ? null : redondear(efectivoNum - total);
   const cambioInsuficiente = cambio !== null && cambio < 0;
 
-  const cargar = useCallback(async () => {
-    setLoading(true);
+  const cargaEnCurso = useRef(false);
+
+  // Carga del inventario. Con `silencioso` refresca sin parpadear ni
+  // bloquear la pantalla: se usa tras un aviso de WiFi para que las
+  // cartitas de productos queden al día al instante (sin cambiar de
+  // sección y volver).
+  const cargar = useCallback(async (silencioso = false) => {
+    if (cargaEnCurso.current) return;
+    cargaEnCurso.current = true;
+    if (!silencioso) setLoading(true);
     try {
-      setInventario(await invoke("listar_inventario_tienda"));
+      const datos = await invoke("listar_inventario_tienda");
+      const lista = datos ?? [];
+      inventarioRef.current = lista;
+      setInventario(lista);
+      // Alinear el carrito abierto con el inventario nuevo (cambia el stock
+      // por WiFi mientras se estaba vendiendo): al instante y sin bloquear.
+      const previo = carritoRef.current;
+      if (previo.length > 0) {
+        const { siguiente, ajustes } = alinearCarritoConInventario(previo, lista);
+        setCarrito(siguiente);
+        if (ajustes > 0) {
+          info(t("Inventario actualizado por WiFi: el carrito se ajustó al stock disponible"));
+        }
+      }
     } catch (e) {
-      error(String(e));
+      if (!silencioso) error(String(e));
     } finally {
-      setLoading(false);
+      cargaEnCurso.current = false;
+      if (!silencioso) setLoading(false);
     }
-  }, [error]);
+  }, [error, info, t]);
 
   useEffect(() => {
     const fijo = localStorage.getItem(STORAGE_KEY);
@@ -90,6 +142,22 @@ export default function Ventas() {
   }, []);
 
   useEffect(() => { cargar(); }, [cargar]);
+
+  // Actualización instantánea por WiFi:
+  // - En la computadora: llega una venta desde un teléfono (stock, caja e
+  //   historial ya cambiaron) → refrescar el punto de venta al instante.
+  // - En el teléfono: se aplicó el catálogo de la computadora (stock,
+  //   precios, productos) → también refrescar.
+  useEffect(() => {
+    const quitar = [
+      listen("lan-ventas-recibidas", (e) => {
+        const p = e.payload || {};
+        if ((p.nuevas ?? 0) + (p.fallidas ?? 0) > 0) cargar(true);
+      }),
+      listen("lan-catalogo-aplicado", () => cargar(true)),
+    ];
+    return () => quitar.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+  }, [cargar]);
 
   useKeyboardShortcuts({
     "f5": () => cargar(),
@@ -292,28 +360,28 @@ export default function Ventas() {
   };
 
   return (
-    <div className="flex gap-6" style={{ height: 'calc(100vh - 120px)', minHeight: '600px' }}>
+    <div className="flex flex-col lg:flex-row gap-4 lg:gap-6 lg:h-[calc(100vh-120px)] lg:min-h-[600px]">
       <div className="flex-1 flex flex-col min-h-0">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4 shrink-0">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3 sm:mb-4 shrink-0">
           <div>
-            <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-              <ShoppingCart size={22} strokeWidth={1.5} className="text-primary-500" />
+            <h2 className="text-xl sm:text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
+              <ShoppingCart size={20} strokeWidth={1.5} className="text-primary-500" />
               {t("Ventas")}
             </h2>
-            <p className="text-surface-500 text-sm mt-1">{t("Punto de venta rápido")}</p>
+            <p className="text-surface-500 text-xs sm:text-sm mt-1">{t("Punto de venta rápido")}</p>
           </div>
-          <div className="flex gap-2">
-            <Button variant="outline" icon={ExternalLink} onClick={() => navigate("/ventas-credito")} className="text-warning-500 hover:bg-warning-500/10">
+          <div className="flex gap-2 flex-wrap w-full sm:w-auto">
+            <Button variant="outline" icon={ExternalLink} onClick={() => navigate("/ventas-credito")} className="text-warning-500 hover:bg-warning-500/10 flex-1 sm:flex-none justify-center">
               {t("Ver Créditos")}
             </Button>
-            <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
+            <Button variant="outline" icon={RefreshCw} onClick={() => cargar()} disabled={loading} className="flex-1 sm:flex-none justify-center">
               {t("Actualizar")}
             </Button>
           </div>
         </div>
 
-        <div className="flex gap-3 mb-4 shrink-0">
-        <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full max-w-lg">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 mb-3 sm:mb-4 shrink-0">
+          <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full sm:max-w-lg">
             <Search size={16} className="text-surface-500 flex-shrink-0" />
             <input
               ref={busquedaRef}
@@ -331,9 +399,9 @@ export default function Ventas() {
           />
         </div>
 
-        <div className="flex-1 overflow-y-auto pr-2">
+        <div className="flex-1 min-h-0 max-h-[52vh] lg:max-h-none overflow-y-auto pr-1 lg:pr-2 -mr-1 lg:-mr-2">
           {loading ? (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
               {[1,2,3,4,5,6,7,8].map(i => (
                 <div key={i} className="animate-pulse rounded-xl border border-surface-700 bg-surface-800/50 p-4 h-28" />
               ))}
@@ -344,19 +412,21 @@ export default function Ventas() {
               <p>{busqueda || filtroCat ? t("Sin resultados") : t("No hay productos con stock")}</p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
               {filtrados.map((item) => {
                 const bajoStock = item.cantidad <= (item.stock_minimo || 0) && item.stock_minimo > 0;
                 return (
                 <button
                   key={item.product_id}
                   onClick={() => agregarAlCarrito(item)}
-                  className="rounded-xl border border-surface-700 p-4 text-left hover:border-primary-500/40 hover:bg-surface-800/50 transition-all shadow-sm hover:shadow-md"
+                  className="rounded-xl border border-surface-700 p-3 sm:p-4 text-left hover:border-primary-500/40 hover:bg-surface-800/50 active:bg-surface-800 transition-all shadow-sm hover:shadow-md touch-manipulation"
                 >
-                  <p className="font-semibold text-sm">{item.nombre}</p>
-                  {item.categoria && <Badge variant="outline" size="sm" className="mt-1">{item.categoria}</Badge>}
-                  {bajoStock && <Badge variant="danger" size="sm" dot className="mt-1">{t("Stock bajo")}</Badge>}
-                  <div className="flex gap-3 mt-2 text-xs">
+                  <p className="font-semibold text-sm leading-snug">{item.nombre}</p>
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {item.categoria && <Badge variant="outline" size="sm">{item.categoria}</Badge>}
+                    {bajoStock && <Badge variant="danger" size="sm" dot>{t("Stock bajo")}</Badge>}
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 mt-2 text-xs">
                     <span className="text-primary-500 font-mono font-semibold">${(item.precio_venta ?? 0).toFixed(2)}</span>
                     <span className="text-surface-500">{t("Stock: {n} {unidad}", { n: item.cantidad, unidad: item.unidad_medida })}</span>
                   </div>
@@ -368,7 +438,7 @@ export default function Ventas() {
         </div>
       </div>
 
-      <div className="w-96 flex flex-col min-h-0 rounded-2xl border border-surface-700 bg-surface-800/50 p-5 shadow-xl shadow-primary-500/5">
+      <div className="w-full lg:w-96 shrink-0 lg:shrink flex flex-col lg:min-h-0 rounded-2xl border border-surface-700 bg-surface-800/50 p-4 sm:p-5 shadow-xl shadow-primary-500/5">
         <h3 className="text-lg font-bold text-primary-500 mb-4 flex items-center gap-2">
           <ShoppingCart size={18} strokeWidth={1.5} /> {t("Carrito")}
         </h3>
@@ -395,7 +465,7 @@ export default function Ventas() {
           </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto space-y-2 mb-4 min-h-0">
+        <div className="flex-1 min-h-0 max-h-[300px] lg:max-h-none overflow-y-auto space-y-2 mb-3 sm:mb-4 pr-1">
           {carrito.length === 0 ? (
             <p className="text-surface-500 text-sm text-center py-8">{t("Carrito vacío")}</p>
           ) : (
