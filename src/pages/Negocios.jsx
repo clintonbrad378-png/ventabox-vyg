@@ -6,6 +6,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Modal, Badge, CollapsibleSection } from "../components/ui";
+import WifiPuntos from "./components/WifiPuntos";
 
 function NegocioCard({ negocio, onClick, onEdit, onDelete }) {
   const { t } = useLang();
@@ -237,6 +238,8 @@ export default function Negocios() {
           </div>
         )}
       </SectionCard>
+
+      <WifiPuntos />
 
       <Modal
         isOpen={showCrear}

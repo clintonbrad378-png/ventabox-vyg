@@ -90,6 +90,11 @@ pub struct DispositivoVisto {
     pub ultima_conexion: String,
     pub veces: u64,
     pub primera: bool,
+    // Información del punto WiFi (negocio de Mi Cadena asignado).
+    pub negocio_id: Option<i64>,
+    pub negocio_nombre: Option<String>,
+    /// Segundos desde el último contacto (None si la fecha no se pudo leer).
+    pub segundos_sin_contacto: Option<i64>,
 }
 
 impl EstadoServidor {
@@ -144,6 +149,9 @@ impl LanServerState {
                     ultima_conexion: ahora.clone(),
                     veces: 1,
                     primera: true,
+                    negocio_id: None,
+                    negocio_nombre: None,
+                    segundos_sin_contacto: Some(0),
                 };
                 guard.insert(clave.clone(), d.clone());
                 d
@@ -152,15 +160,64 @@ impl LanServerState {
         Some(visto)
     }
 
-    fn listar_dispositivos(&self) -> Vec<DispositivoVisto> {
-        let guard = self.dispositivos.lock().unwrap_or_else(|e| e.into_inner());
-        let mut lista: Vec<DispositivoVisto> = guard.values().cloned().collect();
-        for d in &mut lista {
-            d.primera = false;
+    /// Elimina un dispositivo del registro de la sesión (p. ej. al "olvidar"
+    /// un punto WiFi). Devuelve `true` si existía.
+    fn quitar_dispositivo(&self, id: &str) -> bool {
+        if let Ok(mut guard) = self.dispositivos.lock() {
+            guard.remove(id).is_some()
+        } else {
+            false
         }
-        lista.sort_by(|a, b| b.ultima_conexion.cmp(&a.ultima_conexion));
-        lista
     }
+}
+
+/// Segundos transcurridos desde `fecha` ("YYYY-MM-DD HH:MM:SS" local).
+fn segundos_desde(fecha: &str) -> Option<i64> {
+    let entonces = NaiveDateTime::parse_from_str(fecha, "%Y-%m-%d %H:%M:%S").ok()?;
+    let ahora = Local::now().naive_local();
+    Some((ahora - entonces).num_seconds().max(0))
+}
+
+/// Se considera en línea un dispositivo contactado en los últimos 2 minutos
+/// (el teléfono con envío automático hace ping cada 30 s).
+const EN_LINEA_SEGUNDOS: i64 = 120;
+
+/// Negocio de Mi Cadena asignado a un dispositivo WiFi.
+/// `0` = sin asignación (la venta va a la tienda principal).
+fn negocio_id_de_dispositivo(conn: &rusqlite::Connection, dispositivo_id: &str) -> i64 {
+    if dispositivo_id.trim().is_empty() {
+        return 0;
+    }
+    conn.query_row(
+        "SELECT negocio_id FROM wifi_puntos WHERE dispositivo_id=?1",
+        rusqlite::params![dispositivo_id.trim()],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+}
+
+/// Nombre visible de un negocio de Mi Cadena (id 0 = tienda principal).
+fn nombre_negocio(conn: &rusqlite::Connection, negocio_id: i64) -> Option<String> {
+    if negocio_id == 0 {
+        return None;
+    }
+    conn.query_row(
+        "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
+        rusqlite::params![negocio_id],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+/// Resuelve (negocio_id, nombre del negocio) asignado a un dispositivo.
+fn negocio_y_nombre(
+    conn: &rusqlite::Connection,
+    dispositivo_id: &str,
+) -> (i64, Option<String>) {
+    let id = negocio_id_de_dispositivo(conn, dispositivo_id);
+    (id, nombre_negocio(conn, id))
 }
 
 /// Emite un evento a la webview (silencioso: la UI debe arreglárselas sin él).
@@ -376,6 +433,44 @@ fn negocio_de_db(app: &AppHandle) -> String {
     .unwrap_or_else(|| "VentaBox".to_string())
 }
 
+/// Guarda el contacto en `wifi_puntos` para que el registro (alias, IP,
+/// último contacto y datos del punto) sobreviva al reinicio de la app. La
+/// asignación (`negocio_id`) y el alias del gerente (`nombre`) NO se tocan
+/// aquí: la sobrescribe quien guarda la asignación, y el nombre reportado
+/// por el dispositivo vive en `nombre_equipo`.
+fn persistir_contacto_db(app: &AppHandle, id: &str, nombre_equipo: &str, ip: &str) {
+    let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let db = app.state::<Database>();
+    let _ = db.with_transaction(|conn| {
+        conn.execute(
+            "INSERT INTO wifi_puntos (dispositivo_id, nombre, nombre_equipo, ip, ultima_conexion, veces, created_at)
+             VALUES (?1, '', ?2, ?3, ?4, 1, ?5)
+             ON CONFLICT(dispositivo_id) DO UPDATE SET
+                nombre_equipo = CASE WHEN ?2 != '' THEN ?2 ELSE nombre_equipo END,
+                ip = CASE WHEN ?3 != '' THEN ?3 ELSE ip END,
+                ultima_conexion = ?4,
+                veces = veces + 1",
+            rusqlite::params![id, nombre_equipo.trim(), ip.trim(), ahora, ahora],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
+/// Transfiere los datos frescos de la sesión (memoria) sobre las filas
+/// persistentes: la última conexión es la más nueva de las dos.
+fn refrescar_contacto_db(app: &AppHandle, id: &str, ultima_conexion: &str) {
+    let db = app.state::<Database>();
+    let _ = db.with_transaction(|conn| {
+        conn.execute(
+            "UPDATE wifi_puntos SET ultima_conexion = MAX(ultima_conexion, ?1) WHERE dispositivo_id = ?2",
+            rusqlite::params![ultima_conexion, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+}
+
 fn registrar_visita(app: &AppHandle, id: Option<&str>, nombre: Option<&str>, ip: Option<String>) {
     let id = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     if id.is_none() && ip.is_none() {
@@ -384,9 +479,11 @@ fn registrar_visita(app: &AppHandle, id: Option<&str>, nombre: Option<&str>, ip:
     let estado = app.state::<LanServerState>();
     let visto = estado.registrar_contacto(id, nombre.unwrap_or("").to_string(), ip);
     if let Some(v) = visto {
-        if v.primera {
-            emitir(app, "lan-dispositivo-conectado", v);
-        }
+        // Persistencia del registro + eventos en vivo: la laptop del gerente
+        // refresca el estado de conexión de los puntos con cada contacto.
+        persistir_contacto_db(app, &v.id, &v.nombre, &v.ip);
+        refrescar_contacto_db(app, &v.id, &v.ultima_conexion);
+        emitir(app, "lan-dispositivo-conectado", v);
     }
 }
 
@@ -581,15 +678,21 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
                     peticion.nombre.as_deref(),
                     peer_ip.clone(),
                 );
-                let negocio: String = {
+                let (negocio, punto, punto_id) = {
                     let db = app.state::<Database>();
                     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-                    conn.query_row(
-                        "SELECT value FROM app_config WHERE key='business_name'",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .unwrap_or_else(|_| "VentaBox Inventario".to_string())
+                    let negocio: String = conn
+                        .query_row(
+                            "SELECT value FROM app_config WHERE key='business_name'",
+                            [],
+                            |row| row.get(0),
+                        )
+                        .unwrap_or_else(|_| "VentaBox Inventario".to_string());
+                    let (nid, nombre_punto) = negocio_y_nombre(
+                        &conn,
+                        peticion.device.as_deref().unwrap_or(""),
+                    );
+                    (negocio, nombre_punto, nid)
                 };
                 responder(
                     &stream,
@@ -598,6 +701,11 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
                         "ok": true,
                         "negocio": negocio,
                         "version": env!("CARGO_PKG_VERSION"),
+                        // Identidad de punto WiFi de este dispositivo: si el
+                        // gerente lo asignó a Mi Cadena, el teléfono lo sabe
+                        // inmediatamente tras el ping.
+                        "punto": punto,
+                        "negocio_id": punto_id,
                     }),
                 );
                 Ok(())
@@ -631,6 +739,8 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
             }
             // El teléfono pide la fotografía completa del inventario/config de
             // la computadora para sincronizar los cambios que hizo el gerente.
+            // Si el dispositivo es un punto de venta asignado, la foto es la
+            // del inventario de SU negocio (stock, precios y límite propios).
             ("POST", "/api/catalogo") => {
                 registrar_visita(
                     &app,
@@ -638,7 +748,16 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
                     peticion.nombre.as_deref(),
                     peer_ip.clone(),
                 );
-                let catalogo = construir_catalogo(&app)?;
+                let (negocio_id, _) = {
+                    let db = app.state::<Database>();
+                    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                    negocio_y_nombre(&conn, peticion.device.as_deref().unwrap_or(""))
+                };
+                let catalogo = {
+                    let db = app.state::<Database>();
+                    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                    construir_catalogo_db(&conn, negocio_id)?
+                };
                 responder(&stream, 200, &catalogo);
                 Ok(())
             }
@@ -714,11 +833,25 @@ fn procesar_lote(app: &AppHandle, lote: &LoteWifi) -> Vec<ResultadoVenta> {
         .dispositivo
         .clone()
         .unwrap_or_else(|| dispositivo_id.clone());
+    // Punto WiFi: si el dispositivo fue asignado a un negocio de Mi
+    // Cadena, sus ventas se importan a ESE negocio (inventario y caja
+    // propios) y no a la tienda principal.
+    let negocio_id = {
+        match db.conn.lock() {
+            Ok(conn) => negocio_id_de_dispositivo(&conn, &dispositivo_id),
+            Err(_) => 0,
+        }
+    };
 
     let mut resultados = Vec::with_capacity(lote.ventas.len());
     for venta in &lote.ventas {
-        let resultado =
-            db.with_transaction(|conn| importar_venta(conn, &origen, &dispositivo, venta));
+        let resultado = db.with_transaction(|conn| {
+            if negocio_id > 0 {
+                importar_venta_negocio(conn, &origen, &dispositivo, negocio_id, venta)
+            } else {
+                importar_venta(conn, &origen, &dispositivo, venta)
+            }
+        });
         match resultado {
             Ok((id, ya, aviso)) => resultados.push(ResultadoVenta {
                 folio: venta.folio.clone(),
@@ -750,6 +883,14 @@ fn procesar_lote(app: &AppHandle, lote: &LoteWifi) -> Vec<ResultadoVenta> {
         .count();
     let ya_importadas = resultados.iter().filter(|r| r.ok && r.ya_importada).count();
     if nuevas > 0 || ya_importadas > 0 || fallidas > 0 {
+        let negocio_nombre = if negocio_id > 0 {
+            match db.conn.lock() {
+                Ok(conn) => nombre_negocio(&conn, negocio_id),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         emitir(
             app,
             "lan-ventas-recibidas",
@@ -757,6 +898,8 @@ fn procesar_lote(app: &AppHandle, lote: &LoteWifi) -> Vec<ResultadoVenta> {
                 "nuevas": nuevas,
                 "ya_importadas": ya_importadas,
                 "fallidas": fallidas,
+                "negocio_id": if negocio_id > 0 { Some(negocio_id) } else { None },
+                "negocio": negocio_nombre,
             }),
         );
     }
@@ -1049,65 +1192,424 @@ fn importar_venta(
     Ok((sale_id, false, aviso))
 }
 
+/// Importa una venta WiFi a un negocio de Mi Cadena (punto de venta asignado).
+///
+/// Igual que `importar_venta`, pero el inventario que se descuenta es
+/// `negocio_inventory` del punto y la venta queda en `negocio_sales`/_items,
+/// así que caja, historial y analítica del punto (y del consolidado de
+/// Mi Cadena) la ven de inmediato. La idempotencia vive en
+/// `wifi_imports_negocio(origen, folio)` y solo el punto tiene registro:
+/// un reenvío no duplica ventas.
+fn importar_venta_negocio(
+    conn: &rusqlite::Connection,
+    origen: &str,
+    dispositivo: &str,
+    negocio_id: i64,
+    venta: &VentaWifi,
+) -> Result<(i64, bool, Option<String>), String> {
+    let nombre_neg: String = conn
+        .query_row(
+            "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
+            rusqlite::params![negocio_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| format!("El negocio {} no existe o está inactivo", negocio_id))?;
+    let punto = format!("punto '{}'", nombre_neg);
+
+    if venta.items.is_empty() {
+        return Err("La venta no tiene productos".to_string());
+    }
+    let folio = venta.folio.trim().to_string();
+    if folio.is_empty() {
+        return Err("El folio de la venta está vacío".to_string());
+    }
+
+    // Idempotencia: si el dispositivo ya envió este folio, no se duplica.
+    let ya_importada: Option<i64> = conn
+        .query_row(
+            "SELECT negocio_sale_id FROM wifi_imports_negocio WHERE origen=?1 AND folio=?2",
+            rusqlite::params![origen, folio],
+            |row| row.get(0),
+        )
+        .ok();
+    if let Some(sale_id) = ya_importada {
+        return Ok((sale_id, true, None));
+    }
+
+    let modo_pago = venta
+        .modo_pago
+        .clone()
+        .unwrap_or_else(|| "efectivo".to_string())
+        .trim()
+        .to_lowercase();
+    if !["efectivo", "transferencia", "mixto"].contains(&modo_pago.as_str()) {
+        return Err(format!(
+            "El punto '{}' no registra ventas a crédito: usa efectivo, transferencia o mixto",
+            nombre_neg
+        ));
+    }
+    let fecha = venta
+        .fecha
+        .as_deref()
+        .and_then(fecha_valida)
+        .unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+
+    // Resolver productos por nombre; crea los que no existan en la computadora.
+    // (product_id, nombre, cantidad, precio_venta, precio_costo, aviso)
+    let mut filas: Vec<(i64, String, f64, f64, f64, Option<String>)> = Vec::new();
+    for item in &venta.items {
+        let cantidad = r2(item.cantidad);
+        if !(cantidad > 0.0) {
+            return Err(format!("Cantidad inválida para '{}'", item.nombre));
+        }
+        let nombre_normalizado = capitalizar(&item.nombre);
+        if nombre_normalizado.is_empty() {
+            return Err("Un ítem de la venta no tiene nombre".to_string());
+        }
+
+        let existente: Option<(i64, f64)> = conn
+            .query_row(
+                "SELECT id, precio_unitario FROM products
+                 WHERE LOWER(nombre)=LOWER(?1) AND activo=1 ORDER BY id LIMIT 1",
+                rusqlite::params![nombre_normalizado],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+
+        let (product_id, costo, mut aviso) = match existente {
+            Some((id, costo)) => (id, costo, None),
+            None => {
+                let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                let categoria = item.categoria.clone().unwrap_or_default();
+                let unidad = item
+                    .unidad_medida
+                    .clone()
+                    .filter(|u| !u.trim().is_empty())
+                    .unwrap_or_else(|| "Unidades".to_string());
+                let costo_item = item.precio_costo.unwrap_or(0.0).max(0.0);
+                conn.execute(
+                    "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, stock_minimo, created_at, updated_at)
+                     VALUES (?1, '', ?2, ?3, 0, ?4, 0, ?5, ?5)",
+                    rusqlite::params![nombre_normalizado, categoria, costo_item, unidad, now],
+                )
+                .map_err(|e| e.to_string())?;
+                let id = conn.last_insert_rowid();
+                crate::commands::pricing::registrar_observacion_costo(
+                    conn, id, costo_item, cantidad, &now,
+                )?;
+                conn.execute(
+                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+                     VALUES ('create', ?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        format!(
+                            "Producto '{}' creado al importar venta WiFi desde '{}' ({})",
+                            nombre_normalizado, dispositivo, punto
+                        ),
+                        id, cantidad, unidad, now
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                (
+                    id,
+                    costo_item,
+                    Some(format!(
+                        "Producto '{}' creado (no existía)",
+                        nombre_normalizado
+                    )),
+                )
+            }
+        };
+
+        // Fila del producto en el inventario del punto (puede no existir).
+        let (nombre, tiene_fila, precio_punto, cantidad_punto): (String, i64, f64, f64) = conn
+            .query_row(
+                "SELECT p.nombre,
+                        (CASE WHEN ni.id IS NULL THEN 0 ELSE 1 END),
+                        COALESCE(ni.precio_venta, 0),
+                        COALESCE(ni.cantidad, 0)
+                 FROM products p
+                 LEFT JOIN negocio_inventory ni
+                        ON ni.product_id = p.id AND ni.negocio_id = ?2
+                 WHERE p.id=?1",
+                rusqlite::params![product_id, negocio_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .map_err(|e| e.to_string())?;
+
+        let precio_venta = {
+            let enviado = item.precio_unitario.unwrap_or(0.0);
+            if enviado > 0.0 {
+                r2(enviado)
+            } else if precio_punto > 0.0 {
+                r2(precio_punto)
+            } else {
+                r2(costo)
+            }
+        };
+        let precio_costo = r2(item.precio_costo.unwrap_or(costo).max(0.0));
+
+        if tiene_fila == 0 {
+            // Producto sin fila en el punto (nuevo, o nunca transferido).
+            // Se crea con stock 0 y se avisa: el gerente repasa la fila.
+            conn.execute(
+                "INSERT INTO negocio_inventory (negocio_id, product_id, cantidad, precio_venta, stock_minimo, unidad_medida, updated_at)
+                 VALUES (?1, ?2, 0, ?3, 0, ?4, ?5)",
+                rusqlite::params![
+                    negocio_id,
+                    product_id,
+                    precio_venta,
+                    item.unidad_medida
+                        .clone()
+                        .filter(|u| !u.trim().is_empty())
+                        .unwrap_or_else(|| "Unidades".to_string()),
+                    fecha
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let base = format!(
+                "'{}' no tenía stock en el {}",
+                nombre, punto
+            );
+            aviso = match aviso {
+                Some(previo) if previo != base => Some(format!("{}; {}", previo, base)),
+                _ => Some(base),
+            };
+        } else {
+            conn.execute(
+                "UPDATE negocio_inventory SET cantidad = cantidad - ?1, updated_at = ?2
+                 WHERE negocio_id=?3 AND product_id=?4",
+                rusqlite::params![cantidad, fecha, negocio_id, product_id],
+            )
+            .map_err(|e| e.to_string())?;
+            // La fila se conserva (aunque quede 0) para no perder precio/mínimo/unidad.
+            let _ = cantidad_punto;
+        }
+
+        filas.push((
+            product_id,
+            nombre,
+            cantidad,
+            precio_venta,
+            precio_costo,
+            aviso,
+        ));
+    }
+
+    // Totales (recalculados aquí para que computadora y teléfono coincidan).
+    let mut total = 0.0;
+    for (_, _, cantidad, precio_venta, _, _) in &filas {
+        total = r2(total + r2(precio_venta * cantidad));
+    }
+
+    let mut monto_transferencia = r2(venta.monto_transferencia.unwrap_or(0.0).max(0.0));
+    let mut monto_efectivo = r2(venta.monto_efectivo.unwrap_or(0.0).max(0.0));
+    if venta.monto_transferencia.is_some_and(|v| v < 0.0)
+        || venta.monto_efectivo.is_some_and(|v| v < 0.0)
+    {
+        return Err("Los montos de pago no pueden ser negativos".to_string());
+    }
+    if monto_transferencia + monto_efectivo <= 0.005 {
+        // Dispositivos viejos enviaban 0/0 aunque el modo sí estaba definido.
+        match modo_pago.as_str() {
+            "efectivo" => monto_efectivo = total,
+            "transferencia" => monto_transferencia = total,
+            _ => {}
+        }
+    }
+    if (monto_transferencia + monto_efectivo - total).abs() > 0.01 {
+        return Err(format!(
+            "Los montos de pago ({:.2}) no coinciden con el total ({:.2})",
+            monto_transferencia + monto_efectivo,
+            total
+        ));
+    }
+
+    let dependiente = venta.dependiente.clone().unwrap_or_default();
+    let notas = format!("WiFi: {}", dispositivo);
+    conn.execute(
+        "INSERT INTO negocio_sales (negocio_id, total, dependiente, notas, modo_pago, monto_transferencia, monto_efectivo, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![negocio_id, total, dependiente, notas, modo_pago, monto_transferencia, monto_efectivo, fecha],
+    )
+    .map_err(|e| e.to_string())?;
+    let sale_id = conn.last_insert_rowid();
+
+    let mut avisos: Vec<String> = Vec::new();
+    for (product_id, nombre, cantidad, precio_venta, precio_costo, aviso) in &filas {
+        let subtotal = r2(precio_venta * cantidad);
+        let ganancia = r2((precio_venta - precio_costo) * cantidad);
+        conn.execute(
+            "INSERT INTO negocio_sale_items (negocio_sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![sale_id, product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
+             VALUES ('sale', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!(
+                    "Venta #{} por WiFi desde '{}' al {}: se vendió {}x '{}' (ganancia: ${:.2})",
+                    sale_id, dispositivo, punto, cantidad, nombre, ganancia
+                ),
+                product_id, cantidad, sale_id, fecha
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        if let Some(a) = aviso {
+            if !avisos.contains(a) {
+                avisos.push(a.clone());
+            }
+        }
+    }
+
+    conn.execute(
+        "INSERT INTO wifi_imports_negocio (origen, folio, negocio_sale_id, created_at) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![origen, folio, sale_id, fecha],
+    )
+    .map_err(|e| e.to_string())?;
+
+    conn.execute(
+        "INSERT INTO movements (tipo, descripcion, created_at)
+         VALUES ('wifi_import', ?1, ?2)",
+        rusqlite::params![
+            format!(
+                "Importada venta WiFi #{} desde '{}' al {} ({} productos, ${:.2})",
+                sale_id,
+                dispositivo,
+                punto,
+                filas.len(),
+                total
+            ),
+            fecha
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let aviso = if avisos.is_empty() {
+        None
+    } else {
+        Some(avisos.join("; "))
+    };
+    Ok((sale_id, false, aviso))
+}
+
 // ---------------------------------------------------------------------------
 // Catálogo de la computadora (PC → teléfono)
 // ---------------------------------------------------------------------------
 
-/// Fotografía completa del inventario y la configuración de la computadora.
+/// Fotografía completa del inventario y la configuración de la computadora
+/// para un dispositivo.
 ///
-/// Incluye los productos activos con su fila de tienda (cantidad, precio de
-/// venta y stock mínimo) y los productos eliminados (para que el teléfono los
-/// desactive). Los productos eliminados que el teléfono no conoce simplemente
-/// se ignoran: no se crean productos muertos a partir de esta foto.
-fn construir_catalogo(app: &AppHandle) -> Result<Value, String> {
-    let db = app.state::<Database>();
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+/// - `negocio_id = 0` (tienda principal): incluye los productos activos con su
+///   fila de tienda (cantidad, precio de venta y stock mínimo) y los productos
+///   eliminados (para que el teléfono los desactive). Los productos eliminados
+///   que el teléfono no conoce simplemente se ignoran: no se crean productos
+///   muertos a partir de esta foto.
+/// - `negocio_id > 0` (punto de venta asignado): la foto es la del INVENTARIO
+///   de ese negocio en Mi Cadena (cantidad, precio de venta y stock mínimo de
+///   `negocio_inventory`), y el límite de transferencia es el del punto
+///   (`negocio_config`), con el nombre del punto como encabezado.
+///
+/// El teléfono aplica la foto igual en ambos casos sobre su base local; de
+/// este modo cada punto queda con el catálogo que le corresponde y el
+/// teléfono no ve inventario ajeno.
+fn construir_catalogo_db(conn: &rusqlite::Connection, negocio_id: i64) -> Result<Value, String> {
+    let (nombre_punto, limite_transferencia, sql_inventario): (String, i64, String) =
+        if negocio_id == 0 {
+            let nombre: String = conn
+                .query_row(
+                    "SELECT value FROM app_config WHERE key='business_name'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or_else(|_| "VentaBox".to_string());
+            let limite: i64 = conn
+                .query_row(
+                    "SELECT value FROM app_config WHERE key='transferencia_limite'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            (
+                nombre,
+                limite,
+                "SELECT p.nombre, COALESCE(p.descripcion,''), COALESCE(p.categoria,''),
+                        COALESCE(p.unidad_medida,'Unidades'), p.precio_unitario,
+                        COALESCE(p.stock_minimo,0), p.activo,
+                        si.cantidad, COALESCE(si.precio_venta, 0), COALESCE(si.stock_minimo,0)
+                 FROM products p
+                 LEFT JOIN store_inventory si ON si.product_id = p.id
+                 WHERE p.activo = 1
+                    OR (p.activo = 0 AND si.id IS NOT NULL)
+                    OR (p.activo = 0 AND p.updated_at >= datetime('now', 'localtime', '-365 days'))
+                 ORDER BY p.nombre COLLATE NOCASE"
+                    .to_string(),
+            )
+        } else {
+            // Punto de venta: sólo los productos con fila en ese negocio y
+            // productos eliminados de la central que el teléfono pudiese tener.
+            let nombre: String = conn
+                .query_row(
+                    "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
+                    rusqlite::params![negocio_id],
+                    |row| row.get(0),
+                )
+                .map_err(|_| format!("El negocio {} no existe o está inactivo", negocio_id))?;
+            let limite: f64 = conn
+                .query_row(
+                    "SELECT COALESCE(limite_transferencia,0) FROM negocio_config WHERE negocio_id=?1",
+                    rusqlite::params![negocio_id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0.0);
+            (
+                nombre,
+                r2(limite) as i64,
+                "SELECT p.nombre, COALESCE(p.descripcion,''), COALESCE(p.categoria,''),
+                        COALESCE(p.unidad_medida,'Unidades'), p.precio_unitario,
+                        COALESCE(p.stock_minimo,0), p.activo,
+                        ni.cantidad, COALESCE(ni.precio_venta, 0), COALESCE(ni.stock_minimo,0)
+                 FROM negocio_inventory ni
+                 JOIN products p ON p.id = ni.product_id
+                 WHERE ni.negocio_id = ?1
+                    AND (p.activo = 1 OR ni.id IS NOT NULL)
+                 ORDER BY p.nombre COLLATE NOCASE"
+                    .to_string(),
+            )
+        };
 
-    let limite_transferencia: i64 = conn
-        .query_row(
-            "SELECT value FROM app_config WHERE key='transferencia_limite'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .ok()
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(0);
-
-    // (nombre, descripcion, categoria, unidad_medida, costo, stock_minimo,
-    //  activo, tienda_cantidad, tienda_precio_venta, tienda_stock_minimo)
-    let mut stmt = conn
-        .prepare(
-            "SELECT p.nombre, COALESCE(p.descripcion,''), COALESCE(p.categoria,''),
-                    COALESCE(p.unidad_medida,'Unidades'), p.precio_unitario,
-                    COALESCE(p.stock_minimo,0), p.activo,
-                    si.cantidad, COALESCE(si.precio_venta, 0), COALESCE(si.stock_minimo,0)
-             FROM products p
-             LEFT JOIN store_inventory si ON si.product_id = p.id
-             WHERE p.activo = 1
-                OR (p.activo = 0 AND si.id IS NOT NULL)
-                OR (p.activo = 0 AND p.updated_at >= datetime('now', 'localtime', '-365 days'))
-             ORDER BY p.nombre COLLATE NOCASE",
-        )
-        .map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(&sql_inventario).map_err(|e| e.to_string())?;
     let mut productos: Vec<Value> = Vec::new();
-    let filas = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, f64>(4)?,
-                row.get::<_, f64>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, Option<f64>>(7)?,
-                row.get::<_, f64>(8)?,
-                row.get::<_, f64>(9)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
+    // (nombre, descripcion, categoria, unidad_medida, costo, stock_minimo,
+    //  activo, inventario_cantidad, inventario_precio_venta, inventario_minimo)
+    let leer_fila = |row: &rusqlite::Row<'_>| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, f64>(4)?,
+            row.get::<_, f64>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, Option<f64>>(7)?,
+            row.get::<_, f64>(8)?,
+            row.get::<_, f64>(9)?,
+        ))
+    };
+    let filas = if negocio_id == 0 {
+        stmt.query_map([], leer_fila)
+            .map_err(|e| e.to_string())?
+    } else {
+        stmt.query_map(rusqlite::params![negocio_id], leer_fila)
+            .map_err(|e| e.to_string())?
+    };
     for f in filas.filter_map(|f| f.ok()) {
-        let tienda = f.7.map(|cantidad| {
+        let inventario = f.7.map(|cantidad| {
             json!({
                 "cantidad": r2(cantidad),
                 "precio_venta": r2(f.8),
@@ -1122,19 +1624,13 @@ fn construir_catalogo(app: &AppHandle) -> Result<Value, String> {
             "precio_costo": r2(f.4),
             "stock_minimo": r2(f.5),
             "activo": f.6 != 0,
-            "tienda": tienda,
+            "tienda": inventario,
         }));
     }
 
     Ok(json!({
         "ok": true,
-        "negocio": conn
-            .query_row(
-                "SELECT value FROM app_config WHERE key='business_name'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or_else(|_| "VentaBox".to_string()),
+        "negocio": nombre_punto,
         "version": env!("CARGO_PKG_VERSION"),
         "generado": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         "config": { "limite_transferencia": limite_transferencia },
@@ -1275,6 +1771,13 @@ fn encabezados_dispositivo(db: &Database) -> Vec<(&'static str, String)> {
 pub struct PingResultado {
     pub negocio: String,
     pub version: String,
+    /// Nombre del punto WiFi asignado a este dispositivo en el servidor
+    /// (None si no hay asignación aún).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub punto: Option<String>,
+    /// Id del negocio de Mi Cadena asignado (None = tienda principal).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub negocio_id: Option<i64>,
 }
 
 fn ping_destino(
@@ -1291,6 +1794,15 @@ fn ping_destino(
     if !ok {
         return Err("El servidor no aceptó la conexión".to_string());
     }
+    let punto = respuesta
+        .get("punto")
+        .and_then(|p| p.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty());
+    let negocio_id = respuesta
+        .get("negocio_id")
+        .and_then(|n| n.as_i64())
+        .filter(|n| *n > 0);
     Ok(PingResultado {
         negocio: respuesta
             .get("negocio")
@@ -1302,6 +1814,8 @@ fn ping_destino(
             .and_then(|v| v.as_str())
             .unwrap_or("?")
             .to_string(),
+        punto,
+        negocio_id,
     })
 }
 
@@ -2291,9 +2805,257 @@ pub fn lan_descubrir_servidor(
 
 #[tauri::command]
 pub fn lan_dispositivos_conectados(
+    db: State<Database>,
     state: State<LanServerState>,
 ) -> Result<Vec<DispositivoVisto>, String> {
-    Ok(state.listar_dispositivos())
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let memoria = state
+        .dispositivos
+        .lock()
+        .map(|g| {
+            g.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<MemoriaDispositivos>()
+        })
+        .unwrap_or_default();
+    Ok(listar_puntos_interno(&conn, &memoria))
+}
+
+// ---------------------------------------------------------------------------
+// Puntos de venta WiFi (asignación a negocios de Mi Cadena)
+// ---------------------------------------------------------------------------
+
+pub type MemoriaDispositivos = HashMap<String, DispositivoVisto>;
+
+/// Lista de puntos WiFi = union de `wifi_puntos` (persistente, sobrevive al
+/// reinicio) y de los dispositivos vistos en esta sesión. Se entrega en la
+/// misma forma que los dispositivos (`DispositivoVisto`) para no duplicar
+/// tipos en la UI; los campos añadidos traen negocio/segundos.
+///
+/// Orden: primero los en línea (contacto < `EN_LINEA_SEGUNDOS` s), luego por
+/// último contacto descendente.
+fn listar_puntos_interno(
+    conn: &rusqlite::Connection,
+    memoria: &MemoriaDispositivos,
+) -> Vec<DispositivoVisto> {
+    use std::collections::BTreeMap;
+    let mut por_id: BTreeMap<String, DispositivoVisto> = BTreeMap::new();
+
+    // 1. Base persistente (con la asignación ya resuelta por el JOIN).
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT wp.dispositivo_id, wp.nombre, wp.nombre_equipo, wp.ip,
+                wp.ultima_conexion, wp.veces, wp.negocio_id, n.nombre
+         FROM wifi_puntos wp
+         LEFT JOIN negocios n ON n.id = wp.negocio_id",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            let alias: String = row.get(1)?;
+            let reportado: String = row.get(2)?;
+            let nombre_neg: Option<String> = row.get::<_, Option<String>>(7)?;
+            Ok(DispositivoVisto {
+                id: row.get(0)?,
+                nombre: if alias.trim().is_empty() { reportado } else { alias },
+                ip: row.get(3)?,
+                ultima_conexion: row.get(4)?,
+                veces: row.get::<_, i64>(5).unwrap_or(0).max(0) as u64,
+                primera: false,
+                negocio_id: row.get::<_, Option<i64>>(6)?,
+                negocio_nombre: nombre_neg.filter(|n| !n.trim().is_empty()),
+                segundos_sin_contacto: None,
+            })
+        }) {
+            for d in rows.filter_map(|r| r.ok()) {
+                por_id.insert(d.id.clone(), d);
+            }
+        }
+    }
+
+    // 2. Sesión en curso: mezcla IP/último contacto/veces/nombre reportado.
+    for (clave, d) in memoria {
+        let entrada = por_id
+            .entry(clave.clone())
+            .or_insert_with(|| DispositivoVisto {
+                id: clave.clone(),
+                nombre: String::new(),
+                ip: String::new(),
+                ultima_conexion: String::new(),
+                veces: 0,
+                primera: false,
+                negocio_id: None,
+                negocio_nombre: None,
+                segundos_sin_contacto: None,
+            });
+        if d.ultima_conexion >= entrada.ultima_conexion {
+            entrada.ultima_conexion = d.ultima_conexion.clone();
+            entrada.segundos_sin_contacto = d.segundos_sin_contacto.clone();
+        }
+        entrada.veces = entrada.veces.max(d.veces);
+        if !d.ip.trim().is_empty() {
+            entrada.ip = d.ip.clone();
+        }
+        // Si la fila persistente no tiene nombre (ni alias ni equipo), la
+        // sesión lo aporta ahora.
+        if entrada.nombre.trim().is_empty() && !d.nombre.trim().is_empty() {
+            entrada.nombre = d.nombre.clone();
+        }
+        entrada.primera = d.primera;
+    }
+
+    // 3. Resolución de asignación (para los que entraron sólo de memoria) y
+    //    cálculo de la frescura del contacto.
+    let mut lista: Vec<DispositivoVisto> = por_id.into_values().collect();
+    for d in &mut lista {
+        let (nid, nn) = negocio_y_nombre(conn, &d.id);
+        d.negocio_id = if nid > 0 { Some(nid) } else { None };
+        d.negocio_nombre = nn;
+        d.segundos_sin_contacto = segundos_desde(&d.ultima_conexion);
+    }
+
+    lista.sort_by(|a, b| {
+        let en_a = a
+            .segundos_sin_contacto
+            .map(|s| s <= EN_LINEA_SEGUNDOS)
+            .unwrap_or(false);
+        let en_b = b
+            .segundos_sin_contacto
+            .map(|s| s <= EN_LINEA_SEGUNDOS)
+            .unwrap_or(false);
+        match (en_b, en_a) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => b.ultima_conexion.cmp(&a.ultima_conexion),
+        }
+    });
+    // La marca `primera` es efímera de la sesión; la UI ya la consumió al
+    // recibirse el evento y aquí no debe repetir toasts.
+    for d in &mut lista {
+        d.primera = false;
+    }
+    lista
+}
+
+#[tauri::command]
+pub fn lan_listar_puntos(
+    db: State<Database>,
+    state: State<LanServerState>,
+) -> Result<Vec<DispositivoVisto>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let memoria = state
+        .dispositivos
+        .lock()
+        .map(|g| {
+            g.iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<MemoriaDispositivos>()
+        })
+        .unwrap_or_default();
+    Ok(listar_puntos_interno(&conn, &memoria))
+}
+
+/// Asigna (o reasigna) un dispositivo WiFi a un negocio de Mi Cadena, con
+/// alias opcional. `negocio_id: None` o `0` = tienda principal (se quita la
+/// asignación). Idempotente.
+#[tauri::command]
+pub fn lan_asignar_punto(
+    app: AppHandle,
+    db: State<Database>,
+    dispositivo_id: String,
+    negocio_id: Option<i64>,
+    alias: Option<String>,
+) -> Result<(), String> {
+    let device = dispositivo_id.trim().to_string();
+    if device.is_empty() || device == "sin-id" {
+        return Err("El dispositivo no envió su identificador".to_string());
+    }
+    // Sanitizar negocio: 0/None = tienda principal; un negocio inexistente o
+    // inactivo se rechaza (evita asignaciones muertas).
+    let nid = negocio_id.filter(|n| *n > 0);
+    if let Some(n) = nid {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        let existe: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM negocios WHERE id=?1 AND activo=1",
+                rusqlite::params![n],
+                |row| row.get(0),
+            )
+            .ok();
+        if existe.is_none() {
+            return Err(format!("El negocio {} no existe o está inactivo", n));
+        }
+    }
+
+    let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let alias_limpio = alias.map(|a| a.trim().to_string()).unwrap_or_default();
+    let bandera_negocio = if nid.is_some() { "si" } else { "no" };
+
+    {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO wifi_puntos
+                (dispositivo_id, negocio_id, nombre, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(dispositivo_id) DO UPDATE SET
+                negocio_id = CASE WHEN ?5 = 'si' THEN ?6 ELSE NULL END,
+                nombre = CASE WHEN ?7 != '' THEN ?7 ELSE nombre END",
+            rusqlite::params![
+                device,
+                nid,
+                alias_limpio,
+                ahora,
+                bandera_negocio,
+                nid,
+                alias_limpio,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let negocio_final: Option<i64> = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT negocio_id FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![device],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()
+        .filter(|n| *n > 0)
+    };
+    emitir(
+        &app,
+        "lan-punto-asignado",
+        json!({ "dispositivo_id": device, "negocio_id": negocio_final }),
+    );
+    Ok(())
+}
+
+/// Olvida un punto WiFi: borra su registro (y su asignación) de la computadora.
+#[tauri::command]
+pub fn lan_eliminar_punto(
+    app: AppHandle,
+    db: State<Database>,
+    state: State<LanServerState>,
+    dispositivo_id: String,
+) -> Result<bool, String> {
+    let device = dispositivo_id.trim().to_string();
+    if device.is_empty() {
+        return Err("Falta el identificador del dispositivo".to_string());
+    }
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let n = conn
+        .execute(
+            "DELETE FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![device],
+        )
+        .map_err(|e| e.to_string())?;
+    drop(conn);
+    state.quitar_dispositivo(&device);
+    emitir(
+        &app,
+        "lan-punto-asignado",
+        json!({ "dispositivo_id": device, "negocio_id": null }),
+    );
+    Ok(n > 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -2871,6 +3633,329 @@ mod tests {
             let res2 = aplicar_catalogo(&conn, &catalogo, ahora).unwrap();
             assert_eq!(res2.productos_creados, 0);
             assert_eq!(res2.stock_actualizado, 0);
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn negocio_hijo(conn: &rusqlite::Connection, nombre: &str) -> i64 {
+        let now = "2026-10-20 10:00:00";
+        conn.execute(
+            "INSERT INTO negocios (nombre, descripcion, activo, created_at) VALUES (?1, '', 1, ?2)",
+            rusqlite::params![nombre, now],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn producto_negocio(
+        conn: &rusqlite::Connection,
+        negocio_id: i64,
+        nombre: &str,
+        costo: f64,
+        cantidad: f64,
+        precio_venta: f64,
+    ) -> i64 {
+        let now = "2026-10-20 10:00:00";
+        conn.execute(
+            "INSERT INTO products (nombre, precio_unitario, cantidad_general, unidad_medida, created_at, updated_at)
+             VALUES (?1, ?2, 0, 'Unidades', ?3, ?3)",
+            rusqlite::params![nombre, costo, now],
+        )
+        .unwrap();
+        let pid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO negocio_inventory (negocio_id, product_id, cantidad, precio_venta, stock_minimo, unidad_medida, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, 'Unidades', ?5)",
+            rusqlite::params![negocio_id, pid, cantidad, precio_venta, now],
+        )
+        .unwrap();
+        pid
+    }
+
+    #[test]
+    fn importa_venta_al_negocio_asignado_y_es_idempotente() {
+        let dir = std::env::temp_dir().join(format!("vb_lan_{}_{}", "q", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+
+        let negocio_id;
+        let pid;
+        {
+            let conn = db.conn.lock().unwrap();
+            negocio_id = negocio_hijo(&conn, "Punto Céntrico");
+            pid = producto_negocio(&conn, negocio_id, "Refresco 600ml", 10.0, 5.0, 15.0);
+        }
+
+        let venta = venta_wifi("11", vec![("Refresco 600ml", 2.0, 15.0, 10.0)]);
+        let (sale_id, ya, aviso) = {
+            let conn = db.conn.lock().unwrap();
+            importar_venta_negocio(&conn, "d:punto1", "Teléfono Punto", negocio_id, &venta)
+        }
+        .unwrap();
+        assert!(!ya);
+        assert!(aviso.is_none(), "sin avisos: {}", aviso.unwrap_or_default());
+
+        {
+            let conn = db.conn.lock().unwrap();
+
+            // La venta vive en negocio_sales, NO en sales.
+            let (total, negocio, notas): (f64, i64, String) = conn
+                .query_row(
+                    "SELECT total, negocio_id, notas FROM negocio_sales WHERE id=?1",
+                    [sale_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert!((total - 30.0).abs() < 0.01, "total: {}", total);
+            assert_eq!(negocio, negocio_id);
+            assert!(notas.contains("WiFi"), "notas: {}", notas);
+
+            let en_sales: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sales WHERE id=?1", [sale_id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(en_sales, 0, "no debe tocar sales de la tienda central");
+
+            // El stock del punto queda en 3; la tienda central no cambia.
+            let stock: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM negocio_inventory WHERE negocio_id=?1 AND product_id=?2",
+                    rusqlite::params![negocio_id, pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!((stock - 3.0).abs() < 0.01, "stock punto: {}", stock);
+        }
+
+        // Idempotencia propia del punto.
+        let (sale_id2, ya2, _) = {
+            let conn = db.conn.lock().unwrap();
+            importar_venta_negocio(&conn, "d:punto1", "Teléfono Punto", negocio_id, &venta)
+        }
+        .unwrap();
+        assert!(ya2);
+        assert_eq!(sale_id, sale_id2);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn importa_venta_clasica_no_afecta_negocio() {
+        // La tienda central (id 0) sigue en sales/store_inventory aunque otra
+        // venta del mismo origen vaya al punto.
+        let dir = std::env::temp_dir().join(format!("vb_lan_{}_{}", "r", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+
+        let negocio_id;
+        let pid;
+        {
+            let conn = db.conn.lock().unwrap();
+            negocio_id = negocio_hijo(&conn, "Punto A");
+            pid = producto_negocio(&conn, negocio_id, "Manzanas 1kg", 5.0, 10.0, 8.0);
+            // También stock central del mismo producto.
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                 VALUES (?1, 4, 0, 8.0, 'Unidades', '2026-10-20 10:00:00', '')",
+                rusqlite::params![pid],
+            )
+            .unwrap();
+        }
+
+        let venta = venta_wifi("12", vec![("Manzanas 1kg", 1.0, 8.0, 5.0)]);
+        let (sale_central, _, _) = {
+            let conn = db.conn.lock().unwrap();
+            importar_venta(&conn, "d:otra", "Tel. Central", &venta)
+        }
+        .unwrap();
+        let (sale_negocio, _, _) = {
+            let conn = db.conn.lock().unwrap();
+            importar_venta_negocio(&conn, "d:otra", "Tel. Central", negocio_id, &venta)
+        }
+        .unwrap();
+
+        {
+            let conn = db.conn.lock().unwrap();
+            let (stock_central, stock_negocio): (f64, f64) = conn
+                .query_row(
+                    "SELECT (SELECT cantidad FROM store_inventory WHERE product_id=?1),
+                            (SELECT cantidad FROM negocio_inventory WHERE negocio_id=?2 AND product_id=?1)",
+                    rusqlite::params![pid, negocio_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert!((stock_central - 3.0).abs() < 0.01, "central: {}", stock_central);
+            assert!(
+                (stock_negocio - 9.0).abs() < 0.01,
+                "negocio: {}",
+                stock_negocio
+            );
+            let _ = sale_central;
+        }
+        let _ = sale_negocio;
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn importar_credito_al_negocio_se_rechaza() {
+        let dir = std::env::temp_dir().join(format!("vb_lan_{}_{}", "c", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+
+        let negocio_id;
+        {
+            let conn = db.conn.lock().unwrap();
+            negocio_id = negocio_hijo(&conn, "Punto B");
+            producto_negocio(&conn, negocio_id, "Galletas 100g", 3.0, 20.0, 6.0);
+        }
+
+        let mut venta = venta_wifi("13", vec![("Galletas 100g", 1.0, 6.0, 3.0)]);
+        venta.modo_pago = Some("credito".to_string());
+        venta.cliente = Some("Luis".to_string());
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            importar_venta_negocio(&conn, "d:punto2", "Tel. B", negocio_id, &venta)
+        };
+        assert!(res.is_err(), "crédito debe rechazarse en negocios");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn catalogo_del_punto_trae_solo_su_negocio() {
+        let dir = std::env::temp_dir().join(format!("vb_lan_{}_{}", "k", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+
+        let negocio_id;
+        let otro;
+        {
+            let conn = db.conn.lock().unwrap();
+            negocio_id = negocio_hijo(&conn, "Punto Bandera");
+            let _ = producto_negocio(&conn, negocio_id, "Sopa 250g", 4.0, 12.0, 7.0);
+            otro = negocio_hijo(&conn, "Otro Punto");
+            let _ = producto_negocio(&conn, otro, "Solo De Otro Punto", 1.0, 3.0, 5.0);
+            // Límite de transferencia propio del punto.
+            conn.execute(
+                "INSERT INTO negocio_config (negocio_id, limite_transferencia, updated_at)
+                 VALUES (?1, 500.0, '2026-10-20 10:00:00')",
+                rusqlite::params![negocio_id],
+            )
+            .unwrap();
+        }
+
+        let catalogo = {
+            let conn = db.conn.lock().unwrap();
+            construir_catalogo_db(&conn, negocio_id).unwrap()
+        };
+        assert_eq!(catalogo.get("negocio").and_then(|n| n.as_str()), Some("Punto Bandera"));
+        assert_eq!(
+            catalogo
+                .get("config")
+                .and_then(|c| c.get("limite_transferencia"))
+                .and_then(|l| l.as_i64()),
+            Some(500)
+        );
+        let productos = catalogo.get("productos").and_then(|p| p.as_array()).unwrap();
+        assert_eq!(productos.len(), 1, "solo el producto del punto");
+        assert_eq!(productos[0].get("nombre").and_then(|n| n.as_str()), Some("Sopa 250g"));
+        let tienda = productos[0].get("tienda").unwrap();
+        assert!(
+            (tienda.get("cantidad").and_then(|c| c.as_f64()).unwrap() - 12.0).abs() < 0.01,
+            "stock del punto en la foto: {:?}",
+            tienda
+        );
+
+        // Catálogo de la principal sigue intacto por negocio 0.
+        let central = {
+            let conn = db.conn.lock().unwrap();
+            construir_catalogo_db(&conn, 0).unwrap()
+        };
+        assert_eq!(
+            central.get("negocio").and_then(|n| n.as_str()),
+            Some("VentaBox")
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn asignacion_y_listado_de_puntos() {
+        let dir = std::env::temp_dir().join(format!("vb_lan_{}_{}", "a", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+
+        let negocio_id;
+        {
+            let conn = db.conn.lock().unwrap();
+            negocio_id = negocio_hijo(&conn, "Punto Vanguardia");
+
+            // Asignación guardada (simulando lan_asignar_punto sobre la BD).
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, negocio_id, nombre, nombre_equipo, ip, ultima_conexion, veces, created_at)
+                 VALUES ('dev-1', ?1, 'Cachuelo', 'VentaBox', '192.168.43.10', '2026-10-01 09:00:00', 5, '2026-10-01 09:00:00')",
+                rusqlite::params![negocio_id],
+            )
+            .unwrap();
+
+            // Resolución directa.
+            assert_eq!(negocio_id_de_dispositivo(&conn, "dev-1"), negocio_id);
+            assert_eq!(negocio_id_de_dispositivo(&conn, "dev-x"), 0);
+            assert_eq!(negocio_id_de_dispositivo(&conn, ""), 0);
+
+            // Punto sólo de sesión (sin fila persistente): entra por memoria.
+            let mut memoria = MemoriaDispositivos::new();
+            memoria.insert(
+                "dev-1".to_string(),
+                DispositivoVisto {
+                    id: "dev-1".to_string(),
+                    nombre: "Cachuelo".to_string(),
+                    ip: "192.168.43.10".to_string(),
+                    ultima_conexion: "2026-10-26 12:00:00".to_string(),
+                    veces: 9,
+                    primera: false,
+                    negocio_id: None,
+                    negocio_nombre: None,
+                    segundos_sin_contacto: None,
+                },
+            );
+            memoria.insert(
+                "dev-2".to_string(),
+                DispositivoVisto {
+                    id: "dev-2".to_string(),
+                    nombre: "Tel Centro".to_string(),
+                    ip: "192.168.43.11".to_string(),
+                    ultima_conexion: "2026-10-26 11:59:00".to_string(),
+                    veces: 1,
+                    primera: false,
+                    negocio_id: None,
+                    negocio_nombre: None,
+                    segundos_sin_contacto: None,
+                },
+            );
+
+            let lista = listar_puntos_interno(&conn, &memoria);
+            assert_eq!(lista.len(), 2, "persistente + sesión");
+
+            let dev1 = lista.iter().find(|d| d.id == "dev-1").unwrap();
+            assert_eq!(dev1.negocio_id, Some(negocio_id));
+            assert!(dev1.nombre == "Cachuelo");
+            assert!(dev1.veces >= 9, "veces máx entre BD y sesión: {}", dev1.veces);
+
+            let dev2 = lista.iter().find(|d| d.id == "dev-2").unwrap();
+            assert_eq!(dev2.negocio_id, None, "sin asignación = tienda principal");
+            assert_eq!(dev2.nombre, "Tel Centro");
+
+            // Los frescos primero.
+            assert!(lista[0].ultima_conexion >= lista[1].ultima_conexion);
         }
 
         fs::remove_dir_all(&dir).ok();

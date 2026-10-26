@@ -343,6 +343,12 @@ export default function WifiSection() {
                     {dispositivos.map((d) => (
                       <p key={d.id} className="text-xs text-surface-500">
                         {d.nombre || d.id} · <Monospace className="text-xs">{d.ip}</Monospace> · {t("{n} contacto(s)", { n: d.veces })}
+                        {d.negocio_id > 0 && d.negocio_nombre ? (
+                          <> · {t("Punto: {nombre}", { nombre: d.negocio_nombre })}</>
+                        ) : null}
+                        {d.en_linea ? (
+                          <> · <span className="text-success-500">{t("En línea")}</span></>
+                        ) : null}
                       </p>
                     ))}
                   </div>

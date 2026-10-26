@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 28] = [
+const EXPECTED_TABLES: [&str; 30] = [
     "products",
     "store_inventory",
     "movements",
@@ -32,6 +32,8 @@ const EXPECTED_TABLES: [&str; 28] = [
     "compra_items",
     "price_history",
     "wifi_imports",
+    "wifi_puntos",
+    "wifi_imports_negocio",
     "sync_tombstones",
 ];
 
@@ -489,6 +491,43 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_wifi_imports_sale ON wifi_imports(sale_id);",
         );
+        // Puntos de venta WiFi: cada dispositivo (teléfono) puede estar
+        // asignado a un negocio de Mi Cadena. negocio_id NULL = tienda
+        // principal. También funciona de registro persistente de dispositivos
+        // (alias, IP y último contacto sobreviven al reinicio). `nombre` es el
+        // alias del gerente y `nombre_equipo` el que reporta el dispositivo.
+        asegurar_tabla(
+            &conn,
+            "wifi_puntos",
+            "CREATE TABLE wifi_puntos (
+                dispositivo_id TEXT PRIMARY KEY,
+                negocio_id INTEGER REFERENCES negocios(id) ON DELETE SET NULL,
+                nombre TEXT NOT NULL DEFAULT '',
+                nombre_equipo TEXT NOT NULL DEFAULT '',
+                ip TEXT NOT NULL DEFAULT '',
+                ultima_conexion TEXT NOT NULL DEFAULT '',
+                veces INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT ''
+            )",
+        );
+        // Idempotencia de ventas WiFi importadas a negocios de Mi Cadena.
+        // (las ventas a la tienda central viven en wifi_imports.sale_id,
+        // que referencia sales(id); una tabla aparte evita mezclar claves
+        // de negocio_sales con la FK de sales).
+        asegurar_tabla(
+            &conn,
+            "wifi_imports_negocio",
+            "CREATE TABLE wifi_imports_negocio (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origen TEXT NOT NULL,
+                folio TEXT NOT NULL,
+                negocio_sale_id INTEGER NOT NULL REFERENCES negocio_sales(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                UNIQUE(origen, folio)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wifi_imports_negocio_sale
+                ON wifi_imports_negocio(negocio_sale_id);",
+        );
         // sales.subida_lan: fila de la cola de envío por WiFi (móvil).
         // 0 = pendiente de enviar; 1 = enviada (o generada en escritorio,
         // que solo recibe y nunca envía).
@@ -904,6 +943,28 @@ impl Database {
                 UNIQUE(origen, folio)
             );
             CREATE INDEX IF NOT EXISTS idx_wifi_imports_sale ON wifi_imports(sale_id);
+
+            CREATE TABLE IF NOT EXISTS wifi_puntos (
+                dispositivo_id TEXT PRIMARY KEY,
+                negocio_id INTEGER REFERENCES negocios(id) ON DELETE SET NULL,
+                nombre TEXT NOT NULL DEFAULT '',
+                nombre_equipo TEXT NOT NULL DEFAULT '',
+                ip TEXT NOT NULL DEFAULT '',
+                ultima_conexion TEXT NOT NULL DEFAULT '',
+                veces INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS wifi_imports_negocio (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                origen TEXT NOT NULL,
+                folio TEXT NOT NULL,
+                negocio_sale_id INTEGER NOT NULL REFERENCES negocio_sales(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL,
+                UNIQUE(origen, folio)
+            );
+            CREATE INDEX IF NOT EXISTS idx_wifi_imports_negocio_sale
+                ON wifi_imports_negocio(negocio_sale_id);
 
             -- Borrados locales que deben propagarse a la nube. Se guardan por
             -- tabla y clave (id numérico o fecha) para no reemplazar tablas

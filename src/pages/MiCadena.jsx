@@ -12,6 +12,7 @@ import { fmt2 } from "../utils/numbers";
 import { fechaLocal, primerDiaMesLocal, anioInicioLocal } from "../utils/date";
 import { Button, KpiCard, SectionCard, Input, CollapsibleSection } from "../components/ui";
 import CadenaCharts from "./components/CadenaCharts";
+import WifiPuntos from "./components/WifiPuntos";
 
 const PERIODOS_CADENA = [
   { key: "day", label: "Hoy", icon: Sun },
@@ -290,6 +291,8 @@ export default function MiCadena() {
           <CadenaCharts analitica={analiticaView} desde={rangoAnalitica.desde} hasta={rangoAnalitica.hasta} />
         )}
       </SectionCard>
+
+      <WifiPuntos />
     </div>
   );
 }

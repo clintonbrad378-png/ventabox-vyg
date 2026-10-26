@@ -55,6 +55,9 @@ export function useLanWifi({ toasts = true } = {}) {
           success(t("Dispositivo conectado por WiFi: {nombre}", { nombre: d.nombre || d.id || "" }));
         }
       }),
+      listen("lan-punto-asignado", () => {
+        invoke("lan_dispositivos_conectados").then(setDispositivos).catch(() => {});
+      }),
       listen("lan-servidor-encontrado", (e) => {
         invoke("lan_obtener_servidor").then((g) => setDestino(g)).catch(() => {});
         const s = e.payload || {};

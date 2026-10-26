@@ -14,6 +14,7 @@ sincronización opcional a **Supabase** para consulta remota desde el celular.
 - **Licencias**: activación por archivo firmado (Ed25519) ligado al fingerprint del hardware.
 - **Supabase (opcional)**: la app sube datos a la nube y un panel web estático (solo lectura) permite consultarlos con PIN desde el celular.
 - **Ventas por WiFi (red local)**: en **Mi Caja** hay un acceso directo con el estado de conexión, el botón **Enviar ahora**, el **envío automático** (al detectar la conexión con la computadora o cada periodo configurable de 1–60 min) y la lista de **dispositivos detectados**. El teléfono puede encontrar el servidor solo con «Buscar PC» (descubrimiento por UDP), sin escribir IP/PIN a mano; cuando un dispositivo se conecta al servidor, la app lo notifica en vivo.
+- **Puntos de venta WiFi por negocio (Mi Cadena)**: cada teléfono que envía ventas por WiFi se lista en **Mis Negocios → Puntos de venta por WiFi** con su estado en línea y ahí puede asignársele un negocio de la cadena; sus ventas se registran entonces en la caja e inventario de ese negocio (idempotentes, sin crédito en los puntos), el teléfono recibe el catálogo de SU negocio al sincronizar y la tienda principal sigue recibiendo las ventas de los teléfonos sin asignar.
 
 ## Estructura
 

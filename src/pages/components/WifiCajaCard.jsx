@@ -139,9 +139,18 @@ export default function WifiCajaCard() {
           </p>
           <div className="flex flex-wrap gap-2">
             {lan.dispositivos.slice(0, 6).map((d) => (
-              <Badge key={d.id} variant="secondary" size="sm" dot>
+              <Badge
+                key={d.id}
+                variant={d.en_linea ? "success" : "secondary"}
+                size="sm"
+                dot
+                title={d.negocio_nombre || t("Tienda principal")}
+              >
                 <Smartphone size={12} />
                 {d.nombre || d.id.slice(0, 8)}
+                {d.negocio_id > 0 && d.negocio_nombre && (
+                  <span className="text-primary-400">· {d.negocio_nombre}</span>
+                )}
                 {(d.ultima_conexion || "").length >= 16 && (
                   <span className="text-surface-500 font-mono">
                     {t("últ. {hora}", { hora: d.ultima_conexion.slice(11, 16) })}
@@ -150,6 +159,11 @@ export default function WifiCajaCard() {
               </Badge>
             ))}
           </div>
+          <p className="text-xs text-surface-600 mt-2">
+            {t(
+              "Si un teléfono debe sumar a otro negocio (punto de Mi Cadena), asígnalo en Mis Negocios → «Puntos de venta por WiFi»."
+            )}
+          </p>
         </div>
       )}
     </SectionCard>

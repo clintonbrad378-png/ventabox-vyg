@@ -192,6 +192,9 @@ pub fn run() {
             commands::lan::lan_sincronizar_catalogo,
             commands::lan::lan_descubrir_servidor,
             commands::lan::lan_dispositivos_conectados,
+            commands::lan::lan_listar_puntos,
+            commands::lan::lan_asignar_punto,
+            commands::lan::lan_eliminar_punto,
             commands::lan::lan_obtener_auto,
             commands::lan::lan_guardar_auto,
         ])
