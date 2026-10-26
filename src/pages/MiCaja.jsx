@@ -5,6 +5,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { fechaLocal } from "../utils/date";
+import WifiCajaCard from "./components/WifiCajaCard";
 import {
   Button, Input, Select, SectionCard, Badge,
   Table, TableHeader, TableBody, TableRow, Th, Td, KpiCard,
@@ -124,6 +125,8 @@ export default function MiCaja() {
           sub={t("{n} venta(s) por cobrar", { n: k?.num_pendientes || 0 })}
         />
       </div>
+
+      <WifiCajaCard />
 
       {!filtrado && (caja?.por_dependiente || []).length > 1 && (
         <SectionCard title={t("Por dependiente")} icon={Wallet}>

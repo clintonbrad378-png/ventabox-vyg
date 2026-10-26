@@ -32,11 +32,12 @@
 //! corriendo en la computadora del gerente. La app solo necesita que ambos
 //! equipos compartan red.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDateTime};
 use rand::Rng;
@@ -50,6 +51,8 @@ use crate::util::r2;
 const PUERTO_PREFERIDO: u16 = 14551;
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const MAX_HEADER: usize = 64 * 1024;
+const PUERTO_DISCOVERY: u16 = 14552;
+const SONDA_DISCOVERY: &[u8] = b"ventabox-descubrir";
 
 // ---------------------------------------------------------------------------
 // Estado del servidor en la app
@@ -58,6 +61,7 @@ const MAX_HEADER: usize = 64 * 1024;
 #[derive(Default)]
 pub struct LanServerState {
     servidor: Mutex<Option<ServidorActivo>>,
+    dispositivos: Mutex<HashMap<String, DispositivoVisto>>,
 }
 
 struct ServidorActivo {
@@ -74,6 +78,17 @@ pub struct EstadoServidor {
     pub ips: Vec<String>,
 }
 
+/// Dispositivo que contactó al servidor LAN de esta app (teléfono o equipo).
+#[derive(Debug, Clone, Serialize)]
+pub struct DispositivoVisto {
+    pub id: String,
+    pub nombre: String,
+    pub ip: String,
+    pub ultima_conexion: String,
+    pub veces: u64,
+    pub primera: bool,
+}
+
 impl EstadoServidor {
     fn inactivo() -> Self {
         Self {
@@ -83,6 +98,75 @@ impl EstadoServidor {
             ips: Vec::new(),
         }
     }
+}
+
+impl LanServerState {
+    /// Registra un contacto (ping, envío o sincronización) de un dispositivo.
+    /// Devuelve el registro actualizado; `primera` es `true` la primera vez
+    /// que se ve ese dispositivo (útil para notificar al gerente).
+    fn registrar_contacto(
+        &self,
+        id: Option<String>,
+        nombre: String,
+        ip: Option<String>,
+    ) -> Option<DispositivoVisto> {
+        let clave = id
+            .or_else(|| ip.clone())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())?;
+        let ip_texto = ip.filter(|s| !s.trim().is_empty()).unwrap_or_default();
+        let mut guard = self.dispositivos.lock().ok()?;
+        let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let visto = match guard.get_mut(&clave) {
+            Some(d) => {
+                d.veces += 1;
+                d.ultima_conexion.clone_from(&ahora);
+                if !nombre.trim().is_empty() {
+                    d.nombre.clone_from(&nombre);
+                }
+                if !ip_texto.trim().is_empty() {
+                    d.ip.clone_from(&ip_texto);
+                }
+                d.clone()
+            }
+            None => {
+                let d = DispositivoVisto {
+                    id: clave.clone(),
+                    nombre: if nombre.trim().is_empty() {
+                        "Dispositivo".to_string()
+                    } else {
+                        nombre.clone()
+                    },
+                    ip: ip_texto,
+                    ultima_conexion: ahora.clone(),
+                    veces: 1,
+                    primera: true,
+                };
+                guard.insert(clave.clone(), d.clone());
+                d
+            }
+        };
+        Some(visto)
+    }
+
+    fn listar_dispositivos(&self) -> Vec<DispositivoVisto> {
+        let guard = self
+            .dispositivos
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut lista: Vec<DispositivoVisto> = guard.values().cloned().collect();
+        for d in &mut lista {
+            d.primera = false;
+        }
+        lista.sort_by(|a, b| b.ultima_conexion.cmp(&a.ultima_conexion));
+        lista
+    }
+}
+
+/// Emite un evento a la webview (silencioso: la UI debe arreglárselas sin él).
+fn emitir(app: &AppHandle, evento: &str, payload: impl Serialize + Clone) {
+    use tauri::Emitter;
+    let _ = app.emit(evento, payload);
 }
 
 fn generar_pin() -> String {
@@ -210,10 +294,16 @@ pub fn lan_servidor_iniciar(
         .port();
 
     let detener = Arc::new(AtomicBool::new(false));
+    let app_para_conexiones = app.clone();
     std::thread::spawn({
         let pin = pin.clone();
         let detener = detener.clone();
-        move || atender_conexiones(app, listener, pin, detener)
+        move || atender_conexiones(app_para_conexiones, listener, pin, detener)
+    });
+    std::thread::spawn({
+        let pin = pin.clone();
+        let detener = detener.clone();
+        move || responder_descubrimiento(app, puerto, pin, detener)
     });
 
     *state.servidor.lock().map_err(|e| e.to_string())? = Some(ServidorActivo {
@@ -261,6 +351,73 @@ fn atender_conexiones(app: AppHandle, listener: TcpListener, pin: String, detene
 }
 
 // ---------------------------------------------------------------------------
+// Descubrimiento por UDP: los móviles sondean esta red y aquí se responde con
+// ip/puerto/PIN para que encuentren el servidor sin teclearlo a mano
+// ---------------------------------------------------------------------------
+
+fn negocio_de_db(app: &AppHandle) -> String {
+    let db = app.state::<Database>();
+    let Ok(conn) = db.conn.lock() else {
+        return "VentaBox".to_string();
+    };
+    conn.query_row(
+        "SELECT value FROM app_config WHERE key='business_name'",
+        [],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|s| !s.trim().is_empty())
+    .unwrap_or_else(|| "VentaBox".to_string())
+}
+
+fn registrar_visita(app: &AppHandle, id: Option<&str>, nombre: Option<&str>, ip: Option<String>) {
+    let id = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if id.is_none() && ip.is_none() {
+        return;
+    }
+    let estado = app.state::<LanServerState>();
+    let visto = estado.registrar_contacto(id, nombre.unwrap_or("").to_string(), ip);
+    if let Some(v) = visto {
+        if v.primera {
+            emitir(app, "lan-dispositivo-conectado", v);
+        }
+    }
+}
+
+fn responder_descubrimiento(app: AppHandle, puerto_tcp: u16, pin: String, detener: Arc<AtomicBool>) {
+    let Ok(socket) = UdpSocket::bind(("0.0.0.0", PUERTO_DISCOVERY)) else {
+        return;
+    };
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(400)));
+    let mut buf = [0u8; 256];
+    while !detener.load(Ordering::Relaxed) {
+        match socket.recv_from(&mut buf) {
+            Ok((n, dst)) => {
+                if &buf[..n] != SONDA_DISCOVERY {
+                    continue;
+                }
+                let negocio = negocio_de_db(&app);
+                let aviso = json!({
+                    "ok": true,
+                    "puerto": puerto_tcp,
+                    "pin": pin,
+                    "negocio": negocio,
+                    "ips": ips_locales(),
+                });
+                let _ = socket.send_to(aviso.to_string().as_bytes(), dst);
+            }
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(400)),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Servidor HTTP minimalista (endpoints propios, JSON, una petición por
 // conexión con `Connection: close`)
 // ---------------------------------------------------------------------------
@@ -269,6 +426,8 @@ struct Peticion {
     metodo: String,
     ruta: String,
     pin: Option<String>,
+    device: Option<String>,
+    nombre: Option<String>,
     body: Vec<u8>,
 }
 
@@ -326,6 +485,8 @@ fn leer_peticion(mut stream: &TcpStream) -> Result<Peticion, String> {
         .to_string();
 
     let mut pin = None;
+    let mut device = None;
+    let mut nombre = None;
     let mut content_length = 0usize;
     for linea in lineas {
         if let Some((k, v)) = linea.split_once(':') {
@@ -333,6 +494,10 @@ fn leer_peticion(mut stream: &TcpStream) -> Result<Peticion, String> {
             let v = v.trim().to_string();
             if k == "x-vb-pin" {
                 pin = Some(v);
+            } else if k == "x-vb-device" {
+                device = Some(v);
+            } else if k == "x-vb-nombre" {
+                nombre = Some(v);
             } else if k == "content-length" {
                 content_length = v.parse().unwrap_or(0);
             }
@@ -354,7 +519,7 @@ fn leer_peticion(mut stream: &TcpStream) -> Result<Peticion, String> {
     }
     let body = buffer[inicio_body..inicio_body + content_length].to_vec();
 
-    Ok(Peticion { metodo, ruta, pin, body })
+    Ok(Peticion { metodo, ruta, pin, device, nombre, body })
 }
 
 fn responder(mut stream: &TcpStream, status: u16, cuerpo: &Value) {
@@ -379,6 +544,7 @@ fn responder(mut stream: &TcpStream, status: u16, cuerpo: &Value) {
 }
 
 fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
+    let peer_ip = stream.peer_addr().ok().map(|a| a.ip().to_string());
     let resultado = (|| -> Result<(), String> {
         let peticion = leer_peticion(&stream)?;
         if peticion.pin.as_deref().unwrap_or("") != pin {
@@ -387,6 +553,7 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
         }
         match (peticion.metodo.as_str(), peticion.ruta.as_str()) {
             ("POST", "/api/ping") => {
+                registrar_visita(&app, peticion.device.as_deref(), peticion.nombre.as_deref(), peer_ip.clone());
                 let negocio: String = {
                     let db = app.state::<Database>();
                     let conn = db.conn.lock().map_err(|e| e.to_string())?;
@@ -411,6 +578,15 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
             ("POST", "/api/ventas") => {
                 let lote: LoteWifi = serde_json::from_slice(&peticion.body)
                     .map_err(|e| format!("JSON inválido: {}", e))?;
+                // El cuerpo del lote trae la identidad más fiable del emisor.
+                let id_lote = lote.dispositivo_id.clone().unwrap_or_default();
+                let nombre_lote = lote.dispositivo.clone().unwrap_or_default();
+                registrar_visita(
+                    &app,
+                    Some(if id_lote.trim().is_empty() { "sin-id" } else { id_lote.as_str() }),
+                    Some(nombre_lote.as_str()),
+                    peer_ip.clone(),
+                );
                 let resultados = procesar_lote(&app, &lote);
                 responder(
                     &stream,
@@ -425,6 +601,7 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
             // El teléfono pide la fotografía completa del inventario/config de
             // la computadora para sincronizar los cambios que hizo el gerente.
             ("POST", "/api/catalogo") => {
+                registrar_visita(&app, peticion.device.as_deref(), peticion.nombre.as_deref(), peer_ip.clone());
                 let catalogo = construir_catalogo(&app)?;
                 responder(&stream, 200, &catalogo);
                 Ok(())
@@ -896,12 +1073,21 @@ fn construir_catalogo(app: &AppHandle) -> Result<Value, String> {
 const TIMEOUT_CONEXION: Duration = Duration::from_secs(6);
 const TIMEOUT_ENVIO: Duration = Duration::from_secs(90);
 
-fn http_post_json(url: &str, pin: &str, body: &Value) -> Result<Value, String> {
+fn http_post_json(
+    url: &str,
+    pin: &str,
+    body: &Value,
+    extras: &[(&str, String)],
+) -> Result<Value, String> {
     let agent = ureq::AgentBuilder::new().timeout(TIMEOUT_ENVIO).build();
-    let response = agent
+    let mut peticion = agent
         .post(url)
         .timeout(TIMEOUT_CONEXION)
-        .set("X-VB-Pin", pin)
+        .set("X-VB-Pin", pin);
+    for (k, v) in extras {
+        peticion = peticion.set(k, v);
+    }
+    let response = peticion
         .send_json(body.clone())
         .map_err(|e| match e {
             ureq::Error::Status(code, resp) => {
@@ -942,14 +1128,17 @@ fn validar_destino(destino: &ServidorDestino) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn lan_guardar_servidor(db: State<Database>, destino: ServidorDestino) -> Result<(), String> {
+fn guardar_destino(conn: &rusqlite::Connection, destino: &ServidorDestino) -> Result<(), String> {
+    let destino = ServidorDestino {
+        ip: destino.ip.trim().to_string(),
+        puerto: destino.puerto,
+        pin: destino.pin.trim().to_string(),
+    };
     validar_destino(&destino)?;
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
     for (key, valor) in [
-        ("lan_cliente_ip", destino.ip.trim().to_string()),
+        ("lan_cliente_ip", destino.ip.clone()),
         ("lan_cliente_puerto", destino.puerto.to_string()),
-        ("lan_cliente_pin", destino.pin.trim().to_string()),
+        ("lan_cliente_pin", destino.pin.clone()),
     ] {
         conn.execute(
             "INSERT OR REPLACE INTO app_config (key, value) VALUES (?1, ?2)",
@@ -961,8 +1150,12 @@ pub fn lan_guardar_servidor(db: State<Database>, destino: ServidorDestino) -> Re
 }
 
 #[tauri::command]
-pub fn lan_obtener_servidor(db: State<Database>) -> Result<Option<ServidorDestino>, String> {
+pub fn lan_guardar_servidor(db: State<Database>, destino: ServidorDestino) -> Result<(), String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    guardar_destino(&conn, &destino)
+}
+
+fn leer_destino_guardado(conn: &rusqlite::Connection) -> Option<ServidorDestino> {
     let get = |key: &str| -> Option<String> {
         conn.query_row(
             "SELECT value FROM app_config WHERE key=?1",
@@ -976,10 +1169,32 @@ pub fn lan_obtener_servidor(db: State<Database>) -> Result<Option<ServidorDestin
     let pin = get("lan_cliente_pin");
     match (ip, puerto, pin) {
         (Some(ip), Some(puerto), Some(pin)) if !ip.is_empty() => {
-            Ok(Some(ServidorDestino { ip, puerto, pin }))
+            Some(ServidorDestino { ip, puerto, pin })
         }
-        _ => Ok(None),
+        _ => None,
     }
+}
+
+#[tauri::command]
+pub fn lan_obtener_servidor(db: State<Database>) -> Result<Option<ServidorDestino>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    Ok(leer_destino_guardado(&conn))
+}
+
+fn encabezados_dispositivo(db: &Database) -> Vec<(&'static str, String)> {
+    let id = dispositivo_id(db).unwrap_or_default();
+    let negocio: String = {
+        let Ok(conn) = db.conn.lock() else {
+            return vec![("X-Vb-Device", id)];
+        };
+        conn.query_row(
+            "SELECT value FROM app_config WHERE key='business_name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|_| "VentaBox".to_string())
+    };
+    vec![("X-Vb-Device", id), ("X-Vb-Nombre", negocio)]
 }
 
 #[derive(Debug, Serialize)]
@@ -988,11 +1203,13 @@ pub struct PingResultado {
     pub version: String,
 }
 
-#[tauri::command]
-pub fn lan_probar_conexion(destino: ServidorDestino) -> Result<PingResultado, String> {
-    validar_destino(&destino)?;
+fn ping_destino(
+    destino: &ServidorDestino,
+    extras: &[(&str, String)],
+) -> Result<PingResultado, String> {
+    validar_destino(destino)?;
     let url = format!("http://{}:{}/api/ping", destino.ip.trim(), destino.puerto);
-    let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}))?;
+    let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), extras)?;
     let ok = respuesta.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
     if !ok {
         return Err("El servidor no aceptó la conexión".to_string());
@@ -1009,6 +1226,15 @@ pub fn lan_probar_conexion(destino: ServidorDestino) -> Result<PingResultado, St
             .unwrap_or("?")
             .to_string(),
     })
+}
+
+#[tauri::command]
+pub fn lan_probar_conexion(
+    db: State<Database>,
+    destino: ServidorDestino,
+) -> Result<PingResultado, String> {
+    let extras = encabezados_dispositivo(&db);
+    ping_destino(&destino, &extras)
 }
 
 // ---------------------------------------------------------------------------
@@ -1164,11 +1390,12 @@ pub fn lan_enviar_ventas(
 
 /// Envío de la cola de ventas pendientes a la computadora. Reutilizado por el
 /// comando clásico y por `lan_sincronizar_catalogo` (que empuja las ventas
-/// antes de descargar el catálogo, para que la computadora descunte ese stock).
+/// antes de descargar el catálogo, para que la computadora descunte ese stock)
+/// y por el envío automático.
 fn enviar_ventas_interno(db: &Database, destino: &ServidorDestino) -> Result<EnvioResultado, String> {
     validar_destino(&destino)?;
-    let dispositivo_local = dispositivo_id(&db)?;
-    let pendientes = recoger_pendientes(&db)?;
+    let dispositivo_local = dispositivo_id(db)?;
+    let pendientes = recoger_pendientes(db)?;
     if pendientes.cantidad == 0 {
         return Ok(EnvioResultado {
             enviadas: 0,
@@ -1187,6 +1414,10 @@ fn enviar_ventas_interno(db: &Database, destino: &ServidorDestino) -> Result<Env
         )
         .unwrap_or_else(|_| "VentaBox".to_string())
     };
+    let extras = vec![
+        ("X-Vb-Device", dispositivo_local.clone()),
+        ("X-Vb-Nombre", negocio.clone()),
+    ];
 
     let payload = json!({
         "dispositivo": negocio,
@@ -1215,7 +1446,7 @@ fn enviar_ventas_interno(db: &Database, destino: &ServidorDestino) -> Result<Env
     });
 
     let url = format!("http://{}:{}/api/ventas", destino.ip.trim(), destino.puerto);
-    let respuesta = http_post_json(&url, destino.pin.trim(), &payload)?;
+    let respuesta = http_post_json(&url, destino.pin.trim(), &payload, &extras)?;
     let resultados = respuesta
         .get("resultados")
         .and_then(|r| r.as_array())
@@ -1674,22 +1905,23 @@ fn aplicar_stock_catalogo(
 /// 2. Descarga `/api/catalogo` con toda la foto del inventario/config.
 /// 3. Aplica los cambios en una transacción: crea, actualiza, ajusta stock y
 ///    desactiva productos eliminados por el gerente.
-#[tauri::command]
-pub fn lan_sincronizar_catalogo(
-    db: State<Database>,
-    destino: ServidorDestino,
+/// Reutilizado por el comando manual y por el envío automático.
+fn sincronizar_catalogo_interno(
+    db: &Database,
+    destino: &ServidorDestino,
 ) -> Result<SincroResultado, String> {
     validar_destino(&destino)?;
 
     // 1) Primero van las ventas pendientes: así la computadora ya descuntó de
     //    su stock lo vendido en el teléfono y el catálogo que baja no puede
     //    "revivir" mercancía ya vendida.
-    let envio = enviar_ventas_interno(&db, &destino)
+    let envio = enviar_ventas_interno(db, &destino)
         .map_err(|e| format!("No se pudo sincronizar (falló el envío de ventas): {}", e))?;
 
     // 2) Descarga del catálogo de la computadora.
     let url = format!("http://{}:{}/api/catalogo", destino.ip.trim(), destino.puerto);
-    let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}))?;
+    let extras = encabezados_dispositivo(db);
+    let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), &extras)?;
     if !respuesta.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
         return Err("La computadora no respondió con su catálogo".to_string());
     }
@@ -1735,6 +1967,327 @@ pub fn lan_sincronizar_catalogo(
     detalles.append(&mut res.detalles);
     res.detalles = detalles;
     Ok(res)
+}
+
+#[tauri::command]
+pub fn lan_sincronizar_catalogo(
+    db: State<Database>,
+    destino: ServidorDestino,
+) -> Result<SincroResultado, String> {
+    sincronizar_catalogo_interno(&db, &destino)
+}
+
+// ---------------------------------------------------------------------------
+// Descubrimiento de la computadora (emisor): sondea la red WiFi buscando el
+// servidor de transferencia; devuelve la lista de equipos que respondieron.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ServidorDescubierto {
+    pub ip: String,
+    pub puerto: u16,
+    pub pin: String,
+    pub negocio: String,
+}
+
+fn descubrir_servidores(duracion_ms: u64) -> Vec<ServidorDescubierto> {
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+        return Vec::new();
+    };
+    let _ = socket.set_broadcast(true);
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(400)));
+    for dir in [
+        format!("255.255.255.255:{}", PUERTO_DISCOVERY),
+        format!("127.0.0.1:{}", PUERTO_DISCOVERY),
+    ] {
+        let _ = socket.send_to(SONDA_DISCOVERY, dir.as_str());
+    }
+
+    let mut encontrados: Vec<ServidorDescubierto> = Vec::new();
+    let mut buf = [0u8; 1024];
+    let inicio = Instant::now();
+    while inicio.elapsed() < Duration::from_millis(duracion_ms.max(300)) {
+        match socket.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                let Ok(aviso) = serde_json::from_slice::<Value>(&buf[..n]) else {
+                    continue;
+                };
+                if aviso.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                    continue;
+                }
+                let puerto = aviso.get("puerto").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
+                if puerto == 0 {
+                    continue;
+                }
+                let ip = src.ip().to_string();
+                if encontrados.iter().any(|s| s.ip == ip && s.puerto == puerto) {
+                    continue;
+                }
+                encontrados.push(ServidorDescubierto {
+                    ip,
+                    puerto,
+                    pin: aviso
+                        .get("pin")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    negocio: aviso
+                        .get("negocio")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("VentaBox")
+                        .to_string(),
+                });
+            }
+            Err(ref e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        }
+    }
+    encontrados
+}
+
+#[tauri::command]
+pub fn lan_descubrir_servidor(duracion_ms: Option<u64>) -> Result<Vec<ServidorDescubierto>, String> {
+    Ok(descubrir_servidores(duracion_ms.unwrap_or(1500)))
+}
+
+#[tauri::command]
+pub fn lan_dispositivos_conectados(
+    state: State<LanServerState>,
+) -> Result<Vec<DispositivoVisto>, String> {
+    Ok(state.listar_dispositivos())
+}
+
+// ---------------------------------------------------------------------------
+// Configuración del envío automático
+// ---------------------------------------------------------------------------
+
+/// Ajustes de la actualización automática: al detectar la conexión con la
+/// computadora (o cada periodo fijo) se empuja la cola y se baja el catálogo.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AutoEnvioConfig {
+    pub activo: bool,
+    /// Minutos entre actualizaciones automáticas (1–1440).
+    pub intervalo: u64,
+}
+
+fn leer_auto(conn: &rusqlite::Connection) -> AutoEnvioConfig {
+    let activo: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_config WHERE key='lan_auto'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    let intervalo: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_config WHERE key='lan_auto_intervalo'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    AutoEnvioConfig {
+        activo: activo.map(|v| v == "true").unwrap_or(false),
+        intervalo: intervalo
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(5)
+            .clamp(1, 1440),
+    }
+}
+
+#[tauri::command]
+pub fn lan_obtener_auto(db: State<Database>) -> Result<AutoEnvioConfig, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    Ok(leer_auto(&conn))
+}
+
+#[tauri::command]
+pub fn lan_guardar_auto(db: State<Database>, config: AutoEnvioConfig) -> Result<(), String> {
+    if !(1..=1440).contains(&config.intervalo) {
+        return Err("El intervalo debe estar entre 1 y 1440 minutos".to_string());
+    }
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO app_config (key, value) VALUES ('lan_auto', ?1)",
+        rusqlite::params![if config.activo { "true" } else { "false" }],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR REPLACE INTO app_config (key, value) VALUES ('lan_auto_intervalo', ?1)",
+        rusqlite::params![config.intervalo.to_string()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Envío automático (motor en segundo plano)
+// ---------------------------------------------------------------------------
+//
+// Cada 30 segundos revisa:
+//   1. Si la actualización automática está activada (app_config).
+//   2. La respuesta del servidor guardado (ping); si no hay ninguno guardado,
+//      sondea la red por UDP para encontrarlo y lo guarda al encontrarlo.
+//   3. Sincroniza cuando acaba de (re)conectar (ventas + catálogo) o cuando
+//      toca el intervalo y hay ventas pendientes.
+//
+
+fn contar_pendientes(db: &Database) -> usize {
+    let Ok(conn) = db.conn.lock() else {
+        return 0;
+    };
+    conn.query_row(
+        "SELECT COUNT(*) FROM sales WHERE COALESCE(subida_lan, 1) = 0",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|n| n.max(0) as usize)
+    .unwrap_or(0)
+}
+
+pub fn spawn_auto_envio(app: AppHandle) {
+    std::thread::spawn(move || bucle_auto_envio(app));
+}
+
+pub fn bucle_auto_envio(app: AppHandle) {
+    let mut conectado: Option<bool> = None;
+    let mut ultimo_envio: Option<Instant> = None;
+
+    loop {
+        std::thread::sleep(Duration::from_secs(30));
+
+        // Config + destino guardado, bloqueando la BD el mínimo tiempo.
+        let (cfg, destino_guardado) = {
+            let db = app.state::<Database>();
+            let Ok(conn) = db.conn.lock() else { continue };
+            (leer_auto(&conn), leer_destino_guardado(&conn))
+        };
+
+        if !cfg.activo {
+            if conectado.is_some() {
+                conectado = None;
+                emitir(&app, "lan-conexion-cambiada", json!({ "conectado": false, "motivo": "auto_desactivado" }));
+            }
+            continue;
+        }
+
+        let destino = match destino_guardado {
+            Some(d) if validar_destino(&d).is_ok() => d,
+            _ => {
+                // Sin destino guardado: sondea la red al momento de conexión.
+                let servidores = descubrir_servidores(1500);
+                if servidores.is_empty() {
+                    if conectado != Some(false) {
+                        conectado = Some(false);
+                        emitir(&app, "lan-conexion-cambiada", json!({ "conectado": false, "motivo": "sin_servidor" }));
+                    }
+                    continue;
+                }
+                let aviso = servidores[0].clone();
+                let destino = ServidorDestino {
+                    ip: aviso.ip.clone(),
+                    puerto: aviso.puerto,
+                    pin: aviso.pin.clone(),
+                };
+                {
+                    let db = app.state::<Database>();
+                    if let Ok(conn) = db.conn.lock() {
+                        let _ = guardar_destino(&conn, &destino);
+                    };
+                }
+                emitir(
+                    &app,
+                    "lan-servidor-encontrado",
+                    json!({
+                        "ip": aviso.ip,
+                        "puerto": aviso.puerto,
+                        "pin": aviso.pin,
+                        "negocio": aviso.negocio,
+                    }),
+                );
+                destino
+            }
+        };
+
+        // No hablarse a sí mismo: si el destino apunta a una IP de este mismo
+        // equipo, el envío manual sigue siendo posible pero el automático se
+        // salta este ciclo.
+        if ips_locales().into_iter().any(|ip| ip == destino.ip.trim()) {
+            continue;
+        }
+
+        // Ping para vigilar si la computadora sigue conectada.
+        let db = app.state::<Database>();
+        let extras = encabezados_dispositivo(&db);
+        let resultado_ping = ping_destino(&destino, &extras);
+
+        match resultado_ping {
+            Ok(_) => {
+                let periodo = Duration::from_secs(cfg.intervalo.clamp(1, 1440).saturating_mul(60));
+                let por_conexion = conectado != Some(true);
+                let toca_periodo = !por_conexion
+                    && ultimo_envio
+                        .map(|u| u.elapsed() >= periodo)
+                        .unwrap_or(false);
+                if por_conexion {
+                    conectado = Some(true);
+                }
+                if por_conexion || toca_periodo {
+                    let motivo = if por_conexion { "conexion" } else { "periodo" };
+                    if contar_pendientes(&db) == 0 && !por_conexion {
+                        // Nada por mandar: no bajar el catálogo en cada tick
+                        // para no gastar datos/batería de más.
+                        ultimo_envio.get_or_insert(Instant::now());
+                        continue;
+                    }
+                    match sincronizar_catalogo_interno(&db, &destino) {
+                        Ok(res) => {
+                            ultimo_envio = Some(Instant::now());
+                            emitir(
+                                &app,
+                                "lan-envio-auto",
+                                json!({
+                                    "motivo": motivo,
+                                    "enviadas": res.ventas_enviadas,
+                                    "fallidas": res.ventas_fallidas,
+                                    "ya_importadas": 0,
+                                    "productos_actualizados": res.productos_creados + res.productos_actualizados + res.productos_reactivados + res.productos_desactivados,
+                                    "stock_actualizado": res.stock_actualizado,
+                                    "detalles": res.detalles,
+                                }),
+                            );
+                        }
+                        Err(e) => {
+                            emitir(
+                                &app,
+                                "lan-envio-auto",
+                                json!({ "motivo": motivo, "error": e }),
+                            );
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if conectado != Some(false) {
+                    conectado = Some(false);
+                    emitir(
+                        &app,
+                        "lan-conexion-cambiada",
+                        json!({
+                            "conectado": false,
+                            "destino": { "ip": destino.ip.trim(), "puerto": destino.puerto },
+                            "error": e,
+                            "motivo": "desconectado",
+                        }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

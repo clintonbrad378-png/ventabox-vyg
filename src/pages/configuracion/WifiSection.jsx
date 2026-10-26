@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   Smartphone,
   Wifi,
@@ -7,6 +8,7 @@ import {
   Play,
   Square,
   RefreshCcw,
+  Search,
   Send,
   QrCode,
   CheckCircle2,
@@ -17,6 +19,7 @@ import { useToast } from "@hooks/useToast";
 import { useDevice } from "@hooks/useResponsive";
 import { useLang } from "../../i18n";
 import { Badge, Button, Input, SectionCard } from "../../components/ui";
+import WifiAutoControls from "./WifiAutoControls";
 
 function Monospace({ children, className = "" }) {
   return (
@@ -41,7 +44,7 @@ function resumenSincro(r) {
 }
 
 export default function WifiSection() {
-  const { success, error } = useToast();
+  const { success, error, info } = useToast();
   const { t } = useLang();
   const { esMovil } = useDevice();
 
@@ -59,6 +62,9 @@ export default function WifiSection() {
   const [sincronizando, setSincronizando] = useState(false);
   const [resultadoSincro, setResultadoSincro] = useState(null);
   const [errorSincro, setErrorSincro] = useState(null);
+  const [buscandoPC, setBuscandoPC] = useState(false);
+  const [encontrados, setEncontrados] = useState([]);
+  const [dispositivos, setDispositivos] = useState([]);
 
   useEffect(() => {
     setModo(esMovil ? "enviar" : "recibir");
@@ -76,6 +82,12 @@ export default function WifiSection() {
       .catch(() => {});
   }, []);
 
+  const refrescarDispositivos = useCallback(() => {
+    invoke("lan_dispositivos_conectados")
+      .then(setDispositivos)
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     invoke("lan_obtener_servidor")
       .then((g) => {
@@ -87,7 +99,14 @@ export default function WifiSection() {
       .catch(() => {});
     refrescarServidor();
     refrescarPendientes();
-  }, [refrescarServidor, refrescarPendientes]);
+    refrescarDispositivos();
+    // El motor automático de Rust (y el servidor) anuncian los dispositivos
+    // conectados con eventos; basta refrescar al recibirse.
+    const quitar = listen("lan-dispositivo-conectado", refrescarDispositivos);
+    return () => {
+      quitar.then((fn) => fn()).catch(() => {});
+    };
+  }, [refrescarServidor, refrescarPendientes, refrescarDispositivos]);
 
   async function iniciarServidor() {
     setIniciando(true);
@@ -140,6 +159,36 @@ export default function WifiSection() {
       await invoke("lan_guardar_servidor", { destino: destinoLimpio });
       setGuardado(destinoLimpio);
       success(t("Servidor guardado: la próxima vez se cargará solo"));
+    } catch (e) {
+      error(String(e));
+    }
+  }
+
+  // Sonda UDP por la red buscando la computadora con el servidor abierto;
+  // sirve en ambos modos (en el teléfono ahorra transcribir IP/PIN a mano).
+  async function buscarPC() {
+    setBuscandoPC(true);
+    setEncontrados([]);
+    try {
+      const lista = await invoke("lan_descubrir_servidor", { duracionMs: 2500 });
+      setEncontrados(lista || []);
+      if (!lista || lista.length === 0) {
+        info(t("No se encontró ninguna computadora con el servidor abierto en esta red"));
+      }
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setBuscandoPC(false);
+    }
+  }
+
+  async function usarEncontrado(serv) {
+    const objetivo = { ip: serv.ip, puerto: serv.puerto, pin: serv.pin };
+    setDestino({ ip: serv.ip, puerto: String(serv.puerto), pin: serv.pin });
+    try {
+      await invoke("lan_guardar_servidor", { destino: objetivo });
+      setGuardado(objetivo);
+      success(t("Destino guardado: {ip} · {negocio}", { ip: serv.ip, negocio: serv.negocio }));
     } catch (e) {
       error(String(e));
     }
@@ -286,6 +335,18 @@ export default function WifiSection() {
                     "Mientras este servidor está activo, los teléfonos también pueden pedir los cambios hechos aquí: botón «Sincronizar con la computadora» en su app (o al terminar de enviar sus ventas). Se comparte catálogo, precios, stock de tienda y el límite de transferencia."
                   )}
                 </p>
+                {dispositivos.length > 0 && (
+                  <div className="space-y-1 border-t border-surface-700 pt-2">
+                    <p className="text-xs text-surface-400 font-semibold">
+                      {t("Dispositivos detectados en esta sesión")}
+                    </p>
+                    {dispositivos.map((d) => (
+                      <p key={d.id} className="text-xs text-surface-500">
+                        {d.nombre || d.id} · <Monospace className="text-xs">{d.ip}</Monospace> · {t("{n} contacto(s)", { n: d.veces })}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <p className="text-sm text-surface-500">{t("El servidor está detenido.")}</p>
@@ -353,7 +414,41 @@ export default function WifiSection() {
               >
                 {t("Sincronizar con la computadora")}
               </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={Search}
+                onClick={buscarPC}
+                isLoading={buscandoPC}
+                disabled={buscandoPC}
+              >
+                {t("Buscar PC en la red")}
+              </Button>
             </div>
+
+            {encontrados.length > 0 && (
+              <div className="rounded-xl border border-surface-700 bg-surface-900/40 p-4 space-y-2">
+                <p className="text-sm font-semibold text-surface-200">
+                  {t("Computadoras encontradas en la red")}
+                </p>
+                {encontrados.map((s, i) => (
+                  <div
+                    key={`${s.ip}-${s.puerto}-${i}`}
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs border-t border-surface-700 pt-2 first:border-0 first:pt-0"
+                  >
+                    <span className="text-surface-400">
+                      <span className="text-surface-200">{s.negocio || "VentaBox"}</span>
+                      {" · "}
+                      <Monospace className="text-xs">{s.ip}:{s.puerto}</Monospace>
+                      {s.pin ? <> · PIN <Monospace className="text-xs">{s.pin}</Monospace></> : null}
+                    </span>
+                    <Button size="sm" variant="ghost" onClick={() => usarEncontrado(s)}>
+                      {t("Usar")}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {probarResultado && (
               <div className="text-sm flex items-center gap-2">
@@ -403,6 +498,8 @@ export default function WifiSection() {
                 )}
               </div>
             )}
+
+            <WifiAutoControls />
 
             {pendientes && (
               <div className="rounded-xl border border-surface-700 bg-surface-900/40 p-4 space-y-3">

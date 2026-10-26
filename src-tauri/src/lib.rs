@@ -10,7 +10,7 @@ use database::Database;
 use sync::{new_manager, spawn_scheduler};
 use tauri::Manager;
 
-use commands::lan::LanServerState;
+use commands::lan::{spawn_auto_envio, LanServerState};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -29,6 +29,8 @@ pub fn run() {
             app.manage(db);
             app.manage(sync_manager);
             app.manage(LanServerState::default());
+            // Envío automático de ventas por WiFi (al conectar o por periodo).
+            spawn_auto_envio(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -188,6 +190,10 @@ pub fn run() {
             commands::lan::lan_enviar_ventas,
             commands::lan::lan_ventas_pendientes,
             commands::lan::lan_sincronizar_catalogo,
+            commands::lan::lan_descubrir_servidor,
+            commands::lan::lan_dispositivos_conectados,
+            commands::lan::lan_obtener_auto,
+            commands::lan::lan_guardar_auto,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|error| {

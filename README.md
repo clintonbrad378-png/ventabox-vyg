@@ -13,16 +13,18 @@ sincronización opcional a **Supabase** para consulta remota desde el celular.
 - **Control de acceso**: contraseña de gerente/dependiente, atajos de teclado configurables.
 - **Licencias**: activación por archivo firmado (Ed25519) ligado al fingerprint del hardware.
 - **Supabase (opcional)**: la app sube datos a la nube y un panel web estático (solo lectura) permite consultarlos con PIN desde el celular.
+- **Ventas por WiFi (red local)**: en **Mi Caja** hay un acceso directo con el estado de conexión, el botón **Enviar ahora**, el **envío automático** (al detectar la conexión con la computadora o cada periodo configurable de 1–60 min) y la lista de **dispositivos detectados**. El teléfono puede encontrar el servidor solo con «Buscar PC» (descubrimiento por UDP), sin escribir IP/PIN a mano; cuando un dispositivo se conecta al servidor, la app lo notifica en vivo.
 
 ## Estructura
 
 ```
 src/                     Frontend React (Vite)
 ├── pages/               Pantallas (Ventas, Inventario, Almacenes, Configuración…)
+│   ├── components/      Tarjetas reutilizables por pantalla (WiFi en MiCaja, gráficas…)
 │   └── configuracion/   Secciones de Configuración (cada una en su archivo)
 ├── components/          Componentes reutilizables + UI
 ├── context/             Contextos (Auth con modo gerente/dependiente)
-└── hooks/               Hooks (useToast, etc.)
+└── hooks/               Hooks (useToast, useLanWifi, useResponsive…)
 
 src-tauri/               Backend Rust (Tauri)
 └── src/
@@ -32,6 +34,7 @@ src-tauri/               Backend Rust (Tauri)
     ├── sync.rs          Sincronizador Supabase (scheduler + upsert/replace)
     ├── pdf.rs           Generación de facturas
     └── commands/        Comandos Tauri por dominio (sales, inventory, products…)
+        └── lan.rs        Ventas por WiFi: servidor HTTP + descubrimiento UDP + envío automático
 
 panel/                   Web estática de consulta remota (desplegar en Netlify/Vercel)
 supabase/                SQL de tablas + Edge Function de consulta + guía de configuración
