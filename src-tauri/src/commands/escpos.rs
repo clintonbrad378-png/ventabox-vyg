@@ -183,9 +183,17 @@ impl TicketBuilder {
     }
 
     fn dos(&mut self, izq: &str, der: &str) {
+        self.dos_con_ancho(izq, der, self.cols);
+    }
+
+    /// Maqueta dos columnas con un ancho explicito. Las lineas impresas a
+    /// doble ancho deben maquetarse con la MITAD de columnas (GS ! duplica
+    /// el ancho de cada caracter, asique una linea de N caracteres ocuparia
+    /// 2N y se saldria del papel).
+    fn dos_con_ancho(&mut self, izq: &str, der: &str, ancho: usize) {
         let d = sin_acentos(der);
         let der_len = d.chars().count();
-        let izq_len_max = self.cols.saturating_sub(der_len).saturating_sub(1);
+        let izq_len_max = ancho.saturating_sub(der_len).saturating_sub(1);
         let i = truncar(izq, izq_len_max);
         let i_trim = i.trim_end().to_string();
         let pad_may = izq_len_max.saturating_sub(i_trim.chars().count());
@@ -315,7 +323,9 @@ fn construir_ticket(
     t.separador();
     t.bold(true);
     t.doble(true);
-    t.dos("TOTAL", &format!("${:.2}", p.total));
+    // La linea doble se maqueta a la mitad de columnas: GS ! duplica el
+    // ancho de cada caracter; 16 caracteres a doble = 32 columnas reales.
+    t.dos_con_ancho("TOTAL", &format!("${:.2}", p.total), (t.cols / 2).max(10));
     t.doble(false);
     t.bold(false);
     if p.modo_pago.as_deref() == Some("mixto") {
@@ -397,6 +407,19 @@ mod test_terminales {
         let pos_total = t.find("TOTAL").expect("falta TOTAL");
         assert!(i_doble < pos_total, "doble antes de TOTAL");
         assert!(i_normal > pos_total, "normal despues de TOTAL");
+        // La linea del TOTAL (doble ancho) debe caber en la mitad de
+        // columnas; si maqueta al ancho completo termina ocupando el doble
+        // y se sale del papel 58mm. Se mide solo el texto desde "TOTAL"
+        // hasta el fin de linea (sin los comandos ESC/GS que van antes).
+        let desde_total = &t[pos_total..];
+        let linea_total = desde_total.split('\n').next().expect("linea de TOTAL");
+        assert!(
+            linea_total.chars().count() <= 16,
+            "la linea doble ({:?}) ocupa {} columnas reales en papel de 32",
+            linea_total,
+            linea_total.chars().count() * 2
+        );
+        assert!(linea_total.contains("$4.80"), "debe incluir el monto");
         // ninguna secuencia GS ! 0x30 (caracter '0' mal usado):
         let malo = [0x1Du8, b'!', 0x30];
         assert!(

@@ -78,7 +78,12 @@ function lineasTicket(p, cols) {
     d2(`${cantFmt(it.cantidad)} x $${Number(it.precio_unitario || 0).toFixed(2)}`, `$${Number(it.subtotal || 0).toFixed(2)}`);
   }
   sep();
-  L.push({ texto: dos("TOTAL", `$${Number(p.total || 0).toFixed(2)}`, cols), estilo: "doble" });
+  // La linea doble (como en Rust) se maqueta a la mitad de columnas ya que
+  // GS ! duplica el ancho de cada caracter impreso.
+  L.push({
+    texto: dos("TOTAL", `$${Number(p.total || 0).toFixed(2)}`, Math.max(10, Math.floor(cols / 2))),
+    estilo: "doble",
+  });
   if (p.modo_pago === "mixto") d2("Pago", "MIXTO");
   if ((p.efectivo_recibido || 0) > 0) d2("Recibido", `$${Number(p.efectivo_recibido).toFixed(2)}`);
   if ((p.monto_transferencia || 0) > 0) d2("Transferencia", `$${p.monto_transferencia.toFixed(2)}`);
@@ -438,7 +443,7 @@ function PreviewTicket({ lineas, logoData, width, t }) {
               key={i}
               className={
                 "whitespace-pre text-[12px]" +
-                (l.estilo === "doble" ? " text-[15px] font-bold" : "") +
+                (l.estilo === "doble" ? " text-[17px] font-bold tracking-[0.08em]" : "") +
                 (l.estilo === "bold" ? " font-bold text-[13px]" : "")
               }
             >
