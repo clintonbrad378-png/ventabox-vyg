@@ -9,6 +9,7 @@ pub mod license;
 pub mod warehouses;
 pub mod settings;
 pub mod pdf;
+pub mod escpos;
 pub mod backup;
 pub mod waste;
 pub mod import;

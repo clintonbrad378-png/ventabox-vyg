@@ -7,7 +7,7 @@ import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog } from "../components/ui";
 import { parseNum, redondear, a2, fmt2 } from "../utils/numbers";
-import { applyTicketPage } from "../utils/print";
+import { imprimirTicketSistema } from "../utils/ticketPrint";
 import { useNavigate } from "react-router-dom";
 
 function calcularPago(total, limite, modo) {
@@ -349,18 +349,41 @@ export default function Ventas() {
     }
   }
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    if (!ultimaVenta) return;
     setPrinting(true);
-    setTimeout(() => {
-      // Ticket térmico (80/58mm según Configuración).
-      applyTicketPage();
-      window.print();
+    try {
+      const r = await imprimirTicketSistema({
+        negocio: businessName,
+        id: ultimaVenta.sale.id,
+        fecha: ultimaVenta.sale.created_at,
+        dependiente: ultimaVenta.sale.dependiente,
+        modo_pago: ultimaVenta.sale.modo_pago,
+        monto_transferencia: ultimaVenta.sale.monto_transferencia,
+        monto_efectivo: ultimaVenta.sale.monto_efectivo,
+        efectivo_recibido: ultimoRecibido,
+        cambio: ultimoCambio,
+        items: (ultimaVenta.items || []).map((i) => ({
+          nombre: i.nombre,
+          cantidad: i.cantidad,
+          precio_unitario: i.precio_unitario,
+          subtotal: i.subtotal,
+        })),
+        total: ultimaVenta.sale.total,
+      });
+      if (r?.via === "escpos") {
+        setShowFactura(false);
+        success(t("Ticket enviado a la impresora"));
+      }
+    } catch (e) {
+      error(String(e?.message || e));
+    } finally {
       setPrinting(false);
-    }, 100);
+    }
   };
 
   return (
-    <div className="flex flex-col lg:flex-row gap-4 lg:gap-6 lg:h-[calc(100vh-120px)] lg:min-h-[600px]">
+    <div className="flex flex-col tbl:flex-row gap-4 lg:gap-6 tbl:h-[calc(100vh-120px)] tbl:min-h-[600px]">
       <div className="flex-1 flex flex-col min-h-0">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3 sm:mb-4 shrink-0">
           <div>
@@ -399,9 +422,9 @@ export default function Ventas() {
           />
         </div>
 
-        <div className="flex-1 min-h-0 max-h-[52vh] lg:max-h-none overflow-y-auto pr-1 lg:pr-2 -mr-1 lg:-mr-2">
+        <div className="flex-1 min-h-0 max-h-[52vh] tbl:max-h-none overflow-y-auto pr-1 lg:pr-2 -mr-1 lg:-mr-2">
           {loading ? (
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 tbl:grid-cols-4 gap-2 sm:gap-3">
               {[1,2,3,4,5,6,7,8].map(i => (
                 <div key={i} className="animate-pulse rounded-xl border border-surface-700 bg-surface-800/50 p-4 h-28" />
               ))}
@@ -412,7 +435,7 @@ export default function Ventas() {
               <p>{busqueda || filtroCat ? t("Sin resultados") : t("No hay productos con stock")}</p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2 sm:gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 tbl:grid-cols-4 gap-2 sm:gap-3">
               {filtrados.map((item) => {
                 const bajoStock = item.cantidad <= (item.stock_minimo || 0) && item.stock_minimo > 0;
                 return (
@@ -438,7 +461,7 @@ export default function Ventas() {
         </div>
       </div>
 
-      <div className="w-full lg:w-96 shrink-0 lg:shrink flex flex-col lg:min-h-0 rounded-2xl border border-surface-700 bg-surface-800/50 p-4 sm:p-5 shadow-xl shadow-primary-500/5">
+      <div className="w-full tbl:w-96 shrink-0 flex flex-col tbl:min-h-0 rounded-2xl border border-surface-700 bg-surface-800/50 p-4 sm:p-5 shadow-xl shadow-primary-500/5">
         <h3 className="text-lg font-bold text-primary-500 mb-4 flex items-center gap-2">
           <ShoppingCart size={18} strokeWidth={1.5} /> {t("Carrito")}
         </h3>
@@ -465,7 +488,7 @@ export default function Ventas() {
           </Button>
         </div>
 
-        <div className="flex-1 min-h-0 max-h-[300px] lg:max-h-none overflow-y-auto space-y-2 mb-3 sm:mb-4 pr-1">
+        <div className="flex-1 min-h-0 max-h-[300px] tbl:max-h-none overflow-y-auto space-y-2 mb-3 sm:mb-4 pr-1">
           {carrito.length === 0 ? (
             <p className="text-surface-500 text-sm text-center py-8">{t("Carrito vacío")}</p>
           ) : (

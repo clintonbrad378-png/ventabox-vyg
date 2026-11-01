@@ -10,6 +10,11 @@
 @theme {
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+
+  /* tbl (800px): tablets de 10.1" como la ZTE Blade X1001 (800x1280).
+     En vertical entra en modo tablet-denso; en horizontal (1280px) queda
+     por encima de md y llega al layout de escritorio con lg. */
+  --breakpoint-tbl: 50rem;
   
   --color-primary-50: #eff6ff;
   --color-primary-100: #dbeafe;

@@ -5,7 +5,7 @@ use tauri::State;
 use serde::{Deserialize, Serialize};
 use crate::database::Database;
 
-fn get_config_str(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, String> {
+pub(crate) fn get_config_str(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, String> {
     conn.query_row(
         "SELECT value FROM app_config WHERE key=?1",
         rusqlite::params![key],
@@ -15,7 +15,7 @@ fn get_config_str(conn: &rusqlite::Connection, key: &str) -> Result<Option<Strin
     .map_err(|e| e.to_string())
 }
 
-fn set_config_str(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn set_config_str(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
     conn.execute(
         "INSERT OR REPLACE INTO app_config (key, value) VALUES (?1, ?2)",
         rusqlite::params![key, value],

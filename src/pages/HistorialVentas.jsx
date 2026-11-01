@@ -6,7 +6,8 @@ import { useLang, localeLang } from "../i18n";
 import { useAuth } from "../context/AuthContext";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
-import { applyDocumentPage, applyTicketPage } from "../utils/print";
+import { applyDocumentPage } from "../utils/print";
+import { imprimirTicketSistema } from "../utils/ticketPrint";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function HistorialVentas() {
@@ -55,14 +56,66 @@ export default function HistorialVentas() {
     }, 100);
   };
 
-  const handlePrintTicket = () => {
+  const imprimirTicketVenta = async (venta) => {
     setPrinting(true);
-    setTimeout(() => {
-      // Venta individual / resumen del día para el cliente: ticket térmico.
-      applyTicketPage();
-      window.print();
+    try {
+      const r = await imprimirTicketSistema({
+        negocio: businessName,
+        id: venta.id,
+        fecha: venta.created_at,
+        dependiente: venta.dependiente,
+        modo_pago: venta.modo_pago,
+        monto_transferencia: venta.monto_transferencia,
+        monto_efectivo: venta.monto_efectivo,
+        items: (venta.items || []).map((i) => ({
+          nombre: i.nombre,
+          cantidad: i.cantidad,
+          precio_unitario: i.precio_unitario,
+          subtotal: i.subtotal,
+        })),
+        total: venta.total,
+      });
+      if (r?.via === "escpos") {
+        setShowSalePrint(null);
+        success(t("Ticket enviado a la impresora"));
+      }
+    } catch (e) {
+      error(String(e?.message || e));
+    } finally {
       setPrinting(false);
-    }, 100);
+    }
+  };
+
+  const imprimirTicketDia = async (dia) => {
+    setPrinting(true);
+    try {
+      const ventas = ventasPorDia[dia.fecha] || [];
+      const items = [];
+      for (const v of ventas) {
+        for (const item of v.items || []) {
+          items.push({
+            nombre: item.nombre,
+            cantidad: item.cantidad,
+            precio_unitario: item.precio_unitario,
+            subtotal: item.subtotal,
+          });
+        }
+      }
+      const r = await imprimirTicketSistema({
+        negocio: businessName,
+        fecha: `${t("Resumen de ventas")}: ${dia.fecha}`,
+        items,
+        total: dia.total_ventas,
+      });
+      if (r?.via === "escpos") {
+        setShowDayPrint(null);
+        success(t("Ticket enviado a la impresora"));
+      }
+    } catch (e) {
+      error(String(e?.message || e));
+    } finally {
+      setPrinting(false);
+    }
   };
 
   async function printPreview() {
@@ -619,7 +672,7 @@ export default function HistorialVentas() {
           <Button variant="secondary" icon={Download} onClick={() => handleExportSalePdf(showSalePrint)} isLoading={exportando}>
             {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
-          <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
+          <Button variant="primary" icon={Printer} onClick={() => imprimirTicketVenta(showSalePrint)} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>
@@ -673,7 +726,7 @@ export default function HistorialVentas() {
           <Button variant="secondary" icon={Download} onClick={() => handleExportDayPdf(showDayPrint)} isLoading={exportando}>
             {exportando ? t("Generando...") : t("Exportar PDF")}
           </Button>
-          <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
+          <Button variant="primary" icon={Printer} onClick={() => imprimirTicketDia(showDayPrint)} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
           </Button>
         </div>

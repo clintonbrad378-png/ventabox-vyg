@@ -12,11 +12,36 @@ use tauri::Manager;
 
 use commands::lan::{spawn_auto_envio, LanServerState};
 
+#[cfg(mobile)]
+fn puente_bt() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("impresora_bt")
+        .setup(|app, api| {
+            let handle = api.register_android_plugin(
+                "com.jrr.ventaboxinventory",
+                "ImpresoraBtPlugin",
+            )?;
+            app.manage(commands::escpos::MotorBt { puente: Some(handle) });
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(not(mobile))]
+fn puente_bt() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("impresora_bt")
+        .setup(|app, _api| {
+            app.manage(commands::escpos::MotorBt { puente: None });
+            Ok(())
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(puente_bt())
         .setup(|app| {
             let app_dir = app.path().app_data_dir()?;
             // fingerprint.rs necesita saber dónde persistir el id del equipo
@@ -98,6 +123,12 @@ pub fn run() {
             commands::settings::get_print_width,
             commands::settings::set_print_width,
             commands::pdf::exportar_pdf,
+            commands::escpos::imprimir_ticket_escpos,
+            commands::escpos::probar_impresora_escpos,
+            commands::escpos::get_ticket_printer,
+            commands::escpos::set_ticket_printer,
+            commands::escpos::set_ticket_printer_bt,
+            commands::escpos::ble_listar_impresoras,
             commands::backup::crear_respaldo,
             commands::backup::restaurar_respaldo,
             commands::waste::registrar_merma,
