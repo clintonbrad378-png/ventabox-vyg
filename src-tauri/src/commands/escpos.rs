@@ -1,7 +1,5 @@
 use crate::commands::settings::{get_config_str, set_config_str};
 use crate::database::Database;
-#[cfg(target_os = "android")]
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -12,6 +10,16 @@ use tauri::Wry;
 
 const PUERTO_DEFECTO: u32 = 9100;
 const TIMEOUT_MS: u64 = 4000;
+/// Ancho imprimible en puntos (203 dpi, papel estandar ESC/POS):
+/// 58 mm ≈ 384 puntos, 80 mm ≈ 576 puntos.
+const DOTS_58: usize = 384;
+const DOTS_80: usize = 576;
+/// Altura maxima del logo (16 mm) para no desperdiciar papel.
+const LOGO_ALTO_MAX: usize = 128;
+
+fn dots_ancho(ancho_mm: i64) -> usize {
+    if ancho_mm == 58 { DOTS_58 } else { DOTS_80 }
+}
 
 /// Puente hacia el plugin nativo Android (ImpresoraBtPlugin).
 /// En escritorio el puente es None y las rutas Bluetooth no están disponibles.
@@ -125,13 +133,29 @@ impl TicketBuilder {
         TicketBuilder { cols, out }
     }
 
+    fn imagen(&mut self, bitmap: &[u8], ancho_bytes: usize, alto: usize) {
+        // GS v 0 : imagen raster monocroma. xL/xH/yL/yH = ancho/alto en bytes/puntos.
+        let x = ancho_bytes;
+        let y = alto;
+        self.out.extend_from_slice(&[
+            0x1D, b'v', b'0', 0x00,
+            (x & 0xFF) as u8, ((x >> 8) & 0xFF) as u8,
+            (y & 0xFF) as u8, ((y >> 8) & 0xFF) as u8,
+        ]);
+        self.out.extend_from_slice(bitmap);
+        self.vacia();
+    }
+
     fn bold(&mut self, on: bool) {
         self.out.extend_from_slice(&[0x1B, b'E', if on { b'1' } else { b'0' }]);
     }
 
     fn doble(&mut self, on: bool) {
-        // GS ! : doble ancho y alto (0x11) / normal (0x00)
-        self.out.extend_from_slice(&[0x1D, b'!', if on { 0x11 } else { b'0' }]);
+        // GS ! : doble ancho y alto (0x11) / normal (0x00).
+        // OJO: el valor debe ser el byte 0x00; el caracter ASCII '0' (0x30)
+        // activa el doble ancho y estropea todas las lineas siguientes.
+        self.out
+            .extend_from_slice(&[0x1D, b'!', if on { 0x11 } else { 0x00 }]);
     }
 
     fn linea(&mut self, s: &str) {
@@ -179,8 +203,91 @@ impl TicketBuilder {
     }
 }
 
-fn construir_ticket(p: &TicketPayload, cols: usize) -> Vec<u8> {
+/// Decodifica el logo guardado (base64 de un PNG/JPG) y lo convierte al
+/// bitmap monocromo que la impresora entiende (1 bit por punto, dithering
+/// Floyd-Steinberg para que los grises salgan bien en papel termico).
+/// Devuelve (bytes_del_bitmap, bytes_por_linea, alto_en_puntos).
+fn imagen_escpos(base64_logo: &str, dots_ancho: usize) -> Option<(Vec<u8>, usize, usize)> {
+    use base64::Engine as _;
+    use image::{imageops::FilterType, DynamicImage};
+
+    let raw = base64::engine::general_purpose::STANDARD.decode(base64_logo.trim()).ok()?;
+    let img = image::load_from_memory(&raw).ok()?;
+    let gris: DynamicImage = img.grayscale();
+    let luma = gris.to_luma8();
+    let (w0, h0) = (luma.width() as usize, luma.height() as usize);
+    if w0 == 0 || h0 == 0 {
+        return None;
+    }
+
+    // Ajusta al ancho imprimible sin agrandar logos chicos.
+    let escala = (dots_ancho as f64 / w0 as f64).min(1.0);
+    let w_fit = ((w0 as f64 * escala) as usize).max(1);
+    let h_fit = (((h0 as f64) * escala) as usize).max(1);
+    let redim = if escala < 1.0 {
+        image::imageops::resize(&luma, w_fit as u32, h_fit as u32, FilterType::Triangle)
+    } else {
+        luma
+    };
+
+    // Limita la altura (16 mm) reajustando proporcionalmente si hace falta.
+    let (w, h) = if redim.height() as usize > LOGO_ALTO_MAX {
+        let f = LOGO_ALTO_MAX as f64 / redim.height() as f64;
+        (
+            ((redim.width() as f64 * f) as usize).max(1),
+            LOGO_ALTO_MAX,
+        )
+    } else {
+        (redim.width() as usize, redim.height() as usize)
+    };
+    let final_img = if (w, h) != (redim.width() as usize, redim.height() as usize) {
+        image::imageops::resize(&redim, w as u32, h as u32, FilterType::Triangle)
+    } else {
+        redim
+    };
+
+    // Dithering Floyd-Steinberg a 1 bit.
+    let mut err = vec![0i32; w * h];
+    for i in 0..(w * h) {
+        err[i] = final_img.pixels().nth(i).map(|p| p.0[0] as i32).unwrap_or(0);
+    }
+    let mut bits = vec![0u8; ((w + 7) / 8) * h];
+    let idx = |x: usize, y: usize| y * w + x;
+    for y in 0..h {
+        for x in 0..w {
+            let viejo = err[idx(x, y)];
+            let nuevo = if viejo >= 128 { 255 } else { 0 };
+            let error = viejo - nuevo;
+            if nuevo == 0 {
+                // 0 = negro (punto quemado). MSB primero.
+                bits[y * ((w + 7) / 8) + (x / 8)] |= 1 << (7 - (x % 8));
+            }
+            if x + 1 < w {
+                err[idx(x + 1, y)] += error * 7 / 16;
+            }
+            if y + 1 < h {
+                if x > 0 {
+                    err[idx(x - 1, y + 1)] += error * 3 / 16;
+                }
+                err[idx(x, y + 1)] += error * 5 / 16;
+                if x + 1 < w {
+                    err[idx(x + 1, y + 1)] += error * 1 / 16;
+                }
+            }
+        }
+    }
+    Some((bits, (w + 7) / 8, h))
+}
+
+fn construir_ticket(
+    p: &TicketPayload,
+    cols: usize,
+    logo: Option<(Vec<u8>, usize, usize)>,
+) -> Vec<u8> {
     let mut t = TicketBuilder::nuevo(cols);
+    if let Some((bits, ab, alto)) = logo {
+        t.imagen(&bits, ab, alto);
+    }
     t.bold(true);
     t.centrada(p.negocio.as_deref().unwrap_or("VentaBox Inventario"));
     t.bold(false);
@@ -239,21 +346,113 @@ fn ancho_papel(cols_from_db: Option<i64>) -> usize {
     }
 }
 
+#[cfg(test)]
+mod test_terminales {
+    use super::*;
+
+    fn payload_ejemplo() -> TicketPayload {
+        TicketPayload {
+            negocio: Some("Ventas Doña Julia".to_string()),
+            id: Some(42),
+            fecha: Some("01/11/2026 10:30".to_string()),
+            dependiente: Some("Ana".to_string()),
+            modo_pago: Some("mixto".to_string()),
+            monto_transferencia: 2.0,
+            monto_efectivo: 2.8,
+            efectivo_recibido: Some(3.0),
+            cambio: Some(0.2),
+            items: vec![TicketItem {
+                nombre: "Gaseosa 500 ml".to_string(),
+                cantidad: 2.0,
+                precio_unitario: 1.5,
+                subtotal: 3.0,
+            }],
+            total: 4.8,
+        }
+    }
+
+    fn texto(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    #[test]
+    fn ticket_empieza_con_reset() {
+        let b = construir_ticket(&payload_ejemplo(), 32, None);
+        // ESC @ seguido del salto de linea inicial
+        assert_eq!(&b[0..2], &[0x1B, b'@']);
+        assert_eq!(b[2], b'\n');
+    }
+
+    #[test]
+    fn total_doble_y_luego_normal() {
+        // GS ! 0x11 (doble) alrededor del TOTAL y GS ! 0x00 (normal)
+        // despues; el ASCII '0' (0x30) era el bug que dejaba el doble
+        // ancho activo en medio ticket.
+        let b = construir_ticket(&payload_ejemplo(), 32, None);
+        let t = texto(&b);
+        let doble = [0x1Du8, b'!', 0x11];
+        let normal = [0x1Du8, b'!', 0x00];
+        let i_doble = b.windows(3).position(|w| w == &doble).expect("falta GS! doble");
+        let i_normal = b.windows(3).position(|w| w == &normal).expect("falta GS! normal");
+        let pos_total = t.find("TOTAL").expect("falta TOTAL");
+        assert!(i_doble < pos_total, "doble antes de TOTAL");
+        assert!(i_normal > pos_total, "normal despues de TOTAL");
+        // ninguna secuencia GS ! 0x30 (caracter '0' mal usado):
+        let malo = [0x1Du8, b'!', 0x30];
+        assert!(
+            !b.windows(3).any(|w| w == &malo),
+            "GS! 0x30 activa doble ancho por accidente"
+        );
+    }
+
+    #[test]
+    fn logo_raster_con_encabezado() {
+        let mut t = TicketBuilder::nuevo(32);
+        t.imagen(&vec![0xFFu8; 4 * 8], 4, 8);
+        let header = [0x1Du8, b'v', b'0', 0x00];
+        assert!(
+            t.out.windows(4).any(|w| w == &header),
+            "falta encabezado GS v 0"
+        );
+    }
+
+    #[test]
+    fn corte_parcial_al_final() {
+        let b = construir_ticket(&payload_ejemplo(), 32, None);
+        let corte = [0x1Du8, b'V', 0x42, 0x00];
+        let pos = b.windows(4).position(|w| w == &corte).expect("falta corte");
+        assert_eq!(pos, b.len() - 4, "el corte debe ser el ultimo comando");
+    }
+
+    #[test]
+    fn ancho_58_32_y_80_48() {
+        assert_eq!(ancho_papel(Some(58)), 32);
+        assert_eq!(ancho_papel(Some(80)), 48);
+        assert_eq!(ancho_papel(None), 48);
+        assert_eq!(ancho_papel(Some(999)), 48);
+    }
+}
+
 async fn enviar_ticket(
     db: State<'_, Database>,
     motor: State<'_, MotorBt>,
     p: TicketPayload,
 ) -> Result<String, String> {
-    let (ip_str, puerto, ancho, bt_dir) = {
+    let (ip_str, puerto, ancho, bt_dir, logo_b64) = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         let ip = get_config_str(&conn, "ticket_printer_ip")?;
         let puerto = get_config_str(&conn, "ticket_printer_port")?;
         let ancho = get_config_str(&conn, "print_width")?;
         let bt = get_config_str(&conn, "ticket_printer_bt")?;
-        (ip, puerto, ancho, bt)
+        let logo = get_config_str(&conn, "ticket_logo")?;
+        (ip, puerto, ancho, bt, logo)
     };
-    let cols = ancho_papel(ancho.and_then(|s| s.trim().parse().ok()));
-    let bytes = construir_ticket(&p, cols);
+    let mm = ancho.and_then(|s| s.trim().parse().ok()).unwrap_or(80);
+    let cols = ancho_papel(Some(mm));
+    let logo = logo_b64
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| imagen_escpos(&s, dots_ancho(mm)));
+    let bytes = construir_ticket(&p, cols, logo);
 
     if let Some(direccion) = bt_dir.filter(|s| !s.trim().is_empty()) {
         if let Some(puente) = motor.puente.as_ref() {
@@ -363,11 +562,13 @@ pub struct BtDispositivo {
     pub address: String,
 }
 
+#[cfg(target_os = "android")]
 #[derive(Debug, Deserialize)]
 struct RespuestaListaBt {
     dispositivos: Vec<BtDispositivo>,
 }
 
+#[cfg(target_os = "android")]
 #[derive(Debug, Deserialize)]
 struct RespuestaOk {
     #[serde(default)]

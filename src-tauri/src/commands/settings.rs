@@ -200,6 +200,55 @@ pub fn set_business_name(db: State<Database>, name: String) -> Result<(), String
     set_config_str(&conn, "business_name", trimmed)
 }
 
+/// Logo del negocio para los tickets: se guarda como base64 (PNG o JPG)
+/// en app_config. Devuelve Option para distinguir "sin logo" de error.
+#[tauri::command]
+pub fn get_ticket_logo(db: State<Database>) -> Result<Option<String>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    get_config_str(&conn, "ticket_logo")
+}
+
+#[tauri::command]
+pub fn set_ticket_logo(db: State<Database>, logo: Option<String>) -> Result<(), String> {
+    db.licencia.validar()?;
+    let b64 = match logo {
+        Some(s) => {
+            let s = s.trim().to_string();
+            if s.is_empty() {
+                return Ok(()); // vacio = quitar el logo
+            }
+            // quita el encabezado "data:image/...;base64," si viene de un FileReader
+            let payload = match s.find(',') {
+                Some(pos) => s[pos + 1..].to_string(),
+                None => s,
+            };
+            let bytes = {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(&payload)
+                    .map_err(|_| "El logo debe codificarse en base64 (PNG o JPG)".to_string())?
+            };
+            if bytes.len() > 2_000_000 {
+                return Err("El logo no puede superar los 2 MB".to_string());
+            }
+            // valida que sea una imagen decodificable
+            image::load_from_memory(&bytes)
+                .map_err(|_| "El logo debe ser una imagen PNG o JPG válida".to_string())?;
+            payload
+        }
+        None => String::new(),
+    };
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    if b64.is_empty() {
+        // quitar: borra la clave
+        conn.execute("DELETE FROM app_config WHERE key='ticket_logo'", [])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        set_config_str(&conn, "ticket_logo", &b64)
+    }
+}
+
 #[tauri::command]
 pub fn get_print_width(db: State<Database>) -> Result<i64, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
