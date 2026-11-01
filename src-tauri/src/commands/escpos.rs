@@ -524,6 +524,7 @@ async fn enviar_bt(
     direccion: &str,
     bytes: &[u8],
 ) -> Result<String, String> {
+    use base64::Engine as _;
     let datos = base64::engine::general_purpose::STANDARD.encode(bytes);
     let _: RespuestaOk = puente
         .run_mobile_plugin_async(
@@ -593,6 +594,7 @@ struct RespuestaListaBt {
 
 #[cfg(target_os = "android")]
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)]
 struct RespuestaOk {
     #[serde(default)]
     ok: Option<bool>,
