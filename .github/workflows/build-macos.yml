@@ -16,11 +16,13 @@ jobs:
             label: Apple Silicon (M1/M2/M3)
           - target: x86_64-apple-darwin
             label: Intel
+          - target: universal-apple-darwin
+            label: Universal (Apple Silicon + Intel)
     steps:
       - name: Checkout código
         uses: actions/checkout@v4
 
-      - name: Instalar Rust
+      - name: Instalar Rust (con targets Apple)
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -38,7 +40,39 @@ jobs:
       - name: Instalar dependencias frontend
         run: npm install
 
-      - name: Compilar app Tauri v2 y publicar release
+      # Firma/notarización opcionales. Solo si existen los secrets:
+      # APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_ID,
+      # APPLE_PASSWORD y APPLE_TEAM_ID (cert .p12 codificado en base64).
+      - name: Detectar firma de Apple (opcional)
+        id: firma
+        env:
+          TIENE_CERTIFICADO: ${{ secrets.APPLE_CERTIFICATE != '' }}
+        run: echo "activa=$TIENE_CERTIFICADO" >> "$GITHUB_OUTPUT"
+
+      - name: Compilar y publicar (firmado + notarizado)
+        if: steps.firma.outputs.activa == 'true'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: 'v__VERSION__'
+          releaseName: 'VentaBox v__VERSION__'
+          releaseBody: |
+            Build macOS generado desde GitHub Actions:
+            - **${{ matrix.label }}** (${{ matrix.target }}) — `.dmg`
+            Instaladores firmados y notarizados por Apple (Gatekeeper pasa sin avisos).
+          releaseDraft: true
+          prerelease: false
+          uploadWorkflowArtifacts: true
+          args: '--target ${{ matrix.target }}'
+
+      - name: Compilar y publicar (sin firma)
+        if: steps.firma.outputs.activa != 'true'
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -48,7 +82,7 @@ jobs:
           releaseBody: |
             Build macOS generado desde GitHub Actions:
             - **${{ matrix.label }}** (${{ matrix.target }}) — `.dmg`
-            Aplica para las dos arquitecturas; ambos instaladores se adjuntan a este release.
+            No firmado por Apple: al abrirlo la primera vez, clic derecho → Abrir.
           releaseDraft: true
           prerelease: false
           uploadWorkflowArtifacts: true

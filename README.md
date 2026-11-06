@@ -60,6 +60,7 @@ npm run tauri dev      # entorno de desarrollo (hot reload)
 
 ```bash
 npm run tauri build    # binario + instalador de tu plataforma
+npm run tauri build -- --target universal-apple-darwin   # macOS: un solo .app/.dmg para Apple Silicon + Intel
 ```
 
 ## Releases (Windows y macOS)
@@ -70,13 +71,16 @@ Los instaladores se generan en la nube con GitHub Actions (workflow manual):
 2. La versión se toma de `src-tauri/tauri.conf.json` (`version`), sin escribirla a mano.
 3. Se crea un **draft release** con el instalador:
    - **Windows**: instalador NSIS (instalación por usuario, en español, WebView2 con bootstrapper silencioso).
-   - **macOS**: `.dmg` para **Apple Silicon** y otro para **Intel** (se generan ambos en el mismo release).
+   - **macOS**: tres instaladores en el mismo release — un `.dmg` para **Apple Silicon**, otro para **Intel** y un `.dmg` **universal** (una sola app valida en ambas arquitecturas).
 4. Revisa el draft en **Releases**, publica cuando estés listo.
 
 > Los instaladores van firmados por la WebView2 de Windows automáticamente; SmartScreen
 > puede avisar en las primeras versiones porque el ejecutable no tiene firma de código.
-> En macOS el `.dmg` no está firmado por Apple: al abrirlo la primera vez usa
-> clic derecho → **Abrir** → **Abrir** para saltar Gatekeeper.
+> En macOS la firma de Apple es **opcional**: si defines los secrets `APPLE_CERTIFICATE`
+> (certificado `.p12` codificado en base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`,
+> `APPLE_PASSWORD` y `APPLE_TEAM_ID` en GitHub, el workflow firma y notariza el `.app`/`.dmg`
+> y Gatekeeper lo abre sin avisos. Sin esos secrets los builds salen sin firma: al abrirlo
+> la primera vez usa clic derecho → **Abrir** → **Abrir** para saltar Gatekeeper.
 
 ## Releases (Android APK)
 

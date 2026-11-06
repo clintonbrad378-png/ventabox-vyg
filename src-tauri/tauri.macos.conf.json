@@ -2,11 +2,18 @@
   "bundle": {
     "targets": ["dmg", "app"],
     "category": "Business",
+    "shortDescription": "Punto de venta e inventario",
+    "longDescription": "VentaBox Inventario: sistema de punto de venta y gestión de inventario para pequeño comercio. Venta con carrito, pagos mixtos y comprobantes térmicos, almacenes, mermas, reportes y respaldos.",
     "icon": [
       "icons/icon.icns"
     ],
     "macOS": {
       "minimumSystemVersion": "10.15"
+    },
+    "dmg": {
+      "windowSize": { "width": 620, "height": 400 },
+      "appPosition": { "x": 180, "y": 200 },
+      "applicationFolderPosition": { "x": 440, "y": 200 }
     }
   }
 }
