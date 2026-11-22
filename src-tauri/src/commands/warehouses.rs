@@ -370,20 +370,12 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
 
-        if let Some(costo) = nuevo_costo {
-            conn.execute(
-                "UPDATE products SET precio_unitario = ?1, updated_at = ?2 WHERE id=?3",
-                rusqlite::params![costo, now, input.product_id],
-            ).map_err(|e| e.to_string())?;
-            // Observación de costo: sin distribuidor la registra esta entrada;
-            // con distribuidor la registra registrar_compra_interna (abajo).
-            if input.distribuidor_id.is_none() {
-                crate::commands::pricing::registrar_observacion_costo(
-                    conn, input.product_id, costo, cantidad, &now,
-                )?;
-                crate::commands::pricing::aplicar_ponderacion(conn, input.product_id, &now)?;
-            }
-        }
+        // El costo se registra antes de sumar el stock: la ponderación usa la
+        // existencia previa a esta compra.
+        let costo_compra = nuevo_costo.unwrap_or(costo_anterior);
+        crate::commands::pricing::registrar_compra_costo(
+            conn, input.product_id, costo_compra, cantidad, &now,
+        )?;
 
         let existing: Option<(i64, f64)> = conn.query_row(
             "SELECT id, cantidad FROM warehouse_inventory WHERE warehouse_id=?1 AND product_id=?2",
@@ -535,6 +527,11 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
         ).map_err(|e| e.to_string())?;
 
         let product_id = conn.last_insert_rowid();
+
+        // Existencia inicial del almacén con su costo (stock previo = 0).
+        crate::commands::pricing::registrar_compra_costo(
+            conn, product_id, precio_unitario, cantidad_general, &now,
+        )?;
 
         conn.execute(
             "INSERT INTO warehouse_inventory (warehouse_id, product_id, cantidad, created_at, updated_at)

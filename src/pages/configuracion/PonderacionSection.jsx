@@ -10,7 +10,7 @@ export default function PonderacionSection() {
   const { success, error } = useToast();
   const { t } = useLang();
   const auth = useAuth();
-  const [config, setConfig] = useState({ activa: false, modo: "simple" });
+  const [config, setConfig] = useState({ activa: false });
   const [saving, setSaving] = useState(false);
   const [recalculando, setRecalculando] = useState(false);
   const esGerente = auth.modo === "gerente";
@@ -21,11 +21,11 @@ export default function PonderacionSection() {
       .catch(() => {});
   }, []);
 
-  async function guardar(activa, modo) {
+  async function guardar(activa) {
     setSaving(true);
     try {
-      await invoke("set_ponderar_costo", { activa, modo });
-      setConfig({ activa, modo });
+      await invoke("set_ponderar_costo", { activa });
+      setConfig({ activa });
       success(t("Ajuste de ponderación de costos guardado"));
     } catch (e) {
       error(String(e));
@@ -59,7 +59,7 @@ export default function PonderacionSection() {
       <div className="space-y-4">
         <p className="text-sm text-surface-400">
           {t(
-            "Cada vez que cambia el costo de un producto (editar, entradas de mercancía o compras a distribuidores), se guarda en su historial. Con la ponderación activada, el costo vigente pasa a ser el promedio de esos costos en lugar del último registrado."
+            "En cada compra el costo promedio se recalcula con la existencia real: (valor del inventario + valor de la compra) ÷ (unidades en inventario + unidades compradas). Las ventas no cambian el costo, solo reducen la existencia, así que la siguiente compra ya parte del stock real."
           )}
         </p>
 
@@ -67,23 +67,12 @@ export default function PonderacionSection() {
           <Select
             label={t("Estado de la ponderación")}
             value={config.activa ? "on" : "off"}
-            onChange={(e) => guardar(e.target.value === "on", config.modo)}
+            onChange={(e) => guardar(e.target.value === "on")}
             disabled={!esGerente || saving}
             className="w-56"
             options={[
               { value: "off", label: t("Desactivada (último costo)") },
-              { value: "on", label: t("Activada (promedio de costos)") },
-            ]}
-          />
-          <Select
-            label={t("Modo del promedio")}
-            value={config.modo}
-            onChange={(e) => guardar(config.activa, e.target.value)}
-            disabled={!esGerente || saving || !config.activa}
-            className="w-64"
-            options={[
-              { value: "simple", label: t("Simple: media de todos los costos") },
-              { value: "ponderado", label: t("Ponderado: pesa por cantidad comprada") },
+              { value: "on", label: t("Activada (costo promedio móvil)") },
             ]}
           />
         </div>
@@ -102,7 +91,7 @@ export default function PonderacionSection() {
 
         <p className="text-xs text-surface-500">
           {config.activa
-            ? t("Las ventas nuevas usarán el costo promedio en sus cálculos de ganancia.")
+            ? t("Las ventas nuevas usarán el costo promedio móvil en sus cálculos de ganancia.")
             : t("Las ventas usan el último costo registrado (comportamiento actual).")}
         </p>
 

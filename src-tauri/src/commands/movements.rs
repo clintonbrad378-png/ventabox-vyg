@@ -81,7 +81,7 @@ pub fn deshacer_movimiento(db: State<Database>, movement_id: i64) -> Result<Stri
             )?,
             "stock_entry" => deshacer_entrada(
                 conn, movement_id, &descripcion, product_id, cantidad,
-                unidad_medida.as_deref(), &data, &now, nombre,
+                unidad_medida.as_deref(), &data, &created_at, &now, nombre,
             )?,
             _ => return Err("Este tipo de movimiento no se puede deshacer".to_string()),
         }
@@ -176,6 +176,7 @@ fn deshacer_entrada(
     cantidad: Option<f64>,
     unidad_medida: Option<&str>,
     data_json: &str,
+    created_at: &str,
     now: &str,
     nombre: &str,
 ) -> Result<(), String> {
@@ -268,6 +269,18 @@ fn deshacer_entrada(
             rusqlite::params![pv, now, product_id],
         ).map_err(|e| e.to_string())?;
     }
+
+    // La entrada registró una observación de costo; al deshacerla se elimina
+    // para que un recálculo no vuelva a aplicar el costo de una compra que ya
+    // no existe.
+    conn.execute(
+        "DELETE FROM price_history WHERE id = (
+            SELECT id FROM price_history
+            WHERE product_id=?1 AND cantidad=?2 AND created_at=?3
+            ORDER BY id DESC LIMIT 1
+        )",
+        rusqlite::params![product_id, cantidad, created_at],
+    ).map_err(|e| e.to_string())?;
 
     conn.execute("DELETE FROM movements WHERE id=?1", rusqlite::params![movement_id])
         .map_err(|e| e.to_string())?;

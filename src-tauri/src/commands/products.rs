@@ -187,8 +187,8 @@ pub fn editar_producto(db: State<Database>, id: i64, input: ProductInput) -> Res
             rusqlite::params![nombre_normalizado, desc, cat, precio_unitario, cantidad_general, valid_input.unidad_medida, sm, now, id],
         ).map_err(|e| e.to_string())?;
 
-        // Si cambió el costo, se observa y (si la ponderación está activa)
-        // el costo vigente pasa a ser el promedio del historial.
+        // Una edición manual es una corrección directa del costo, no una
+        // compra: se observa para el historial y queda como costo vigente.
         if (precio_unitario - costo_anterior).abs() > f64::EPSILON {
             crate::commands::pricing::registrar_observacion_costo(conn, id, precio_unitario, 1.0, &now)?;
         }

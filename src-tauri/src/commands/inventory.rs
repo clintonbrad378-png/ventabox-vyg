@@ -345,20 +345,12 @@ pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<St
             if exists { Some(pv_actual) } else { None }
         };
 
-        if let Some(costo) = nuevo_costo {
-            conn.execute(
-                "UPDATE products SET precio_unitario = ?1, updated_at = ?2 WHERE id=?3",
-                rusqlite::params![costo, now, input.product_id],
-            ).map_err(|e| e.to_string())?;
-            // Observación de costo: sin distribuidor la registra esta entrada;
-            // con distribuidor la registra registrar_compra_interna (abajo).
-            if input.distribuidor_id.is_none() {
-                crate::commands::pricing::registrar_observacion_costo(
-                    conn, input.product_id, costo, cantidad, &now,
-                )?;
-                crate::commands::pricing::aplicar_ponderacion(conn, input.product_id, &now)?;
-            }
-        }
+        // El costo se registra antes de sumar el stock: la ponderación usa la
+        // existencia previa a esta compra.
+        let costo_compra = nuevo_costo.unwrap_or(costo_anterior);
+        crate::commands::pricing::registrar_compra_costo(
+            conn, input.product_id, costo_compra, cantidad, &now,
+        )?;
 
         let existing: Option<(i64, f64)> = conn.query_row(
             "SELECT id, cantidad FROM store_inventory WHERE product_id=?1",
@@ -431,25 +423,16 @@ pub fn entrar_producto(db: State<Database>, input: EntryInput) -> Result<String,
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
 
+        // Primero el costo (con el stock previo) y después la entrada.
+        let costo_compra = nuevo_costo.unwrap_or(costo_anterior);
+        crate::commands::pricing::registrar_compra_costo(
+            conn, input.product_id, costo_compra, cantidad, &now,
+        )?;
+
         conn.execute(
             "UPDATE products SET cantidad_general = cantidad_general + ?1, updated_at = ?2 WHERE id=?3",
             rusqlite::params![cantidad, now, input.product_id],
         ).map_err(|e| e.to_string())?;
-
-        if let Some(costo) = nuevo_costo {
-            conn.execute(
-                "UPDATE products SET precio_unitario = ?1, updated_at = ?2 WHERE id=?3",
-                rusqlite::params![costo, now, input.product_id],
-            ).map_err(|e| e.to_string())?;
-            // Observación de costo: sin distribuidor la registra esta entrada;
-            // con distribuidor la registra registrar_compra_interna (abajo).
-            if input.distribuidor_id.is_none() {
-                crate::commands::pricing::registrar_observacion_costo(
-                    conn, input.product_id, costo, cantidad, &now,
-                )?;
-                crate::commands::pricing::aplicar_ponderacion(conn, input.product_id, &now)?;
-            }
-        }
 
         let data = json!({
             "destino": "general",
@@ -593,6 +576,12 @@ pub fn crear_producto_y_transferir_a_tienda(db: State<Database>, input: CreatePr
         ).map_err(|e| e.to_string())?;
 
         let product_id = conn.last_insert_rowid();
+
+        // La existencia inicial entra con su costo: deja historial y fija el
+        // costo vigente (el stock previo es 0).
+        crate::commands::pricing::registrar_compra_costo(
+            conn, product_id, precio_unitario, cantidad, &now,
+        )?;
 
         conn.execute(
             "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)

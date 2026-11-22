@@ -474,6 +474,8 @@ impl Database {
                 product_id INTEGER NOT NULL REFERENCES products(id),
                 precio REAL NOT NULL,
                 cantidad REAL NOT NULL DEFAULT 1,
+                costo_promedio REAL,
+                stock_antes REAL,
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_price_history_product ON price_history(product_id);",
@@ -930,6 +932,8 @@ impl Database {
                 product_id INTEGER NOT NULL REFERENCES products(id),
                 precio REAL NOT NULL,
                 cantidad REAL NOT NULL DEFAULT 1,
+                costo_promedio REAL,
+                stock_antes REAL,
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_price_history_product ON price_history(product_id);
@@ -978,6 +982,9 @@ impl Database {
         ")?;
         // Cola de envío por WiFi en móviles (0 = pendiente de enviar).
         asegurar_columna(&conn, "sales", "subida_lan", "subida_lan INTEGER NOT NULL DEFAULT 1");
+        // Costo promedio móvil guardado en cada observación (bases antiguas).
+        asegurar_columna(&conn, "price_history", "costo_promedio", "costo_promedio REAL");
+        asegurar_columna(&conn, "price_history", "stock_antes", "stock_antes REAL");
         Ok(())
     }
 

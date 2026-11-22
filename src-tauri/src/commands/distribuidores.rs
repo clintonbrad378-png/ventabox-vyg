@@ -129,21 +129,11 @@ pub(crate) fn registrar_compra_interna(
             rusqlite::params![distribuidor_id, product_id, precio_costo, now],
         )
         .map_err(|e| e.to_string())?;
-        // Toda compra es una observación del costo del producto; si la
-        // ponderación está activa, el costo vigente se recalcula al promedio.
-        crate::commands::pricing::registrar_observacion_costo(
-            conn, product_id, precio_costo, cantidad, now,
-        )?;
     }
-    if crate::commands::pricing::ponderacion_activa(conn) {
-        let productos: Vec<i64> = filas
-            .iter()
-            .map(|(product_id, _, _, _)| *product_id)
-            .collect();
-        for product_id in productos {
-            crate::commands::pricing::aplicar_ponderacion(conn, product_id, now)?;
-        }
-    }
+    // El costo promedio móvil se actualiza en el comando de entrada de stock
+    // (entrar_*), que conoce la existencia previa a la compra. Una compra
+    // registrada solo como historial no mueve inventario y no debe alterar el
+    // costo promedio.
     Ok((compra_id, total))
 }
 
