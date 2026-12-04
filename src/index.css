@@ -156,6 +156,13 @@
     transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
   }
 
+  button, [role="button"] {
+    min-height: 42px;
+  }
+  input, select, textarea {
+    font-size: 15px;
+  }
+
   /* Cinturón y tirantes para el popup nativo del <select>: algunos webviews
      ignoran color-scheme y pintan las opciones con fondo del sistema. */
   select option {

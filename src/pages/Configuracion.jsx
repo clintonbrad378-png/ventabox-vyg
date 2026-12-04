@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Settings } from "lucide-react";
+import { Settings, Store, Users, Printer, Wifi, Save, Shield, SlidersHorizontal } from "lucide-react";
 import { useLang } from "../i18n";
+import { PageHeader, CollapsibleSection } from "../components/ui";
 import ShortcutsSection from "./configuracion/ShortcutsSection";
 import BackupSection from "./configuracion/BackupSection";
 import SyncSection from "./configuracion/SyncSection";
@@ -18,26 +19,52 @@ export default function Configuracion() {
   const [syncRefreshKey, setSyncRefreshKey] = useState(0);
 
   return (
-    <div className="space-y-6 max-w-2xl">
-      <div>
-        <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-          <Settings size={22} strokeWidth={1.5} className="text-primary-500" />
-          {t("Configuración")}
-        </h2>
-        <p className="text-surface-500 text-sm mt-1">{t("Gestiona la seguridad y preferencias del sistema")}</p>
-      </div>
+    <div className="space-y-4 max-w-3xl">
+      <PageHeader
+        icon={Settings}
+        title={t("Ajustes")}
+        subtitle={t("Cambia solo lo que necesites. Lo más importante está arriba.")}
+      />
 
-      <UsuariosSection />
-      <LicenseSection />
-      <NegocioSection />
-      <PrintSection />
-      <PonderacionSection />
-      <WifiSection />
-      <ShortcutsSection />
-      <BackupSection onRestored={() => setSyncRefreshKey(k => k + 1)} />
-      <SyncSection refreshKey={syncRefreshKey} />
-      <BankSection />
-      <ImportSection />
+      <CollapsibleSection title={t("Mi negocio")} icon={Store} defaultOpen={true}>
+        <div className="space-y-4">
+          <p className="text-sm text-surface-400">{t("Datos básicos y opciones de impresión.")}</p>
+          <NegocioSection />
+          <PrintSection />
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection title={t("Personas y acceso")} icon={Users} defaultOpen={false}>
+        <UsuariosSection />
+      </CollapsibleSection>
+
+      <CollapsibleSection title={t("Caja y cobro")} icon={SlidersHorizontal} defaultOpen={false}>
+        <div className="space-y-4">
+          <BankSection />
+          <PonderacionSection />
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection title={t("WiFi y conexión")} icon={Wifi} defaultOpen={false}>
+        <div className="space-y-4">
+          <WifiSection />
+          <SyncSection refreshKey={syncRefreshKey} />
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection title={t("Copias y respaldo")} icon={Save} defaultOpen={false}>
+        <div className="space-y-4">
+          <BackupSection onRestored={() => setSyncRefreshKey(k => k + 1)} />
+          <ImportSection />
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection title={t("Avanzado")} icon={Shield} defaultOpen={false}>
+        <div className="space-y-4">
+          <ShortcutsSection />
+          <LicenseSection />
+        </div>
+      </CollapsibleSection>
     </div>
   );
 }

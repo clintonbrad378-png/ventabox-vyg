@@ -4,7 +4,7 @@ import { History, Trash2, Search, RefreshCw, Printer, Download, Undo2 } from "lu
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
-import { Button, Input, Select, SectionCard, Modal } from "../components/ui";
+import { Button, Input, Select, SectionCard, Modal, PageHeader, EmptyState } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
@@ -118,35 +118,17 @@ export default function Movimientos() {
 
   return (
     <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-            <History size={22} strokeWidth={1.5} className="text-primary-500" />
-            {t("Movimientos")}
-          </h2>
-          <p className="text-surface-500 text-sm mt-1">{t("Historial de todas las operaciones del sistema")}</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
-            {t("Imprimir / PDF")}
-          </Button>
-          <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>
-            {t("Actualizar")}
-          </Button>
-          <Button variant="outline" icon={Trash2} onClick={async () => {
-            if (!confirm(t("¿Eliminar todo el historial de movimientos? Esta acción no se puede deshacer."))) return;
-            try {
-              const res = await invoke("limpiar_movimientos");
-              success(res);
-              setFiltroTipo("");
-              setBusqueda("");
-              cargar();
-            } catch (e) { error(String(e)); }
-          }}>
-            {t("Limpiar")}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        icon={History}
+        title={t("Movimientos")}
+        subtitle={t("Aquí queda registrado lo que pasó en el sistema (ventas, entradas, ajustes).")}
+        actions={(
+          <>
+            <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>{t("Imprimir / Guardar")}</Button>
+            <Button variant="outline" icon={RefreshCw} onClick={cargar} disabled={loading}>{t("Actualizar")}</Button>
+          </>
+        )}
+      />
 
       <div className="flex flex-col sm:flex-row gap-3 mb-4">
         <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full max-w-lg">

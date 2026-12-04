@@ -8,7 +8,7 @@ import { fechaLocal } from "../utils/date";
 import WifiCajaCard from "./components/WifiCajaCard";
 import {
   Button, Input, Select, SectionCard, Badge,
-  Table, TableHeader, TableBody, TableRow, Th, Td, KpiCard,
+  Table, TableHeader, TableBody, TableRow, Th, Td, KpiCard, PageHeader, CollapsibleSection, EmptyState,
 } from "../components/ui";
 
 function hoyISO() {
@@ -57,79 +57,58 @@ export default function MiCaja() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-            <Wallet size={22} strokeWidth={1.5} className="text-primary-500" />
-            {t("Mi Caja")}
-            {k?.dia_cerrado && (
-              <Badge variant="secondary" size="sm" className="flex items-center gap-1">
-                <Lock size={12} /> {t("Día cerrado")}
-              </Badge>
-            )}
-          </h2>
-          <p className="text-surface-500 text-sm mt-1">
-            {t("Resumen de caja del día: recaudado, productos vendidos y créditos pendientes")}
-          </p>
-        </div>
-        <div className="flex gap-2 flex-wrap items-end">
-          <Input
-            type="date"
-            value={fecha}
-            onChange={(e) => { if (e.target.value) setFecha(e.target.value); }}
-            max={hoyISO()}
-            className="w-40"
-          />
-          <Select
-            value={dependiente}
-            onChange={(e) => setDependiente(e.target.value)}
-            options={[
-              { value: "", label: t("Todos los dependientes") },
-              ...(caja?.dependientes || []).map((d) => ({
-                value: d,
-                label: d || t("Sin especificar"),
-              })),
-            ]}
-            className="w-52"
-          />
-          <Button variant="outline" icon={RefreshCw} onClick={() => cargar()} disabled={loading}>
-            {t("Actualizar")}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        icon={Wallet}
+        title={t("Mi Caja")}
+        subtitle={t("Mira cuánto dinero entró y qué falta por cobrar")}
+        actions={(
+          <div className="flex gap-2 flex-wrap items-end">
+            <Input type="date" value={fecha} onChange={(e) => { if (e.target.value) setFecha(e.target.value); }} max={hoyISO()} className="w-40" />
+            <Select
+              value={dependiente}
+              onChange={(e) => setDependiente(e.target.value)}
+              options={[
+                { value: "", label: t("Todas las personas") },
+                ...(caja?.dependientes || []).map((d) => ({ value: d, label: d || t("Sin nombre") })),
+              ]}
+              className="w-52"
+            />
+            <Button variant="outline" icon={RefreshCw} onClick={() => cargar()} disabled={loading}>{t("Actualizar")}</Button>
+          </div>
+        )}
+      >
+        {k?.dia_cerrado && <Badge variant="secondary" size="sm" className="mt-2 inline-flex items-center gap-1"><Lock size={12} /> {t("Día cerrado")}</Badge>}
+      </PageHeader>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        <KpiCard
-          icon={Banknote}
-          label={t("Recaudado ({nombre})", { nombre: nombreDep })}
-          value={loading ? "…" : `$${fmt2(k?.total_recaudado || 0)}`}
-          sub={t("{n} venta(s) · ticket ${monto}", { n: k?.num_ventas || 0, monto: fmt2(k?.ticket_promedio || 0) })}
-        />
-        <KpiCard
-          icon={Banknote}
-          variant="success"
-          label={t("Efectivo en caja")}
-          value={loading ? "…" : `$${fmt2(k?.total_efectivo || 0)}`}
-        />
-        <KpiCard
-          icon={CreditCard}
-          variant="info"
-          label={t("Transferencias")}
-          value={loading ? "…" : `$${fmt2(k?.total_transferencia || 0)}`}
-        />
-        <KpiCard
-          icon={AlertCircle}
-          variant={k?.num_pendientes > 0 ? "warning" : "neutral"}
-          label={t("Pendiente a crédito")}
-          value={loading ? "…" : `$${fmt2(k?.pendiente_total || 0)}`}
-          sub={t("{n} venta(s) por cobrar", { n: k?.num_pendientes || 0 })}
-        />
-      </div>
+      <SectionCard title={t("Dinero de hoy")} icon={Banknote}>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="rounded-2xl border border-surface-700 bg-surface-900/40 p-4">
+            <p className="text-sm text-surface-400">{t("Total recaudado")}</p>
+            <p className="text-3xl font-bold font-mono text-surface-50 mt-1">{loading ? "…" : `$${fmt2(k?.total_recaudado || 0)}`}</p>
+            <p className="text-xs text-surface-500 mt-2">{t("{n} venta(s)", { n: k?.num_ventas || 0 })}</p>
+          </div>
+          <div className="rounded-2xl border border-success-500/30 bg-success-500/5 p-4">
+            <p className="text-sm text-surface-400">{t("Efectivo en caja")}</p>
+            <p className="text-3xl font-bold font-mono text-success-400 mt-1">{loading ? "…" : `$${fmt2(k?.total_efectivo || 0)}`}</p>
+          </div>
+          <div className="rounded-2xl border border-primary-500/30 bg-primary-500/5 p-4">
+            <p className="text-sm text-surface-400">{t("Transferencias")}</p>
+            <p className="text-3xl font-bold font-mono text-primary-400 mt-1">{loading ? "…" : `$${fmt2(k?.total_transferencia || 0)}`}</p>
+          </div>
+          <div className={`rounded-2xl border p-4 ${(k?.num_pendientes || 0) > 0 ? "border-warning-500/30 bg-warning-500/5" : "border-surface-700 bg-surface-900/40"}`}>
+            <p className="text-sm text-surface-400">{t("Falta por cobrar (fiado)")}</p>
+            <p className="text-3xl font-bold font-mono text-warning-400 mt-1">{loading ? "…" : `$${fmt2(k?.pendiente_total || 0)}`}</p>
+            <p className="text-xs text-surface-500 mt-2">{t("{n} por cobrar", { n: k?.num_pendientes || 0 })}</p>
+          </div>
+        </div>
+      </SectionCard>
 
-      <WifiCajaCard />
+      <CollapsibleSection title={t("Conexión WiFi / caja")} icon={Wallet} defaultOpen={false}>
+        <WifiCajaCard />
+      </CollapsibleSection>
 
       {!filtrado && (caja?.por_dependiente || []).length > 1 && (
-        <SectionCard title={t("Por dependiente")} icon={Wallet}>
+        <CollapsibleSection title={t("Por persona")} icon={Wallet} defaultOpen={false}>
           <Table>
             <TableHeader>
               <TableRow>
@@ -152,15 +131,14 @@ export default function MiCaja() {
               ))}
             </TableBody>
           </Table>
-        </SectionCard>
+        </CollapsibleSection>
       )}
 
-      <SectionCard
+      <CollapsibleSection
         title={t("Productos vendidos")}
         icon={ShoppingCart}
-        action={(caja?.productos || []).length > 0 && (
-          <Badge variant="secondary" size="sm">{t("{n} productos", { n: caja.productos.length })}</Badge>
-        )}
+        defaultOpen={true}
+        badge={(caja?.productos || []).length > 0 ? <Badge variant="secondary" size="sm">{caja.productos.length}</Badge> : null}
       >
         {(caja?.productos || []).length === 0 ? (
           <p className="text-sm text-surface-500">{t("Sin productos vendidos en este filtro.")}</p>
@@ -184,13 +162,14 @@ export default function MiCaja() {
             </TableBody>
           </Table>
         )}
-      </SectionCard>
+      </CollapsibleSection>
 
       {(caja?.pendientes || []).length > 0 && (
-        <SectionCard
-          title={t("Pendientes a crédito")}
+        <CollapsibleSection
+          title={t("Fiados (falta cobrar)")}
           icon={AlertCircle}
-          action={<Badge variant="warning" size="sm">{t("{n} por cobrar", { n: caja.pendientes.length })}</Badge>}
+          defaultOpen={true}
+          badge={<Badge variant="warning" size="sm">{caja.pendientes.length}</Badge>}
         >
           <Table>
             <TableHeader>
@@ -212,11 +191,12 @@ export default function MiCaja() {
               ))}
             </TableBody>
           </Table>
-        </SectionCard>
+        </CollapsibleSection>
       )}
 
-      <SectionCard
+      <CollapsibleSection
         title={t("Ventas del día")}
+        defaultOpen={false}
         icon={CreditCard}
         action={(caja?.ventas || []).length > 0 && (
           <Badge variant="secondary" size="sm">{t("{n} venta(s)", { n: caja.ventas.length })}</Badge>
@@ -259,7 +239,7 @@ export default function MiCaja() {
             </TableBody>
           </Table>
         )}
-      </SectionCard>
+      </CollapsibleSection>
     </div>
   );
 }

@@ -9,7 +9,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { fechaLocal } from "../utils/date";
-import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
+import { Button, SectionCard, Badge, Modal, Select, Input, PageHeader, EmptyState } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import NegocioTopProductos from "./components/NegocioTopProductos";
@@ -168,23 +168,17 @@ export default function Reportes() {
 
   return (
     <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-            <FileText size={22} strokeWidth={1.5} className="text-primary-500" />
-            {t("Reportes")}
-          </h2>
-          <p className="text-surface-500 text-sm mt-1">{t("Resumen de ventas por período")}</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" icon={Download} onClick={printPreview} disabled={loading} className="hidden sm:inline-flex">
-            {t("Imprimir / PDF")}
-          </Button>
-          <Button variant="outline" icon={RefreshCw} onClick={() => cargar(periodo, categoria, warehouseId)} disabled={loading} className="sm:hidden">
-            {t("Actualizar")}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        icon={FileText}
+        title={t("Reportes")}
+        subtitle={t("Elige un período para ver cuánto vendiste y ganaste.")}
+        actions={(
+          <>
+            <Button variant="outline" icon={Download} onClick={printPreview} disabled={loading} className="hidden sm:inline-flex">{t("Imprimir / Guardar")}</Button>
+            <Button variant="outline" icon={RefreshCw} onClick={() => cargar(periodo, categoria, warehouseId, fechaDesde, fechaHasta)} disabled={loading}>{t("Actualizar")}</Button>
+          </>
+        )}
+      />
 
       <div className="flex gap-2 overflow-x-auto pb-2 sm:pb-0">
         {tabs.map((tab) => (

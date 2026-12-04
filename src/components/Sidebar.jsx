@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
   Warehouse, Settings, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
   DollarSign, Building2, ChevronDown, CreditCard, CalendarDays, LogOut,
-  Users, Truck, Wallet, X,
+  Users, Truck, Wallet, X, Eye, EyeOff,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAuth } from "../context/AuthContext";
@@ -12,37 +12,41 @@ import { useLang } from "../i18n";
 import LanguageSwitcher from "./LanguageSwitcher";
 import { Button, Badge } from "./ui";
 
-// Grupos del menú: todo lo del negocio principal separado de la cadena.
-// Cada enlace exige la `seccion` indicada (control de acceso por usuario).
+// Menú agrupado por tareas. `simple: true` = visible en modo fácil.
 const gruposMenu = [
-{
-      key: "principal",
-      label: "Negocio principal",
-      icon: Store,
-      links: [
-        { to: "/", label: "Dashboard", icon: LayoutDashboard, seccion: "dashboard" },
-        { to: "/inventario-tienda", label: "Inventario Tienda", icon: Store, seccion: "inventario-tienda" },
-        { to: "/gastos", label: "Gastos", icon: DollarSign, seccion: "gastos" },
-        { to: "/ventas", label: "Ventas", icon: ShoppingCart, seccion: "ventas" },
-        { to: "/ventas-credito", label: "Ventas a Crédito", icon: CreditCard, seccion: "ventas-credito" },
-        { to: "/mi-caja", label: "Mi Caja", icon: Wallet, seccion: "mi-caja" },
-        { to: "/movimientos", label: "Movimientos", icon: History, seccion: "movimientos" },
-        { to: "/historial", label: "Historial Ventas", icon: BarChart3, seccion: "historial" },
-        { to: "/almanaque", label: "Almanaque", icon: CalendarDays, seccion: "almanaque" },
-        { to: "/reportes", label: "Reportes", icon: FileText, seccion: "reportes" },
-        { to: "/merma", label: "Mermas", icon: Archive, seccion: "merma" },
-        { to: "/menu-venta", label: "Menú Venta", icon: Printer, seccion: "menu-venta" },
-        { to: "/configuracion", label: "Configuración", icon: Settings, seccion: "configuracion" },
-      ],
-    },
   {
-    key: "inventarios",
-    label: "Inventarios",
+    key: "inicio",
+    label: "Inicio",
+    icon: LayoutDashboard,
+    links: [
+      { to: "/", label: "Inicio", icon: LayoutDashboard, seccion: "dashboard", simple: true },
+      { to: "/ventas", label: "Ventas", icon: ShoppingCart, seccion: "ventas", simple: true },
+      { to: "/mi-caja", label: "Mi Caja", icon: Wallet, seccion: "mi-caja", simple: true },
+    ],
+  },
+  {
+    key: "productos",
+    label: "Inventario",
     icon: Package,
     links: [
+      { to: "/inventario-tienda", label: "Inventario Tienda", icon: Store, seccion: "inventario-tienda", simple: true },
       { to: "/inventario-general", label: "Inventario General", icon: Package, seccion: "inventario-general" },
       { to: "/almacenes", label: "Almacenes", icon: Warehouse, seccion: "almacenes" },
       { to: "/entrantes", label: "Entrantes", icon: PackagePlus, seccion: "entrantes" },
+      { to: "/merma", label: "Mermas", icon: Archive, seccion: "merma" },
+    ],
+  },
+  {
+    key: "dinero",
+    label: "Dinero",
+    icon: DollarSign,
+    links: [
+      { to: "/ventas-credito", label: "Fiados", icon: CreditCard, seccion: "ventas-credito" },
+      { to: "/gastos", label: "Gastos", icon: DollarSign, seccion: "gastos" },
+      { to: "/historial", label: "Historial Ventas", icon: BarChart3, seccion: "historial" },
+      { to: "/reportes", label: "Reportes", icon: FileText, seccion: "reportes" },
+      { to: "/movimientos", label: "Movimientos", icon: History, seccion: "movimientos" },
+      { to: "/almanaque", label: "Almanaque", icon: CalendarDays, seccion: "almanaque" },
     ],
   },
   {
@@ -55,12 +59,14 @@ const gruposMenu = [
     ],
   },
   {
-    key: "gestion",
-    label: "Gestión",
-    icon: Users,
+    key: "ajustes",
+    label: "Ajustes",
+    icon: Settings,
     links: [
       { to: "/empleados", label: "Empleados", icon: Users, seccion: "empleados" },
       { to: "/distribuidores", label: "Distribuidores", icon: Truck, seccion: "distribuidores" },
+      { to: "/menu-venta", label: "Menú Venta", icon: Printer, seccion: "menu-venta" },
+      { to: "/configuracion", label: "Ajustes", icon: Settings, seccion: "configuracion", simple: true },
     ],
   },
 ];
@@ -76,6 +82,9 @@ export default function Sidebar({ abierto = false, onCerrar }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [sync, setSync] = useState(null);
+  const [modoSimple, setModoSimple] = useState(() => {
+    try { return localStorage.getItem("ventabox_menu_simple") !== "0"; } catch { return true; }
+  });
   // Grupos plegados (se recuerdan entre sesiones).
   const [plegados, setPlegados] = useState(() => {
     try {
@@ -95,9 +104,17 @@ export default function Sidebar({ abierto = false, onCerrar }) {
     });
   };
 
-  // Grupos y enlaces visibles según los permisos del usuario en sesión.
+  const toggleModoSimple = () => {
+    setModoSimple((v) => {
+      const next = !v;
+      try { localStorage.setItem("ventabox_menu_simple", next ? "1" : "0"); } catch {}
+      return next;
+    });
+  };
+
+  // Grupos y enlaces visibles según permisos y modo simple.
   const gruposVisibles = gruposMenu
-    .map((g) => ({ ...g, links: g.links.filter((l) => puedeVer(l.seccion)) }))
+    .map((g) => ({ ...g, links: g.links.filter((l) => puedeVer(l.seccion) && (!modoSimple || l.simple)) }))
     .filter((g) => g.links.length > 0);
 
   const grupoActivo = (grupo) =>
@@ -169,13 +186,8 @@ export default function Sidebar({ abierto = false, onCerrar }) {
               className="flex items-center gap-1 max-w-full"
             >
               {esGerente ? <ShieldCheck size={12} /> : <ShoppingBag size={12} />}
-              <span className="truncate">{usuario?.nombre || (esGerente ? t("Gerente") : t("Dependiente"))}</span>
+              <span className="truncate">{usuario?.nombre || t("Usuario")}</span>
             </Badge>
-            {esGerente ? (
-              <span className="text-xs text-surface-500 truncate">{t("Gerente")}</span>
-            ) : (
-              <span className="text-xs text-surface-500 truncate">{t("Acceso personalizado")}</span>
-            )}
           </div>
         </div>
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
@@ -223,6 +235,14 @@ export default function Sidebar({ abierto = false, onCerrar }) {
           })}
         </nav>
         <div className="p-4 border-t border-surface-700 space-y-2">
+          <button
+            type="button"
+            onClick={toggleModoSimple}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl border border-surface-700 bg-surface-800/60 text-xs text-surface-300 hover:text-surface-100 hover:border-surface-500 transition-colors"
+          >
+            {modoSimple ? <Eye size={14} /> : <EyeOff size={14} />}
+            {modoSimple ? t("Modo fácil: activo") : t("Modo fácil: apagado")}
+          </button>
           <div
             className="flex items-center justify-center gap-2 text-xs text-surface-500"
             title={syncInfo.title}
@@ -232,9 +252,6 @@ export default function Sidebar({ abierto = false, onCerrar }) {
               {sync?.configured ? <Cloud size={12} /> : <CloudOff size={12} />}
               {syncInfo.label}
             </span>
-            {sync?.configured && sync.last_ok && sync.last_sync && (
-              <RefreshCw size={11} className="opacity-50" />
-            )}
           </div>
           <Button
             variant="ghost"

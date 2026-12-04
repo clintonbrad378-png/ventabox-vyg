@@ -5,7 +5,7 @@ import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Prin
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
-import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog } from "../components/ui";
+import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog, PageHeader, EmptyState } from "../components/ui";
 import { parseNum, redondear, a2, fmt2 } from "../utils/numbers";
 import { imprimirTicketSistema } from "../utils/ticketPrint";
 import { useNavigate } from "react-router-dom";
@@ -81,6 +81,8 @@ export default function Ventas() {
   const [showQrModal, setShowQrModal] = useState(false);
   const [showConfirmMixto, setShowConfirmMixto] = useState(false);
   const [businessName, setBusinessName] = useState("VentaBox Inventario");
+  const [mostrarOpcionesPago, setMostrarOpcionesPago] = useState(false);
+  const [mostrarNombreVendedor, setMostrarNombreVendedor] = useState(false);
   const carritoRef = useRef(carrito);
   useEffect(() => { carritoRef.current = carrito; }, [carrito]);
   const inventarioRef = useRef([]);
@@ -94,6 +96,7 @@ export default function Ventas() {
   const efectivoNum = efectivoRecibido.trim() === "" ? null : parseNum(efectivoRecibido);
   const cambio = efectivoNum === null ? null : redondear(efectivoNum - total);
   const cambioInsuficiente = cambio !== null && cambio < 0;
+  const carritoCount = carrito.reduce((s, p) => s + (p.cantidad || 0), 0);
 
   const cargaEnCurso = useRef(false);
 
@@ -383,75 +386,71 @@ export default function Ventas() {
   };
 
   return (
-    <div className="flex flex-col tbl:flex-row gap-4 lg:gap-6 tbl:h-[calc(100vh-120px)] tbl:min-h-[600px]">
-      <div className="flex-1 flex flex-col min-h-0">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3 sm:mb-4 shrink-0">
-          <div>
-            <h2 className="text-xl sm:text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-              <ShoppingCart size={20} strokeWidth={1.5} className="text-primary-500" />
-              {t("Ventas")}
-            </h2>
-            <p className="text-surface-500 text-xs sm:text-sm mt-1">{t("Punto de venta rápido")}</p>
-          </div>
-          <div className="flex gap-2 flex-wrap w-full sm:w-auto">
-            <Button variant="outline" icon={ExternalLink} onClick={() => navigate("/ventas-credito")} className="text-warning-500 hover:bg-warning-500/10 flex-1 sm:flex-none justify-center">
-              {t("Ver Créditos")}
-            </Button>
-            <Button variant="outline" icon={RefreshCw} onClick={() => cargar()} disabled={loading} className="flex-1 sm:flex-none justify-center">
-              {t("Actualizar")}
-            </Button>
-          </div>
-        </div>
+    <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_420px] gap-4 lg:gap-6 xl:h-[calc(100dvh-120px)] xl:min-h-[560px]">
+      <div className="min-w-0 flex flex-col min-h-0">
+        <PageHeader
+          icon={ShoppingCart}
+          title={t("Vender")}
+          subtitle={t("Busca un producto, tócala para agregar y cobra.")}
+          actions={<Button variant="outline" icon={RefreshCw} onClick={() => cargar()} disabled={loading}>{t("Actualizar")}</Button>}
+        />
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 mb-3 sm:mb-4 shrink-0">
-          <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full sm:max-w-lg">
-            <Search size={16} className="text-surface-500 flex-shrink-0" />
+        <div className="mt-4 flex flex-col gap-3 mb-3 sm:mb-4 shrink-0">
+          <div className="flex items-center gap-3 bg-surface-800 rounded-2xl border border-surface-600 focus-within:border-primary-500 transition-colors px-4 py-1">
+            <Search size={20} className="text-surface-400 flex-shrink-0" />
             <input
               ref={busquedaRef}
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
               placeholder={t("Buscar producto...")}
-              className="flex-1 bg-transparent border-none outline-none text-surface-50 text-sm py-2.5 placeholder:text-surface-500 w-full"
+              className="flex-1 bg-transparent border-none outline-none text-surface-50 text-base py-3 placeholder:text-surface-500 w-full min-w-0"
             />
+            {busqueda && (
+              <button type="button" onClick={() => setBusqueda("")} className="p-2 text-surface-400 hover:text-surface-100" aria-label={t("Borrar búsqueda")}>
+                <X size={16} />
+              </button>
+            )}
           </div>
-          <Select
-            value={filtroCat}
-            onChange={(e) => setFiltroCat(e.target.value)}
-            options={[{ value: "", label: t("Todas") }, ...categorias.map(c => ({ value: c, label: c }))]}
-            className="w-full sm:w-48"
-          />
+          <div className="flex gap-2 overflow-x-auto pb-1 max-w-full">
+            <button type="button" onClick={() => setFiltroCat("")} className={`px-3 py-2 rounded-xl text-sm font-medium whitespace-nowrap border transition-colors ${!filtroCat ? "bg-primary-500/15 text-primary-400 border-primary-500/40" : "bg-surface-800 text-surface-300 border-surface-700 hover:border-surface-500"}`}>{t("Todos")}</button>
+            {categorias.map((c) => (
+              <button key={c} type="button" onClick={() => setFiltroCat(c)} className={`px-3 py-2 rounded-xl text-sm font-medium whitespace-nowrap border transition-colors ${filtroCat === c ? "bg-primary-500/15 text-primary-400 border-primary-500/40" : "bg-surface-800 text-surface-300 border-surface-700 hover:border-surface-500"}`}>
+                {c}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="flex-1 min-h-0 max-h-[52vh] tbl:max-h-none overflow-y-auto pr-1 lg:pr-2 -mr-1 lg:-mr-2">
+        <div className="flex-1 min-h-0 max-h-[45dvh] xl:max-h-none overflow-y-auto pr-1 -mr-1">
           {loading ? (
-            <div className="grid grid-cols-2 md:grid-cols-3 tbl:grid-cols-4 gap-2 sm:gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 tbl:grid-cols-4 gap-3">
               {[1,2,3,4,5,6,7,8].map(i => (
-                <div key={i} className="animate-pulse rounded-xl border border-surface-700 bg-surface-800/50 p-4 h-28" />
+                <div key={i} className="animate-pulse rounded-2xl border border-surface-700 bg-surface-800/50 p-4 h-32" />
               ))}
             </div>
           ) : filtrados.length === 0 ? (
-            <div className="text-center py-12 text-surface-500">
-              <ShoppingCart className="w-12 h-12 mx-auto mb-3 opacity-50" />
-              <p>{busqueda || filtroCat ? t("Sin resultados") : t("No hay productos con stock")}</p>
-            </div>
+            <EmptyState
+              icon={ShoppingCart}
+              title={busqueda || filtroCat ? t("No se encontró") : t("No hay productos para vender")}
+              message={busqueda || filtroCat ? t("Prueba con otro nombre o quita el filtro.") : t("Primero agrega productos en la sección de Productos.")}
+            />
           ) : (
-            <div className="grid grid-cols-2 md:grid-cols-3 tbl:grid-cols-4 gap-2 sm:gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-3 tbl:grid-cols-4 gap-3">
               {filtrados.map((item) => {
                 const bajoStock = item.cantidad <= (item.stock_minimo || 0) && item.stock_minimo > 0;
+                const enCarrito = carrito.find((p) => p.product_id === item.product_id);
                 return (
                 <button
                   key={item.product_id}
                   onClick={() => agregarAlCarrito(item)}
-                  className="rounded-xl border border-surface-700 p-3 sm:p-4 text-left hover:border-primary-500/40 hover:bg-surface-800/50 active:bg-surface-800 transition-all shadow-sm hover:shadow-md touch-manipulation"
+                  className={`rounded-2xl border p-4 text-left transition-all shadow-sm hover:shadow-md touch-manipulation min-h-[132px] flex flex-col ${enCarrito ? "border-primary-500/50 bg-primary-500/5" : "border-surface-700 bg-surface-800/30 hover:border-primary-500/40 hover:bg-surface-800/60"}`}
                 >
-                  <p className="font-semibold text-sm leading-snug">{item.nombre}</p>
-                  <div className="flex flex-wrap gap-1.5 mt-1.5">
-                    {item.categoria && <Badge variant="outline" size="sm">{item.categoria}</Badge>}
-                    {bajoStock && <Badge variant="danger" size="sm" dot>{t("Stock bajo")}</Badge>}
-                  </div>
-                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 mt-2 text-xs">
-                    <span className="text-primary-500 font-mono font-semibold">${(item.precio_venta ?? 0).toFixed(2)}</span>
-                    <span className="text-surface-500">{t("Stock: {n} {unidad}", { n: item.cantidad, unidad: item.unidad_medida })}</span>
+                  <p className="font-semibold text-base leading-snug text-surface-50">{item.nombre}</p>
+                  <p className="text-primary-400 font-mono font-bold text-lg mt-2">${(item.precio_venta ?? 0).toFixed(2)}</p>
+                  <div className="flex flex-wrap gap-1.5 mt-auto pt-3">
+                    <span className="text-xs text-surface-400">{t("Quedan: {n}", { n: fmt2(item.cantidad) })}</span>
+                    {bajoStock && <Badge variant="danger" size="sm">{t("Poco")}</Badge>}
+                    {enCarrito && <Badge variant="primary" size="sm">{t("En lista: {n}", { n: fmt2(enCarrito.cantidad) })}</Badge>}
                   </div>
                 </button>
                 );
@@ -461,36 +460,38 @@ export default function Ventas() {
         </div>
       </div>
 
-      <div className="w-full tbl:w-96 shrink-0 flex flex-col tbl:min-h-0 rounded-2xl border border-surface-700 bg-surface-800/50 p-4 sm:p-5 shadow-xl shadow-primary-500/5">
-        <h3 className="text-lg font-bold text-primary-500 mb-4 flex items-center gap-2">
-          <ShoppingCart size={18} strokeWidth={1.5} /> {t("Carrito")}
-        </h3>
-
-        <div className="relative mb-4 flex items-center gap-2">
-          <div className="relative flex-1">
-            <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
-            <Input
-              value={dependiente}
-              onChange={(e) => setDependiente(e.target.value)}
-              placeholder={t("Nombre del dependiente...")}
-              className="pl-9"
-              disabled={dependienteFijo}
-            />
-          </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggleDependienteFijo}
-            className={dependienteFijo ? "text-primary-500" : "text-surface-500"}
-            aria-label={dependienteFijo ? t("Desbloquear dependiente") : t("Fijar dependiente")}
-          >
-            {dependienteFijo ? <Lock size={14} /> : <Unlock size={14} />}
-          </Button>
+      <div className="min-w-0 w-full flex flex-col xl:min-h-0 rounded-2xl border border-surface-700 bg-surface-900/70 p-4 sm:p-5 shadow-xl">
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <h3 className="text-lg font-bold text-surface-50 flex items-center gap-2">
+            <ShoppingCart size={20} className="text-primary-500" /> {t("Lista de venta")}
+          </h3>
+          <Badge variant={carrito.length ? "primary" : "secondary"} size="sm">{carritoCount} {t("items")}</Badge>
         </div>
 
-        <div className="flex-1 min-h-0 max-h-[300px] tbl:max-h-none overflow-y-auto space-y-2 mb-3 sm:mb-4 pr-1">
+        <div className="mb-3">
+          <button type="button" onClick={() => setMostrarNombreVendedor((v) => !v)} className="text-xs text-surface-400 hover:text-surface-200 flex items-center gap-1">
+            <User size={12} /> {dependiente ? t("Vendedor: {nombre}", { nombre: dependiente }) : t("Agregar nombre del vendedor (opcional)")}
+          </button>
+          {mostrarNombreVendedor && (
+            <div className="relative mt-2 flex items-center gap-2">
+              <div className="relative flex-1">
+                <User size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-surface-500" />
+                <Input value={dependiente} onChange={(e) => setDependiente(e.target.value)} placeholder={t("Nombre (opcional)")} className="pl-9" disabled={dependienteFijo} />
+              </div>
+              <Button variant="ghost" size="icon" onClick={toggleDependienteFijo} className={dependienteFijo ? "text-primary-500" : "text-surface-500"} aria-label={dependienteFijo ? t("Desbloquear") : t("Fijar")}>
+                {dependienteFijo ? <Lock size={14} /> : <Unlock size={14} />}
+              </Button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 min-h-0 max-h-[28dvh] xl:max-h-none overflow-y-auto space-y-2 mb-3 sm:mb-4 pr-1">
           {carrito.length === 0 ? (
-            <p className="text-surface-500 text-sm text-center py-8">{t("Carrito vacío")}</p>
+            <div className="text-center py-10 px-3">
+              <ShoppingCart className="w-10 h-10 mx-auto mb-2 text-surface-600" />
+              <p className="text-surface-300 font-medium">{t("La lista está vacía")}</p>
+              <p className="text-surface-500 text-sm mt-1">{t("Toca un producto para agregarlo")}</p>
+            </div>
           ) : (
             carrito.map((p) => (
               <div key={p.product_id} className="bg-surface-900/50 rounded-xl p-3 flex items-center justify-between border border-surface-700/50">
@@ -500,13 +501,13 @@ export default function Ventas() {
                 </div>
                 <div className="flex items-center gap-2 ml-3">
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     size="icon"
                     onClick={() => cambiarCant(p.product_id, -1)}
                     aria-label={t("Reducir cantidad")}
-                    className="text-surface-500 hover:text-surface-100"
+                    className="h-10 w-10 text-surface-200"
                   >
-                    <Minus size={10} strokeWidth={1.5} />
+                    <Minus size={16} />
                   </Button>
                   <input
                     value={cantDraft[p.product_id] !== undefined ? cantDraft[p.product_id] : p.cantidad}
@@ -524,22 +525,22 @@ export default function Ventas() {
                     aria-label={t("Cantidad")}
                   />
                   <Button
-                    variant="ghost"
+                    variant="outline"
                     size="icon"
                     onClick={() => cambiarCant(p.product_id, 1)}
                     aria-label={t("Aumentar cantidad")}
-                    className="text-surface-500 hover:text-surface-100"
+                    className="h-10 w-10 text-surface-200"
                   >
-                    <Plus size={10} strokeWidth={1.5} />
+                    <Plus size={16} />
                   </Button>
                   <Button
                     variant="ghost"
                     size="icon"
                     onClick={() => quitarDelCarrito(p.product_id)}
                     aria-label={t("Quitar del carrito")}
-                    className="text-danger-500 hover:text-danger-400 ml-1"
+                    className="h-10 w-10 text-danger-400 hover:text-danger-300 ml-1"
                   >
-                    <X size={12} strokeWidth={1.5} />
+                    <X size={16} />
                   </Button>
                 </div>
               </div>
@@ -548,101 +549,16 @@ export default function Ventas() {
         </div>
 
         <div className="shrink-0 border-t border-surface-700 pt-4 space-y-3">
-          <div className="flex gap-2">
-            <Button
-              variant={modoPago === "efectivo" ? "primary" : "outline"}
-              size="sm"
-              onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); setEfectivoRecibido(""); setCliente(""); }}
-              className="flex-1 justify-center"
-              icon={Banknote}
-            >
-              {t("Efectivo")}
-            </Button>
-            <Button
-              variant={modoPago === "mixto" ? "primary" : "outline"}
-              size="sm"
-              onClick={() => { setModoPago("mixto"); setEfectivoRecibido(""); setCliente(""); }}
-              disabled={!tarjetaCodigo}
-              className="flex-1 justify-center"
-              icon={Smartphone}
-            >
-              {t("Mixto")}
-            </Button>
-            <Button
-              variant={modoPago === "credito" ? "primary" : "outline"}
-              size="sm"
-              onClick={() => { setModoPago("credito"); setPagoRecibido(false); setEfectivoRecibido(""); }}
-              className="flex-1 justify-center"
-              icon={CreditCardIcon}
-            >
-              {t("Crédito")}
-            </Button>
+          <div className="flex justify-between items-end">
+            <span className="text-surface-300 font-medium text-base">{t("Total a cobrar")}</span>
+            <span className="text-primary-400 font-bold font-mono text-3xl">${(total ?? 0).toFixed(2)}</span>
           </div>
 
-          {modoPago === "credito" && (
-            <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-3">
-              <div>
-                <label className="text-xs text-surface-400 block mb-1">{t("Cliente")}</label>
-                <Input
-                  value={cliente}
-                  onChange={(e) => setCliente(e.target.value)}
-                  placeholder={t("Nombre del cliente")}
-                  className="w-full bg-surface-800 border border-surface-600 rounded-lg px-3 py-2 text-sm text-surface-50 focus:outline-none focus:ring-2 focus:ring-primary-500"
-                />
-              </div>
-              <p className="text-xs text-warning-400 flex items-center gap-1">
-                <AlertCircle size={10} /> {t("El stock se descontará ahora. El cobro se hará después desde 'Ventas a Crédito'.")}
-              </p>
-            </div>
-          )}
-
-          {modoPago === "mixto" && (
-            <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-3 max-h-[180px] overflow-y-auto">
-              <div className="text-xs text-surface-500 text-center">
-                {t("Máx. transferencia: {limite} MN", { limite: transferenciaLimite })}
-              </div>
-              {pago.transferencia > 0 && (
-                <>
-                  <div className="flex justify-center">
-                    {qrImagePath && (
-                      <div className="flex flex-col items-center gap-1 p-2 rounded-lg bg-white cursor-pointer" onClick={() => setShowQrModal(true)}>
-                        <img src={safeFileSrc(qrImagePath)} alt={t("QR de pago")} className="w-[120px] h-[120px] object-contain" />
-                      </div>
-                    )}
-                  </div>
-                  <div className="text-center">
-                    <p className="text-sm font-bold text-primary-500 font-mono">
-                      {t("Transferir: {monto} MN", { monto: `$${(pago.transferencia ?? 0).toFixed(2)}` })}
-                    </p>
-                    <p className="text-xs text-surface-400 mt-0.5">
-                      {t("Código:")} <span className="font-mono text-surface-300">{tarjetaCodigo}</span>
-                    </p>
-                  </div>
-                </>
-              )}
-              {pago.efectivo > 0 && (
-                <div className="text-center text-sm">
-                  <span className="text-surface-400">{t("Efectivo:")} </span>
-                  <span className="font-bold text-surface-50 font-mono">{t("{monto} MN", { monto: `$${(pago.efectivo ?? 0).toFixed(2)}` })}</span>
-                </div>
-              )}
-              <label className="flex items-center gap-2 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={pagoRecibido}
-                  onChange={(e) => setPagoRecibido(e.target.checked)}
-                  className="accent-primary-500 w-4 h-4"
-                />
-                <span className="text-xs text-surface-300">{t("Confirmo que recibí el pago")}</span>
-              </label>
-            </div>
-          )}
-
           {modoPago === "efectivo" && (
-            <div className="rounded-xl bg-surface-900/50 border border-surface-700 p-3 space-y-2">
+            <div className="rounded-xl bg-surface-800/60 border border-surface-700 p-3 space-y-2">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs text-surface-400">{t("Efectivo recibido")}</label>
+                  <label className="text-xs text-surface-400 block mb-1">{t("¿Con cuánto paga?")}</label>
                   <input
                     type="number"
                     inputMode="decimal"
@@ -650,50 +566,78 @@ export default function Ventas() {
                     step="0.01"
                     value={efectivoRecibido}
                     onChange={(e) => setEfectivoRecibido(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full mt-1 bg-surface-800 border border-surface-600 rounded-lg px-3 py-2 text-sm text-surface-50 font-mono focus:outline-none focus:ring-2 focus:ring-primary-500"
+                    placeholder={t("Ej: 500")}
+                    className="w-full bg-surface-900 border border-surface-600 rounded-xl px-3 py-3 text-base text-surface-50 font-mono focus:outline-none focus:ring-2 focus:ring-primary-500"
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-surface-400">{t("Cambio")}</label>
-                  <div className={`mt-1 px-3 py-2 rounded-lg text-sm font-bold font-mono ${
-                    cambio === null
-                      ? "bg-surface-800 text-surface-500"
-                      : cambio < 0
-                      ? "bg-danger-500/10 text-danger-400"
-                      : "bg-success-500/10 text-success-400"
-                  }`}>
+                  <label className="text-xs text-surface-400 block mb-1">{t("Cambio")}</label>
+                  <div className={`px-3 py-3 rounded-xl text-base font-bold font-mono ${cambio === null ? "bg-surface-900 text-surface-500 border border-surface-700" : cambio < 0 ? "bg-danger-500/10 text-danger-400 border border-danger-500/30" : "bg-success-500/10 text-success-400 border border-success-500/30"}`}>
                     ${cambio === null ? "0.00" : cambio.toFixed(2)}
                   </div>
                 </div>
               </div>
-              {cambioInsuficiente && (
-                <p className="text-xs text-danger-400">{t("Faltan: {monto}", { monto: `$${Math.abs(cambio).toFixed(2)}` })}</p>
-              )}
+              {cambioInsuficiente && <p className="text-sm text-danger-400">{t("Falta dinero: {monto}", { monto: `$${Math.abs(cambio).toFixed(2)}` })}</p>}
             </div>
           )}
 
-          <div className="flex justify-between text-lg">
-            <span className="text-surface-300 font-medium">{t("Total")}</span>
-            <span className="text-primary-500 font-bold font-mono">${(total ?? 0).toFixed(2)}</span>
-          </div>
+          <button type="button" onClick={() => setMostrarOpcionesPago((v) => !v)} className="text-sm text-surface-400 hover:text-surface-200 underline underline-offset-2">
+            {mostrarOpcionesPago ? t("Ocultar otras formas de pago") : t("Otra forma de pago (transferencia / fiado)")}
+          </button>
+
+          {mostrarOpcionesPago && (
+            <div className="space-y-3 rounded-xl border border-surface-700 bg-surface-800/40 p-3">
+              <div className="flex gap-2">
+                <Button variant={modoPago === "efectivo" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); setCliente(""); }} className="flex-1 justify-center" icon={Banknote}>{t("Efectivo")}</Button>
+                <Button variant={modoPago === "mixto" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("mixto"); setEfectivoRecibido(""); setCliente(""); }} disabled={!tarjetaCodigo} className="flex-1 justify-center" icon={Smartphone}>{t("Transferencia")}</Button>
+                <Button variant={modoPago === "credito" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("credito"); setPagoRecibido(false); setEfectivoRecibido(""); }} className="flex-1 justify-center" icon={CreditCardIcon}>{t("Fiado")}</Button>
+              </div>
+
+              {modoPago === "credito" && (
+                <div className="space-y-2">
+                  <label className="text-xs text-surface-400 block">{t("Nombre del cliente (obligatorio)")}</label>
+                  <Input value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder={t("Ej: María Pérez")} />
+                  <p className="text-xs text-warning-400 flex items-center gap-1"><AlertCircle size={12} /> {t("Se descontará el producto ahora. El cobro se hace después en “Fiados”.")}</p>
+                </div>
+              )}
+
+              {modoPago === "mixto" && (
+                <div className="space-y-3">
+                  {pago.transferencia > 0 && (
+                    <div className="text-center space-y-2">
+                      {qrImagePath && <div className="inline-flex p-2 rounded-lg bg-white cursor-pointer" onClick={() => setShowQrModal(true)}><img src={safeFileSrc(qrImagePath)} alt={t("QR de pago")} className="w-[120px] h-[120px] object-contain" /></div>}
+                      <p className="text-sm font-bold text-primary-400 font-mono">{t("Transferir: {monto}", { monto: `$${(pago.transferencia ?? 0).toFixed(2)}` })}</p>
+                      {tarjetaCodigo && <p className="text-xs text-surface-400">{t("Código:")} <span className="font-mono text-surface-200">{tarjetaCodigo}</span></p>}
+                    </div>
+                  )}
+                  {pago.efectivo > 0 && <p className="text-sm text-center"><span className="text-surface-400">{t("Efectivo:")} </span><span className="font-bold text-surface-50 font-mono">${(pago.efectivo ?? 0).toFixed(2)}</span></p>}
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" checked={pagoRecibido} onChange={(e) => setPagoRecibido(e.target.checked)} className="accent-primary-500 w-5 h-5" />
+                    <span className="text-sm text-surface-200">{t("Ya recibí el pago")}</span>
+                  </label>
+                </div>
+              )}
+              {modoPago === "credito" && <button type="button" onClick={() => navigate('/ventas-credito')} className="text-xs text-primary-400 underline">{t("Ver lista de fiados")}</button>}
+            </div>
+          )}
+
           <Button
             onClick={() => iniciarCobro("normal")}
-            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido)}
-            className="w-full justify-center text-sm py-3 font-bold"
-            icon={modoPago === "mixto" ? Smartphone : CreditCard}
+            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido) || (modoPago === "credito" && !cliente.trim())}
+            className="w-full justify-center text-base py-4 font-bold"
+            icon={modoPago === "credito" ? CreditCardIcon : Banknote}
             isLoading={processing}
           >
-            {modoPago === "mixto" ? t("Cobrar Mixto") : t("Cobrar")}
+            {modoPago === "credito" ? t("Guardar como fiado") : t("Cobrar ${monto}", { monto: (total ?? 0).toFixed(2) })}
           </Button>
           <Button
             onClick={() => iniciarCobro("factura")}
-            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido)}
+            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido) || (modoPago === "credito" && !cliente.trim())}
             variant="secondary"
             className="w-full justify-center text-sm py-3"
             icon={Printer}
           >
-            {modoPago === "mixto" ? t("Cobrar Mixto e Imprimir") : t("Cobrar e Imprimir Factura")}
+            {t("Cobrar e imprimir comprobante")}
           </Button>
         </div>
       </div>

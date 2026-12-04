@@ -5,7 +5,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { useAuth } from "../context/AuthContext";
 import { fmt2 } from "../utils/numbers";
-import { Button, SectionCard, Badge, Modal, Select, Input } from "../components/ui";
+import { Button, SectionCard, Badge, Modal, Select, Input, PageHeader, EmptyState } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
 import { imprimirTicketSistema } from "../utils/ticketPrint";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";

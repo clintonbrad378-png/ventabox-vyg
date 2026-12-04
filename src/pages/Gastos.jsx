@@ -4,7 +4,7 @@ import { Plus, Calendar, Sun, CalendarDays, CalendarRange, RefreshCw, Filter, Ba
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "@hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
-import { Button, SectionCard, Select, Badge, Input } from "../components/ui";
+import { Button, SectionCard, Select, Badge, Input, PageHeader, EmptyState } from "../components/ui";
 import { fmt2 } from "../utils/numbers";
 import { fechaLocal, primerDiaMesLocal, anioInicioLocal, rangoAnterior } from "../utils/date";
 import ExpenseForm from "./components/ExpenseForm";
@@ -254,14 +254,35 @@ export default function Gastos() {
         {activeTab === "resumen" && (
           <div className="space-y-8">
             {netProfit && (
-              <ExpenseKpis
-                gananciaBruta={netProfit.ganancia_bruta}
-                gastosNegocio={netProfit.gastos_negocio}
-                mermasIncluidas={netProfit.mermas_incluidas}
-                gananciaNeta={netProfit.ganancia_neta}
-                margenNetoPct={netProfit.margen_neto_pct}
-                totalVentas={netProfit.total_ventas}
-              />
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded-2xl border border-surface-700 bg-surface-800/40 p-4">
+                    <p className="text-sm text-surface-400">{t("Entró por ventas")}</p>
+                    <p className="text-2xl font-bold font-mono text-surface-50 mt-1">${fmt2(netProfit.total_ventas || 0)}</p>
+                  </div>
+                  <div className="rounded-2xl border border-warning-500/20 bg-warning-500/5 p-4">
+                    <p className="text-sm text-surface-400">{t("Gastos del negocio")}</p>
+                    <p className="text-2xl font-bold font-mono text-warning-400 mt-1">${fmt2(netProfit.gastos_negocio || 0)}</p>
+                  </div>
+                  <div className={`rounded-2xl border p-4 ${(netProfit.ganancia_neta || 0) >= 0 ? "border-success-500/20 bg-success-500/5" : "border-danger-500/20 bg-danger-500/5"}`}>
+                    <p className="text-sm text-surface-400">{t("Te quedó (ganancia neta)")}</p>
+                    <p className={`text-2xl font-bold font-mono mt-1 ${(netProfit.ganancia_neta || 0) >= 0 ? "text-success-400" : "text-danger-400"}`}>${fmt2(netProfit.ganancia_neta || 0)}</p>
+                  </div>
+                </div>
+                <details className="rounded-xl border border-surface-700 bg-surface-900/30">
+                  <summary className="cursor-pointer px-4 py-3 text-sm text-surface-300">{t("Ver más números")}</summary>
+                  <div className="p-4 pt-0">
+                    <ExpenseKpis
+                      gananciaBruta={netProfit.ganancia_bruta}
+                      gastosNegocio={netProfit.gastos_negocio}
+                      mermasIncluidas={netProfit.mermas_incluidas}
+                      gananciaNeta={netProfit.ganancia_neta}
+                      margenNetoPct={netProfit.margen_neto_pct}
+                      totalVentas={netProfit.total_ventas}
+                    />
+                  </div>
+                </details>
+              </div>
             )}
 
             {resumenSalarios && resumenSalarios.total > 0 && (

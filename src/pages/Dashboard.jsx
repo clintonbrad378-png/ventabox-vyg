@@ -1,13 +1,13 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart, AlertTriangle, Wallet,
+  Target, TrendingUp, RefreshCw, RotateCcw, Lock, Activity, Package, Store, DollarSign, ShoppingCart, AlertTriangle, Wallet, Eye, EyeOff,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useAuth } from "../context/AuthContext";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
-import { Button, KpiCard, SectionCard, Modal, CollapsibleSection } from "../components/ui";
+import { Button, KpiCard, SectionCard, Modal, CollapsibleSection, PageHeader, EmptyState, Badge } from "../components/ui";
 
 const tipoLabels = {
   create: "Creación", edit: "Edición", delete: "Eliminación",
@@ -28,80 +28,84 @@ const tipoColors = {
 
 function TodaySales({ items }) {
   const { t } = useLang();
+  const [verTodo, setVerTodo] = useState(false);
   if (!items?.length) {
-    return (
-      <div className="text-center py-8">
-        <ShoppingCart className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
-        <p className="text-surface-500 text-sm">{t("Sin ventas hoy")}</p>
-      </div>
-    );
+    return <EmptyState icon={ShoppingCart} title={t("Sin ventas hoy")} message={t("Cuando vendas algo, aparecerá aquí.")} />;
   }
+  const visibles = verTodo ? items : items.slice(0, 6);
   return (
     <div className="space-y-1.5 -mx-1">
-      {items.map((item, i) => (
-        <div
-          key={i}
-          className="flex items-center justify-between py-2 px-3 rounded-xl border border-transparent"
-        >
+      {visibles.map((item, i) => (
+        <div key={i} className="flex items-center justify-between py-2.5 px-3 rounded-xl border border-transparent hover:bg-surface-800/40">
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-primary-500 shrink-0" />
-            <span className="text-sm text-surface-200 truncate">{item.nombre}</span>
+            <span className="w-2 h-2 rounded-full bg-primary-500 shrink-0" />
+            <span className="text-sm sm:text-base text-surface-100 truncate">{item.nombre}</span>
           </div>
           <div className="flex items-center gap-3 shrink-0 ml-3">
-            <span className="text-xs text-surface-500 font-mono">{fmt2(item.cantidad)}x</span>
-            <span className="text-sm text-primary-500 font-mono font-semibold">${item.subtotal.toFixed(2)}</span>
+            <span className="text-xs text-surface-400 font-mono">{fmt2(item.cantidad)}x</span>
+            <span className="text-sm sm:text-base text-primary-400 font-mono font-semibold">${item.subtotal.toFixed(2)}</span>
           </div>
         </div>
       ))}
+      {items.length > 6 && (
+        <Button variant="ghost" size="sm" className="w-full justify-center" onClick={() => setVerTodo((v) => !v)}>
+          {verTodo ? t("Ver menos") : t("Ver {n} más", { n: items.length - 6 })}
+        </Button>
+      )}
     </div>
   );
 }
 
 function ActivityFeed({ movements }) {
   const { t, tr } = useLang();
+  const [verTodo, setVerTodo] = useState(false);
   if (!movements?.length) {
-    return (
-      <div className="text-center py-8">
-        <Activity className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
-        <p className="text-surface-500 text-sm">{t("Sin movimientos recientes")}</p>
-      </div>
-    );
+    return <EmptyState icon={Activity} title={t("Sin movimientos recientes")} message={t("Aquí verás los últimos cambios del sistema.")} />;
   }
+  const visibles = verTodo ? movements : movements.slice(0, 5);
   return (
     <div className="space-y-2 -mx-1">
-      {movements.map((m) => (
-        <div
-          key={m.id}
-          className="flex items-center justify-between py-2.5 px-3 rounded-xl hover:bg-surface-800/50 transition-colors border border-transparent hover:border-surface-700"
-        >
+      {visibles.map((m) => (
+        <div key={m.id} className="flex items-center justify-between py-2.5 px-3 rounded-xl hover:bg-surface-800/50 transition-colors border border-transparent hover:border-surface-700">
           <div className="flex items-center gap-3 min-w-0">
             <span className={`w-2 h-2 rounded-full shrink-0 ${tipoColors[m.tipo]?.split(" ")[1] || "bg-primary-500"}`} />
-            <span className="text-sm text-surface-300 truncate">{tr(m.descripcion)}</span>
+            <span className="text-sm text-surface-200 truncate">{tr(m.descripcion)}</span>
           </div>
           <span className="text-[11px] text-surface-500 font-mono shrink-0 ml-3">
             {m.created_at?.slice(0, 16).replace("T", " ")}
           </span>
         </div>
       ))}
+      {movements.length > 5 && (
+        <Button variant="ghost" size="sm" className="w-full justify-center" onClick={() => setVerTodo((v) => !v)}>
+          {verTodo ? t("Ver menos") : t("Ver {n} más", { n: movements.length - 5 })}
+        </Button>
+      )}
     </div>
   );
 }
 
-function LowStockList({ items, titulo }) {
-  if (!items?.length) return null;
+function LowStockList({ general = [], tienda = [] }) {
+  const { t } = useLang();
+  const items = [
+    ...(general || []).map((p) => ({ ...p, _origen: t("Almacén") })),
+    ...(tienda || []).map((p) => ({ ...p, _origen: t("Tienda") })),
+  ];
+  if (!items.length) return <EmptyState icon={Package} title={t("Todo bien")} message={t("No hay productos con poco stock.")} />;
   return (
-    <div className="mb-3 last:mb-0">
-      <h4 className="text-xs font-semibold uppercase tracking-wider text-surface-500 mb-2">{titulo}</h4>
-      <div className="space-y-1.5">
-        {items.map((p, i) => (
-          <div key={i} className="flex items-center justify-between py-1.5 px-3 rounded-xl bg-surface-900/30 border border-surface-700/50">
+    <div className="space-y-1.5">
+      {items.slice(0, 10).map((p, i) => (
+        <div key={`${p._origen}-${i}`} className="flex items-center justify-between py-2 px-3 rounded-xl bg-surface-900/30 border border-surface-700/50">
+          <div className="min-w-0 flex items-center gap-2">
+            <Badge variant={p._origen === t("Tienda") ? "primary" : "secondary"} size="sm">{p._origen}</Badge>
             <span className="text-sm text-surface-200 truncate">{p.nombre}</span>
-            <span className="text-xs font-mono text-danger-500 shrink-0 ml-3">
-              {fmt2(p.cantidad)} / {fmt2(p.stock_minimo)} {p.unidad_medida}
-            </span>
           </div>
-        ))}
-      </div>
+          <span className="text-xs font-mono text-danger-400 shrink-0 ml-3">
+            {fmt2(p.cantidad)} / {fmt2(p.stock_minimo)} {p.unidad_medida}
+          </span>
+        </div>
+      ))}
+      {items.length > 10 && <p className="text-xs text-surface-500 text-center pt-1">{t("Y {n} más...", { n: items.length - 10 })}</p>}
     </div>
   );
 }
@@ -109,22 +113,14 @@ function LowStockList({ items, titulo }) {
 function CategoryStats({ categories }) {
   const { t } = useLang();
   if (!categories?.length) {
-    return (
-      <div className="text-center py-6">
-        <Package className="w-10 h-10 text-surface-600 mx-auto mb-2 opacity-50" />
-        <p className="text-surface-500 text-sm">{t("No hay categorías registradas")}</p>
-      </div>
-    );
+    return <EmptyState icon={Package} title={t("Sin categorías")} message={t("Cuando agregues productos verás el resumen aquí.")} />;
   }
   return (
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
       {categories.map((cat) => (
-        <div
-          key={cat.categoria}
-          className="bg-surface-800/50 rounded-xl p-3 flex items-center justify-between border border-surface-700 hover:border-primary-500/30 transition-colors"
-        >
+        <div key={cat.categoria} className="bg-surface-800/50 rounded-xl p-3 flex items-center justify-between border border-surface-700 hover:border-primary-500/30 transition-colors">
           <span className="text-sm text-surface-200 font-medium truncate pr-2">{cat.categoria}</span>
-          <span className="text-primary-500 font-bold font-mono text-sm bg-primary-500/10 px-2.5 py-0.5 rounded-lg">
+          <span className="text-primary-400 font-bold font-mono text-sm bg-primary-500/10 px-2.5 py-0.5 rounded-lg">
             {fmt2(cat.cantidad)}
           </span>
         </div>
@@ -144,8 +140,8 @@ export default function Dashboard() {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [closingDay, setClosingDay] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [gananciaNetaHoy, setGananciaNetaHoy] = useState(null);
   const [kpiPrincipal, setKpiPrincipal] = useState(null);
+  const [verMas, setVerMas] = useState(false);
 
   const cargarTodo = useCallback(async () => {
     setLoading(true);
@@ -157,8 +153,8 @@ export default function Dashboard() {
         invoke("obtener_dashboard_cadena"),
       ]);
       setData(dash);
-      setMovements(movs.slice(0, 6));
-      setTodaySales(dash.dia_cerrado ? [] : ventasHoy);
+      setMovements((movs || []).slice(0, 10));
+      setTodaySales(dash.dia_cerrado ? [] : (ventasHoy || []));
       setKpiPrincipal((dashCadena?.negocios || []).find((n) => n.negocio_id === 0) || null);
     } catch (e) {
       error(String(e));
@@ -169,19 +165,15 @@ export default function Dashboard() {
 
   useEffect(() => { cargarTodo(); }, [cargarTodo]);
 
-  const showTimedToast = useCallback((type, message) => {
-    type(message, 4000);
-  }, []);
-
   async function handleReset() {
     if (resetting) return;
     setResetting(true);
     try {
       const res = await invoke("resetear_ventas_dia");
-      showTimedToast(success, res);
+      success(res, 4000);
       cargarTodo();
     } catch (e) {
-      showTimedToast(error, String(e));
+      error(String(e), 4000);
     } finally {
       setResetting(false);
       setShowResetConfirm(false);
@@ -193,10 +185,10 @@ export default function Dashboard() {
     setClosingDay(true);
     try {
       await invoke("cerrar_dia");
-      showTimedToast(success, t("Día cerrado. Las ventas de hoy están ocultas del Dashboard pero siguen en el historial."));
+      success(t("Día cerrado. Las ventas de hoy se ocultaron del inicio, pero siguen guardadas."), 4000);
       cargarTodo();
     } catch (e) {
-      showTimedToast(error, String(e));
+      error(String(e), 4000);
     } finally {
       setClosingDay(false);
     }
@@ -205,10 +197,8 @@ export default function Dashboard() {
   if (loading) {
     return (
       <div className="space-y-6 animate-pulse">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[1,2].map(i => (
-            <div key={i} className="h-28 bg-surface-800/50 rounded-2xl border border-surface-700" />
-          ))}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {[1,2,3].map(i => <div key={i} className="h-28 bg-surface-800/50 rounded-2xl border border-surface-700" />)}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="h-64 bg-surface-800/50 rounded-2xl border border-surface-700" />
@@ -218,143 +208,100 @@ export default function Dashboard() {
     );
   }
 
-  // Solo lo del almacén general: lo de tienda vive en la sección del negocio principal.
-  const kpis = [
-    { key: "valor_inventario_general", label: t("Valor Inventario General"), icon: Package, variant: "info" },
-    { key: "productos_almacen", label: t("Productos en Almacén"), icon: Package, variant: "info", format: "number" },
-    { key: "bajo_stock_general", label: t("Stock Bajo (Gral)"), icon: AlertTriangle, variant: "danger" },
-  ];
+  const alertas = (data?.bajo_stock_general_lista?.length || 0) + (data?.bajo_stock_tienda_lista?.length || 0);
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-            <Target className="w-7 h-7 text-primary-500" />
-            {t("Dashboard")}
-          </h2>
-          <p className="text-surface-500 text-sm mt-1">{t("Resumen general de tu negocio")}</p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            icon={RefreshCw}
-            onClick={cargarTodo}
-            disabled={loading}
-            aria-label={t("Actualizar datos")}
-          >
-            {t("Actualizar")}
-          </Button>
-          {esGerente && (
-            <Button
-              variant="danger"
-              icon={RotateCcw}
-              onClick={() => setShowResetConfirm(true)}
-              disabled={data?.dia_cerrado || loading || resetting}
-            >
-              {t("Resetear Ventas")}
-            </Button>
-          )}
-          {esGerente && (
-            <Button
-              variant={data?.dia_cerrado ? "ghost" : "secondary"}
-              icon={Lock}
-              onClick={handleCloseDay}
-              disabled={data?.dia_cerrado || loading || closingDay}
-            >
-              {data?.dia_cerrado ? t("Día Cerrado") : t("Cerrar Día")}
-            </Button>
-          )}
-        </div>
-      </div>
+      <PageHeader
+        icon={Target}
+        title={t("Inicio")}
+        subtitle={t("Lo más importante de tu negocio, en un vistazo")}
+        actions={(
+          <>
+            <Button variant="outline" icon={RefreshCw} onClick={cargarTodo} disabled={loading}>{t("Actualizar")}</Button>
+            {esGerente && (
+              <Button variant={data?.dia_cerrado ? "ghost" : "secondary"} icon={Lock} onClick={handleCloseDay} disabled={data?.dia_cerrado || loading || closingDay}>
+                {data?.dia_cerrado ? t("Día cerrado") : t("Cerrar día")}
+              </Button>
+            )}
+          </>
+        )}
+      />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {kpis.map((k) => (
-          <KpiCard
-            key={k.key}
-            icon={k.icon}
-            label={k.label}
-            value={data?.[k.key] || 0}
-            variant={k.variant}
-            format={k.format || "currency"}
-          />
-        ))}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <KpiCard icon={DollarSign} label={t("Vendido hoy")} value={kpiPrincipal?.ventas_hoy ?? 0} variant="success" format="currency" size="lg" />
+        <KpiCard icon={TrendingUp} label={t("Ganancia de hoy")} value={kpiPrincipal?.ganancia_hoy ?? 0} variant={(kpiPrincipal?.ganancia_hoy ?? 0) >= 0 ? "success" : "danger"} format="currency" size="lg" />
+        <KpiCard icon={AlertTriangle} label={t("Productos con poco stock")} value={alertas} variant={alertas > 0 ? "danger" : "info"} format="number" size="lg" sub={alertas > 0 ? t("Revisa qué falta") : t("Todo en orden")} />
       </div>
-
-      {kpiPrincipal && (
-        <CollapsibleSection
-          title={kpiPrincipal.nombre || t("Tienda principal")}
-          icon={Store}
-          defaultOpen={true}
-          badge={<span className="text-[10px] px-1.5 py-0.5 rounded bg-primary-500/20 text-primary-400 font-medium">{t("Principal")}</span>}
-        >
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <KpiCard icon={DollarSign} label={t("Ventas Hoy")} value={kpiPrincipal.ventas_hoy} variant="success" format="currency" />
-            <KpiCard icon={TrendingUp} label={t("Ganancia Hoy")} value={kpiPrincipal.ganancia_hoy} variant="success" format="currency" />
-            <KpiCard icon={Wallet} label={t("Gastos Mes")} value={kpiPrincipal.gastos_mes} variant="warning" format="currency" />
-            <KpiCard icon={Wallet} label={t("Ganancia Neta Mes")} value={kpiPrincipal.ganancia_neta_mes} variant={kpiPrincipal.ganancia_neta_mes >= 0 ? "success" : "danger"} format="currency" />
-            <KpiCard icon={Package} label={t("Valor Inv. Costo")} value={kpiPrincipal.valor_inventario_costo ?? 0} variant="info" format="currency" />
-            <KpiCard icon={Package} label={t("Valor Inv. Venta")} value={kpiPrincipal.valor_inventario_venta ?? kpiPrincipal.valor_inventario} variant="info" format="currency" />
-            <KpiCard icon={TrendingUp} label={t("Ganancia Bruta Potencial")} value={kpiPrincipal.ganancia_bruta_potencial ?? 0} variant={(kpiPrincipal.ganancia_bruta_potencial ?? 0) >= 0 ? "success" : "danger"} format="currency" />
-            <KpiCard icon={Wallet} label={t("Ganancia Neta Potencial")} value={kpiPrincipal.ganancia_neta_potencial_mes ?? 0} variant={(kpiPrincipal.ganancia_neta_potencial_mes ?? 0) >= 0 ? "success" : "danger"} format="currency" />
-            <KpiCard icon={Package} label={t("Productos")} value={kpiPrincipal.num_productos ?? 0} variant="info" format="number" />
-            <KpiCard icon={AlertTriangle} label={t("Bajo Stock")} value={kpiPrincipal.productos_bajo_stock} variant="danger" format="number" />
-          </div>
-        </CollapsibleSection>
-      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <SectionCard title={t("Ventas de Hoy")} icon={ShoppingCart}>
+        <SectionCard title={t("Ventas de hoy")} icon={ShoppingCart} action={<Badge variant="secondary" size="sm">{todaySales.length}</Badge>}>
           {data?.dia_cerrado ? (
-            <div className="text-center py-8">
-              <Lock className="w-12 h-12 text-surface-600 mx-auto mb-3 opacity-50" />
-              <p className="text-surface-500 text-sm">{t("Día cerrado")}</p>
-            </div>
+            <EmptyState icon={Lock} title={t("Día cerrado")} message={t("Ya cerraste el día. Las ventas siguen guardadas en el historial.")} />
           ) : (
             <TodaySales items={todaySales} />
           )}
         </SectionCard>
-        <SectionCard title={t("Actividad Reciente")} icon={Activity}>
+        <SectionCard title={t("Últimos cambios")} icon={Activity}>
           <ActivityFeed movements={movements} />
         </SectionCard>
       </div>
 
-      <SectionCard title={t("Productos por Categoría")} icon={Package}>
-        <CategoryStats categories={data?.productos_por_categoria} />
-      </SectionCard>
+      <CollapsibleSection title={t("Productos con poco stock")} icon={AlertTriangle} defaultOpen={alertas > 0} badge={alertas > 0 ? <Badge variant="danger" size="sm">{alertas}</Badge> : null}>
+        <LowStockList general={data?.bajo_stock_general_lista} tienda={data?.bajo_stock_tienda_lista} />
+      </CollapsibleSection>
 
-      <SectionCard title={t("Productos con Stock Bajo")} icon={AlertTriangle}>
-        {!data?.bajo_stock_general_lista?.length && !data?.bajo_stock_tienda_lista?.length ? (
-          <div className="text-center py-8">
-            <AlertTriangle className="w-10 h-10 text-surface-600 mx-auto mb-2 opacity-50" />
-            <p className="text-surface-500 text-sm">{t("No hay productos con stock bajo")}</p>
-          </div>
-        ) : (
-          <>
-            <LowStockList items={data?.bajo_stock_general_lista} titulo={t("Inventario General")} />
-            <LowStockList items={data?.bajo_stock_tienda_lista} titulo={t("Tienda")} />
-          </>
-        )}
-      </SectionCard>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm text-surface-500">{t("Más detalles (opcional)")}</p>
+        <Button variant="ghost" size="sm" icon={verMas ? EyeOff : Eye} onClick={() => setVerMas((v) => !v)}>
+          {verMas ? t("Ocultar detalles") : t("Ver más detalles")}
+        </Button>
+      </div>
 
-      <Modal
-        isOpen={showResetConfirm}
-        onClose={() => setShowResetConfirm(false)}
-        title={t("¿Resetear ventas del día?")}
-        size="sm"
-      >
+      {verMas && (
+        <>
+          {kpiPrincipal && (
+            <CollapsibleSection title={t("Resumen de la tienda")} icon={Store} defaultOpen={true}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <KpiCard icon={Wallet} label={t("Gastos del mes")} value={kpiPrincipal.gastos_mes || 0} variant="warning" format="currency" />
+                <KpiCard icon={Wallet} label={t("Ganancia neta del mes")} value={kpiPrincipal.ganancia_neta_mes || 0} variant={(kpiPrincipal.ganancia_neta_mes || 0) >= 0 ? "success" : "danger"} format="currency" />
+                <KpiCard icon={Package} label={t("Productos en tienda")} value={kpiPrincipal.num_productos ?? 0} variant="info" format="number" />
+                <KpiCard icon={Package} label={t("Valor de inventario")} value={kpiPrincipal.valor_inventario_venta ?? kpiPrincipal.valor_inventario ?? 0} variant="info" format="currency" />
+              </div>
+            </CollapsibleSection>
+          )}
+
+          <SectionCard title={t("Productos por categoría")} icon={Package}>
+            <CategoryStats categories={data?.productos_por_categoria} />
+          </SectionCard>
+
+          <CollapsibleSection title={t("Inventario general (almacén)")} icon={Package} defaultOpen={false}>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <KpiCard icon={Package} label={t("Valor en almacén")} value={data?.valor_inventario_general || 0} variant="info" format="currency" />
+              <KpiCard icon={Package} label={t("Productos en almacén")} value={data?.productos_almacen || 0} variant="info" format="number" />
+              <KpiCard icon={AlertTriangle} label={t("Poco stock en almacén")} value={data?.bajo_stock_general || 0} variant="danger" format="number" />
+            </div>
+          </CollapsibleSection>
+
+          {esGerente && (
+            <div className="flex justify-end">
+              <Button variant="danger" icon={RotateCcw} onClick={() => setShowResetConfirm(true)} disabled={data?.dia_cerrado || loading || resetting}>
+                {t("Borrar ventas de hoy")}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+
+      <Modal isOpen={showResetConfirm} onClose={() => setShowResetConfirm(false)} title={t("¿Borrar ventas de hoy?")} size="sm">
         <div className="space-y-2">
           <p className="text-surface-300 text-sm">
-            {t("Se eliminarán todas las ventas de hoy y los productos volverán al inventario de la tienda. Esta acción no se puede deshacer.")}
+            {t("Esto borrará las ventas de hoy y devolverá los productos a la tienda. No se puede deshacer.")}
           </p>
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
-          <Button variant="secondary" onClick={() => setShowResetConfirm(false)} disabled={resetting}>
-            {t("Cancelar")}
-          </Button>
-          <Button variant="danger" onClick={handleReset} isLoading={resetting}>
-            {t("Sí, Resetear")}
-          </Button>
+          <Button variant="secondary" onClick={() => setShowResetConfirm(false)} disabled={resetting}>{t("Cancelar")}</Button>
+          <Button variant="danger" onClick={handleReset} isLoading={resetting}>{t("Sí, borrar")}</Button>
         </div>
       </Modal>
     </div>

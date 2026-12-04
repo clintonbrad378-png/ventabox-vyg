@@ -6,7 +6,7 @@ import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import {
   Button, Input, Select, Textarea, Modal, SectionCard,
-  Badge,
+  Badge, PageHeader, EmptyState,
 } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import { applyDocumentPage } from "../utils/print";
@@ -294,26 +294,18 @@ export default function InventarioTienda() {
 
   return (
     <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
-            <Store size={22} strokeWidth={1.5} className="text-primary-500" />
-            {t("Inventario Tienda")}
-          </h2>
-          <p className="text-surface-500 text-sm mt-1">{t("Gestiona el stock disponible para venta")}</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>
-            {t("Imprimir / PDF")}
-          </Button>
-          <Button variant="outline" icon={Package} onClick={abrirNuevoProducto}>
-            {t("Nuevo Producto")}
-          </Button>
-          <Button onClick={abrirTransferir} icon={Plus}>
-            {t("Transferir Producto")}
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        icon={Store}
+        title={t("Inventario Tienda")}
+        subtitle={t("Aquí ves lo que puedes vender. Busca, agrega o trae productos del almacén.")}
+        actions={(
+          <>
+            <Button variant="outline" icon={Printer} onClick={printPreview} disabled={loading}>{t("Imprimir / Guardar")}</Button>
+            <Button variant="secondary" icon={Package} onClick={abrirNuevoProducto}>{t("Agregar producto")}</Button>
+            <Button onClick={abrirTransferir} icon={Plus}>{t("Traer del almacén")}</Button>
+          </>
+        )}
+      />
 
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="flex items-center gap-2 bg-surface-800 rounded-xl border border-surface-600 focus-within:border-primary-500 transition-colors px-3 w-full max-w-lg">
