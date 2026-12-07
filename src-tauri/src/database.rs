@@ -4,13 +4,14 @@ use std::sync::Mutex;
 
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 30] = [
+const EXPECTED_TABLES: [&str; 31] = [
     "products",
     "store_inventory",
     "movements",
     "sales",
     "sale_items",
     "day_closures",
+    "stock_snapshots",
     "warehouses",
     "warehouse_inventory",
     "app_config",
@@ -710,6 +711,16 @@ impl Database {
             CREATE TABLE IF NOT EXISTS day_closures (
                 fecha TEXT PRIMARY KEY,
                 created_at TEXT NOT NULL
+            );
+
+            -- Stock de tienda al inicio de cada día (Mi Caja > Existencias del
+            -- día). Local por equipo: no se sincroniza a la nube.
+            CREATE TABLE IF NOT EXISTS stock_snapshots (
+                fecha TEXT NOT NULL,
+                product_id INTEGER NOT NULL,
+                cantidad REAL NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (fecha, product_id)
             );
 
             CREATE TABLE IF NOT EXISTS warehouses (

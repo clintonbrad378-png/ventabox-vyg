@@ -89,6 +89,7 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::history::capturar_inicio_dia(conn)?;
         let dependiente = input.dependiente.unwrap_or_default();
         let cliente = input.cliente.unwrap_or_default();
 
@@ -243,6 +244,7 @@ pub fn deshacer_venta(db: State<Database>, sale_id: i64) -> Result<String, Strin
     db.licencia.validar()?;
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::history::capturar_inicio_dia(conn)?;
 
         let (total, created_at, modo_pago, estado): (f64, String, String, String) = conn.query_row(
             "SELECT total, created_at, COALESCE(modo_pago, 'efectivo'), COALESCE(estado, 'completada') FROM sales WHERE id=?1",

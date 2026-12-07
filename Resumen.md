@@ -326,8 +326,6 @@ La base de datos se almacena como `ventaboxinventory.db` en el directorio de dat
 | `has_password`        | —                 | `bool`           | ¿Hay una contraseña almacenada?                  |
 | `set_password`        | `password`        | `()`             | Almacena el hash SHA-256 de la contraseña        |
 | `verify_password`     | `password`        | `bool`           | Verifica la contraseña contra el hash almacenado |
-| `get_enter_key_action`| —                 | `EnterKeyConfig` | Obtiene la acción de la tecla Enter ("cobrar" o "imprimir_factura") |
-| `set_enter_key_action`| `action`          | `()`             | Establece la acción de la tecla Enter            |
 
 ### license.rs — Licencia
 

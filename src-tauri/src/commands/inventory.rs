@@ -116,6 +116,7 @@ pub fn transferir_a_tienda(db: State<Database>, input: TransferInput) -> Result<
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::history::capturar_inicio_dia(conn)?;
 
         let (nombre, cant_gral, um, _precio_costo): (String, f64, String, f64) = conn.query_row(
             "SELECT nombre, cantidad_general, unidad_medida, precio_unitario FROM products WHERE id=?1",
@@ -212,6 +213,7 @@ pub fn ajustar_stock_tienda(db: State<Database>, id: i64, cantidad: f64, precio_
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::history::capturar_inicio_dia(conn)?;
 
         let (cantidad_anterior, precio_anterior, nombre, product_id, um, _categoria, _origen_almacen): (f64, f64, String, i64, String, String, String) = conn.query_row(
             "SELECT si.cantidad, COALESCE(si.precio_venta, p.precio_unitario), p.nombre, si.product_id, COALESCE(si.unidad_medida, p.unidad_medida),
@@ -324,6 +326,7 @@ pub fn entrar_a_tienda(db: State<Database>, input: StoreEntryInput) -> Result<St
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::history::capturar_inicio_dia(conn)?;
 
         let (nombre, um, costo_anterior, pv_actual): (String, String, f64, f64) = conn.query_row(
             "SELECT p.nombre, p.unidad_medida, p.precio_unitario,

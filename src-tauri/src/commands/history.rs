@@ -185,6 +185,8 @@ pub fn limpiar_historial_ventas(db: State<Database>) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM day_closures", [])
             .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM stock_snapshots", [])
+            .map_err(|e| e.to_string())?;
         Ok(format!(
             "Historial de ventas limpiado ({} ventas y {} líneas eliminadas)",
             sales,
@@ -496,6 +498,240 @@ pub fn resumen_caja(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Mi Caja: existencias del día (inicial / vendidas / restantes).
+// El "inicial" sale de `stock_snapshots` (stock de tienda antes del primer
+// cambio del día). Para fechas sin snapshot se estima revirtiendo los
+// movimientos registrados desde esa fecha hasta hoy.
+// ---------------------------------------------------------------------------
+
+/// Guarda el stock de tienda al inicio del día. Idempotente: si ya hay
+/// snapshot de hoy no cambia nada. Se llama al arrancar la app y antes de
+/// cualquier operación que mueva `store_inventory`, para que el inicial sea
+/// el stock previo al primer cambio sin importar a qué hora se abrió el
+/// programa.
+pub(crate) fn capturar_inicio_dia(conn: &rusqlite::Connection) -> Result<(), String> {
+    let ahora = Local::now();
+    let hoy = ahora.format("%Y-%m-%d").to_string();
+    let now = ahora.format("%Y-%m-%d %H:%M:%S").to_string();
+    conn.execute(
+        "INSERT OR IGNORE INTO stock_snapshots (fecha, product_id, cantidad, created_at)
+         SELECT ?1, p.id, COALESCE(si.cantidad, 0), ?2
+         FROM products p
+         LEFT JOIN store_inventory si ON si.product_id = p.id
+         WHERE p.activo = 1",
+        rusqlite::params![hoy, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct ExistenciaDia {
+    pub product_id: i64,
+    pub nombre: String,
+    pub unidad_medida: String,
+    pub inicial: f64,
+    pub vendidas: f64,
+    pub restantes: f64,
+    /// Dinero cobrado del producto ese día (solo ventas completadas).
+    pub importe: f64,
+    /// Fiado del producto ese día (ventas a crédito aún pendientes).
+    pub por_cobrar: f64,
+    /// true cuando no había snapshot y el inicial se reconstruyó con
+    /// movimientos (puede desviarse si hubo transferencias o deshaceres).
+    pub es_estimado: bool,
+}
+
+fn sumar_por_producto(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    desde: &str,
+) -> Result<std::collections::HashMap<i64, f64>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let filas = stmt
+        .query_map(rusqlite::params![desde], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut mapa = std::collections::HashMap::new();
+    for fila in filas {
+        let (product_id, cantidad) = fila.map_err(|e| e.to_string())?;
+        mapa.insert(product_id, cantidad);
+    }
+    Ok(mapa)
+}
+
+/// Lógica de `existencias_dia` separada del comando para poder testearla sin
+/// `State`. `dependiente` solo filtra Vendidas y el dinero (importe /
+/// por_cobrar): el inicial y los restantes son del negocio completo.
+pub(crate) fn existencias_dia_conn(
+    conn: &rusqlite::Connection,
+    fecha: &str,
+    dependiente: Option<&str>,
+) -> Result<Vec<ExistenciaDia>, String> {
+    if NaiveDate::parse_from_str(fecha, "%Y-%m-%d").is_err() {
+        return Err("Fecha inválida (AAAA-MM-DD)".to_string());
+    }
+    let filtro = dependiente.map(|d| d.trim()).filter(|d| !d.is_empty());
+    let hoy = Local::now().format("%Y-%m-%d").to_string();
+
+    // Reversión para fechas sin snapshot: stock inicial ≈ stock actual +
+    // ventas + mermas de tienda − entradas a tienda − ajustes, desde `fecha`
+    // hasta hoy. Las transferencias entre almacén y tienda no se revierten
+    // (limitación documentada) y se marcan como estimado.
+    let ventas_hist = sumar_por_producto(
+        conn,
+        "SELECT si.product_id, COALESCE(SUM(si.cantidad), 0)
+         FROM sale_items si JOIN sales s ON s.id = si.sale_id
+         WHERE DATE(s.created_at) >= ?1
+           AND COALESCE(s.estado, 'completada') IN ('completada', 'pendiente')
+         GROUP BY si.product_id",
+        fecha,
+    )?;
+    let mermas_hist = sumar_por_producto(
+        conn,
+        "SELECT product_id, COALESCE(SUM(cantidad), 0)
+         FROM waste
+         WHERE DATE(created_at) >= ?1 AND tipo_origen = 'tienda'
+         GROUP BY product_id",
+        fecha,
+    )?;
+    let entradas_hist = sumar_por_producto(
+        conn,
+        "SELECT product_id, COALESCE(SUM(cantidad), 0)
+         FROM movements
+         WHERE DATE(created_at) >= ?1 AND tipo = 'stock_entry'
+           AND COALESCE(data, '') LIKE '%\"destino\":\"tienda\"%'
+         GROUP BY product_id",
+        fecha,
+    )?;
+    let ajustes_hist = sumar_por_producto(
+        conn,
+        "SELECT product_id, COALESCE(SUM(cantidad), 0)
+         FROM movements
+         WHERE DATE(created_at) >= ?1 AND tipo = 'stock_adjust'
+           AND product_id IS NOT NULL
+         GROUP BY product_id",
+        fecha,
+    )?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.id, p.nombre, COALESCE(p.unidad_medida, ''),
+                    COALESCE(si.cantidad, 0),
+                    COALESCE(v.filtradas, 0),
+                    COALESCE(v.todas, 0),
+                    COALESCE(v.recaudado, 0),
+                    COALESCE(v.por_cobrar, 0),
+                    snap.cantidad,
+                    snap_manana.cantidad
+             FROM products p
+             LEFT JOIN store_inventory si ON si.product_id = p.id
+             LEFT JOIN (
+                 SELECT si2.product_id,
+                        SUM(CASE WHEN ?2 IS NULL OR COALESCE(s.dependiente, '') = ?2
+                                 THEN si2.cantidad ELSE 0 END) AS filtradas,
+                        SUM(si2.cantidad) AS todas,
+                        SUM(CASE WHEN (?2 IS NULL OR COALESCE(s.dependiente, '') = ?2)
+                                  AND COALESCE(s.estado, 'completada') = 'completada'
+                                 THEN si2.subtotal ELSE 0 END) AS recaudado,
+                        SUM(CASE WHEN (?2 IS NULL OR COALESCE(s.dependiente, '') = ?2)
+                                  AND COALESCE(s.estado, 'completada') = 'pendiente'
+                                 THEN si2.subtotal ELSE 0 END) AS por_cobrar
+                 FROM sale_items si2
+                 JOIN sales s ON s.id = si2.sale_id
+                 WHERE DATE(s.created_at) = ?1
+                   AND COALESCE(s.estado, 'completada') IN ('completada', 'pendiente')
+                 GROUP BY si2.product_id
+             ) v ON v.product_id = p.id
+             LEFT JOIN stock_snapshots snap
+                    ON snap.fecha = ?1 AND snap.product_id = p.id
+             LEFT JOIN stock_snapshots snap_manana
+                    ON snap_manana.fecha = date(?1, '+1 day') AND snap_manana.product_id = p.id
+             WHERE p.activo = 1 OR COALESCE(v.todas, 0) > 0
+             ORDER BY p.nombre COLLATE NOCASE",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let filas = stmt
+        .query_map(rusqlite::params![fecha, filtro], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
+                row.get::<_, f64>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, f64>(6)?,
+                row.get::<_, f64>(7)?,
+                row.get::<_, Option<f64>>(8)?,
+                row.get::<_, Option<f64>>(9)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut resultado = Vec::new();
+    for fila in filas {
+        let (
+            product_id,
+            nombre,
+            unidad_medida,
+            restante_actual,
+            vendidas,
+            vendidas_todas,
+            importe,
+            por_cobrar,
+            snap,
+            snap_manana,
+        ) = fila.map_err(|e| e.to_string())?;
+
+        let (inicial, es_estimado) = match snap {
+            Some(cantidad) => (r2(cantidad), false),
+            None => {
+                let ventas = *ventas_hist.get(&product_id).unwrap_or(&0.0);
+                let mermas = *mermas_hist.get(&product_id).unwrap_or(&0.0);
+                let entradas = *entradas_hist.get(&product_id).unwrap_or(&0.0);
+                let ajustes = *ajustes_hist.get(&product_id).unwrap_or(&0.0);
+                (r2(restante_actual + ventas + mermas - entradas - ajustes), true)
+            }
+        };
+
+        // Hoy: lo que queda en tienda ahora mismo. Fechas pasadas: snapshot
+        // del día siguiente o, si no existe, inicial − ventas del día.
+        let restantes = if fecha == hoy.as_str() {
+            r2(restante_actual)
+        } else if let Some(manana) = snap_manana {
+            r2(manana)
+        } else {
+            r2((inicial - vendidas_todas).max(0.0))
+        };
+
+        resultado.push(ExistenciaDia {
+            product_id,
+            nombre,
+            unidad_medida,
+            inicial,
+            vendidas: r2(vendidas),
+            restantes,
+            importe: r2(importe),
+            por_cobrar: r2(por_cobrar),
+            es_estimado,
+        });
+    }
+    Ok(resultado)
+}
+
+#[tauri::command]
+pub fn existencias_dia(
+    db: State<Database>,
+    fecha: String,
+    dependiente: Option<String>,
+) -> Result<Vec<ExistenciaDia>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    existencias_dia_conn(&conn, &fecha, dependiente.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,6 +815,92 @@ mod tests {
             .unwrap();
         assert_eq!(r2(vacio), 0.0);
         assert_eq!(n_vacio, 0);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Existencia del día: snapshot inicial, venta y restante; el filtro de
+    /// dependiente solo afecta vendidas y dinero. El crédito pendiente no
+    /// cuenta como recaudado. Sin snapshot se estima.
+    #[test]
+    fn existencias_dia_usa_snapshot_y_estima_sin_el() {
+        let (db, dir) = db_temp("existencias");
+        let conn = db.conn.lock().unwrap();
+        let hoy = Local::now().format("%Y-%m-%d").to_string();
+        let now = format!("{} 10:00:00", hoy);
+
+        conn.execute(
+            "INSERT INTO products (nombre, precio_unitario, unidad_medida, activo, created_at, updated_at)
+             VALUES ('Café', 10, 'Unidades', 1, ?1, ?1)",
+            rusqlite::params![now],
+        ).unwrap();
+        let product_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at)
+             VALUES (?1, 7, 0, 12, 'Unidades', ?2)",
+            rusqlite::params![product_id, now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO sales (total, dependiente, modo_pago, monto_efectivo, estado, created_at)
+             VALUES (36, 'Ana', 'efectivo', 36, 'completada', ?1)",
+            rusqlite::params![now],
+        ).unwrap();
+        let sale_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal)
+             VALUES (?1, ?2, 3, 12, 36)",
+            rusqlite::params![sale_id, product_id],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO stock_snapshots (fecha, product_id, cantidad, created_at)
+             VALUES (?1, ?2, 10, ?3)",
+            rusqlite::params![hoy, product_id, now],
+        ).unwrap();
+
+        let filas = existencias_dia_conn(&conn, &hoy, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.inicial, 10.0);
+        assert_eq!(fila.vendidas, 3.0);
+        assert_eq!(fila.restantes, 7.0);
+        assert_eq!(fila.importe, 36.0);
+        assert_eq!(fila.por_cobrar, 0.0);
+        assert!(!fila.es_estimado);
+
+        // Venta a crédito (pendiente): descuenta stock pero no es recaudado.
+        conn.execute(
+            "INSERT INTO sales (total, dependiente, modo_pago, monto_efectivo, estado, cliente, created_at)
+             VALUES (24, 'Ana', 'credito', 0, 'pendiente', 'Don Luis', ?1)",
+            rusqlite::params![now],
+        ).unwrap();
+        let credito_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal)
+             VALUES (?1, ?2, 2, 12, 24)",
+            rusqlite::params![credito_id, product_id],
+        ).unwrap();
+
+        let filas = existencias_dia_conn(&conn, &hoy, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.vendidas, 5.0);
+        assert_eq!(fila.importe, 36.0);
+        assert_eq!(fila.por_cobrar, 24.0);
+
+        // Otro dependiente: no hay ventas suyas, pero el stock no cambia.
+        let filas = existencias_dia_conn(&conn, &hoy, Some("Otro")).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.vendidas, 0.0);
+        assert_eq!(fila.importe, 0.0);
+        assert_eq!(fila.por_cobrar, 0.0);
+        assert_eq!(fila.inicial, 10.0);
+        assert_eq!(fila.restantes, 7.0);
+
+        // Sin snapshot se reconstruye: restante + ventas (3 + 2) = 12.
+        conn.execute("DELETE FROM stock_snapshots", []).unwrap();
+        let filas = existencias_dia_conn(&conn, &hoy, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.inicial, 12.0);
+        assert!(fila.es_estimado);
+
         drop(conn);
         std::fs::remove_dir_all(&dir).ok();
     }

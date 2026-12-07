@@ -165,6 +165,7 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::history::capturar_inicio_dia(conn)?;
 
         let (nombre_almacen,): (String,) = conn.query_row(
             "SELECT nombre FROM warehouses WHERE id=?1",

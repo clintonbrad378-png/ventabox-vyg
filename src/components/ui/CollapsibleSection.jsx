@@ -8,19 +8,38 @@ export default function CollapsibleSection({
   icon: Icon,
   badge = null,
   defaultOpen = true,
+  storageKey = null,
   action = null,
   className = "",
   contentClassName = "p-6",
   children,
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(() => {
+    if (!storageKey) return defaultOpen;
+    try {
+      const guardado = localStorage.getItem(storageKey);
+      if (guardado === "1") return true;
+      if (guardado === "0") return false;
+    } catch { /* sin almacenamiento */ }
+    return defaultOpen;
+  });
+
+  const alternar = () => {
+    setOpen((v) => {
+      const nuevo = !v;
+      if (storageKey) {
+        try { localStorage.setItem(storageKey, nuevo ? "1" : "0"); } catch { /* sin almacenamiento */ }
+      }
+      return nuevo;
+    });
+  };
 
   return (
     <div className={`rounded-2xl bg-surface-800/50 border border-surface-700 shadow-sm ${className}`}>
       <div className="flex items-center justify-between px-6 py-4 gap-3">
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={alternar}
           className="flex items-center gap-2 min-w-0 flex-1 text-left"
           aria-expanded={open}
         >

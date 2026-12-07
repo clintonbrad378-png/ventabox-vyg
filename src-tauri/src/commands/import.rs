@@ -79,6 +79,7 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
     let total_filas = rows.len() as i64;
 
     db.with_transaction(|conn| {
+        crate::commands::history::capturar_inicio_dia(conn)?;
         for (i, row) in rows.iter().enumerate() {
             let fila = i + 1;
             let nombre_header = col_map.get("nombre").unwrap();

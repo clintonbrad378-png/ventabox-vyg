@@ -56,6 +56,7 @@ pub fn limpiar_movimientos(db: State<Database>) -> Result<String, String> {
 pub fn deshacer_movimiento(db: State<Database>, movement_id: i64) -> Result<String, String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
+        crate::commands::history::capturar_inicio_dia(conn)?;
         let (tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, data, created_at): (String, String, Option<i64>, Option<f64>, Option<String>, Option<i64>, String, String) = conn.query_row(
             "SELECT tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, COALESCE(data,''), created_at
              FROM movements WHERE id=?1",

@@ -475,6 +475,12 @@ fn borrar_historial_local(
         "DELETE FROM day_closures WHERE fecha >= ?1 AND fecha < ?2",
         desde, hasta,
     )?;
+    // Snapshots de stock (tabla local): se limpian junto al historial del rango.
+    del(
+        &tx,
+        "DELETE FROM stock_snapshots WHERE fecha >= ?1 AND fecha < ?2",
+        desde, hasta,
+    )?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok((items, sales, movements, waste, expenses, closures))
 }
@@ -794,6 +800,7 @@ mod tests {
              CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE business_expenses (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE day_closures (fecha TEXT);\
+             CREATE TABLE stock_snapshots (fecha TEXT, product_id INTEGER);\
              INSERT INTO sales VALUES (1,'2026-08-01 10:00:00'),(2,'2026-08-05 10:00:00'),(3,'2026-09-01 10:00:00');\
              INSERT INTO sale_items VALUES (1,1),(2,2),(3,3);\
              INSERT INTO movements VALUES (1,'2026-08-01 10:00:00'),(2,'2026-08-31 23:00:00'),(3,'2026-09-01 10:00:00');\
@@ -823,7 +830,8 @@ mod tests {
              CREATE TABLE movements (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE waste (id INTEGER PRIMARY KEY, created_at TEXT);\
              CREATE TABLE business_expenses (id INTEGER PRIMARY KEY, created_at TEXT);\
-             CREATE TABLE day_closures (fecha TEXT);",
+             CREATE TABLE day_closures (fecha TEXT);\
+             CREATE TABLE stock_snapshots (fecha TEXT, product_id INTEGER);",
         )
         .unwrap();
 

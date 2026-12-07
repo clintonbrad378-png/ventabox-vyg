@@ -2197,6 +2197,7 @@ fn aplicar_catalogo(
     catalogo: &CatalogoRespuesta,
     ahora: &str,
 ) -> Result<SincroResultado, String> {
+    crate::commands::history::capturar_inicio_dia(conn)?;
     let mut res = SincroResultado::default();
     if let Some(config) = &catalogo.config {
         if let Some(limite) = config.limite_transferencia {

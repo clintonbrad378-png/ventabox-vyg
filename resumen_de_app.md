@@ -218,7 +218,7 @@ Ventas y reportes: `crear_venta`, `obtener_dashboard`, `cerrar_dia`, `resetear_v
 Mermas y movimientos: `registrar_merma`, `listar_mermas`, `listar_movimientos`, `limpiar_movimientos`.  
 Importación: `importar_productos`.  
 Sync: `sync_now`, `sync_status`, `sync_configure`, `sync_set_enabled`, `sync_set_interval`, `sync_limpiar_historial`, `get_panel_url`, `set_panel_url`, `remote_set_pin`.  
-Configuración: contraseña (`get/set_password`, `verify_password`, `has_password`, `get/set_password_enabled`), atajos (`get/set_enter_key_action`), tarjeta QR (`get/set_tarjeta_codigo`, `save/get/delete_qr_image`), límite de transferencia (`get/set_transferencia_limite`), negocio (`get/set_business_name`), impresión (`get/set_print_width`).  
+Configuración: contraseña (`get/set_password`, `verify_password`, `has_password`, `get/set_password_enabled`), tarjeta QR (`get/set_tarjeta_codigo`, `save/get/delete_qr_image`), límite de transferencia (`get/set_transferencia_limite`), negocio (`get/set_business_name`), impresión (`get/set_print_width`).  
 Licencia y respaldos: `activar_licencia`, `obtener_estado_licencia`, `obtener_fingerprint`, `crear_respaldo`, `restaurar_respaldo`.
 
 ---

@@ -43,6 +43,7 @@ pub fn registrar_merma(db: State<Database>, input: WasteInput) -> Result<WasteEn
 
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        crate::commands::history::capturar_inicio_dia(conn)?;
         let destino = input.destino.unwrap_or_default().trim().to_string();
 
         let (nombre, precio_costo, um): (String, f64, String) = conn.query_row(

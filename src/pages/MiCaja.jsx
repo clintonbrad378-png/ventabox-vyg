@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Wallet, RefreshCw, Banknote, CreditCard, ShoppingCart, AlertCircle, Lock } from "lucide-react";
+import { Wallet, RefreshCw, Banknote, CreditCard, ShoppingCart, AlertCircle, Lock, Package, Filter } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
@@ -8,8 +8,10 @@ import { fechaLocal } from "../utils/date";
 import WifiCajaCard from "./components/WifiCajaCard";
 import {
   Button, Input, Select, SectionCard, Badge,
-  Table, TableHeader, TableBody, TableRow, Th, Td, KpiCard, PageHeader, CollapsibleSection, EmptyState,
+  Table, TableHeader, TableBody, TableRow, TableFooter, Th, Td, KpiCard, PageHeader, CollapsibleSection, EmptyState,
 } from "../components/ui";
+
+const STORAGE_EXISTENCIAS = "vb_caja_existencias";
 
 function hoyISO() {
   return fechaLocal();
@@ -33,6 +35,9 @@ export default function MiCaja() {
   const [dependiente, setDependiente] = useState("");
   const [caja, setCaja] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [soloVendidas, setSoloVendidas] = useState(false);
+  const [existencias, setExistencias] = useState([]);
+  const [cargandoExistencias, setCargandoExistencias] = useState(false);
 
   const cargar = useCallback(async (f = fecha, dep = dependiente) => {
     setLoading(true);
@@ -49,11 +54,33 @@ export default function MiCaja() {
     }
   }, [error, fecha, dependiente]);
 
+  const cargarExistencias = useCallback(async (f = fecha, dep = dependiente) => {
+    setCargandoExistencias(true);
+    try {
+      const res = await invoke("existencias_dia", {
+        fecha: f,
+        dependiente: dep || null,
+      });
+      setExistencias(res || []);
+    } catch (e) {
+      error(String(e?.message || e));
+    } finally {
+      setCargandoExistencias(false);
+    }
+  }, [error, fecha, dependiente]);
+
   useEffect(() => { cargar(); }, [cargar]);
+
+  useEffect(() => { cargarExistencias(); }, [cargarExistencias]);
 
   const k = caja?.kpis || null;
   const filtrado = dependiente !== "";
   const nombreDep = dependiente || t("Todos");
+  const filasExistencias = (soloVendidas
+    ? existencias.filter((e) => e.vendidas > 0).sort((a, b) => b.vendidas - a.vendidas)
+    : existencias);
+  const totalRecaudado = filasExistencias.reduce((s, e) => s + (e.importe || 0), 0);
+  const totalPorCobrar = filasExistencias.reduce((s, e) => s + (e.por_cobrar || 0), 0);
 
   return (
     <div className="space-y-6">
@@ -73,7 +100,7 @@ export default function MiCaja() {
               ]}
               className="w-52"
             />
-            <Button variant="outline" icon={RefreshCw} onClick={() => cargar()} disabled={loading}>{t("Actualizar")}</Button>
+            <Button variant="outline" icon={RefreshCw} onClick={() => { cargar(); cargarExistencias(); }} disabled={loading}>{t("Actualizar")}</Button>
           </div>
         )}
       >
@@ -161,6 +188,76 @@ export default function MiCaja() {
               ))}
             </TableBody>
           </Table>
+        )}
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        title={t("Existencias y recaudado del día")}
+        icon={Package}
+        defaultOpen={false}
+        storageKey={STORAGE_EXISTENCIAS}
+        badge={<Badge variant="secondary" size="sm">{filasExistencias.length}</Badge>}
+        action={(
+          <Button
+            size="sm"
+            variant={soloVendidas ? "primary" : "outline"}
+            icon={Filter}
+            onClick={() => setSoloVendidas((v) => !v)}
+          >
+            {t("Solo vendidas")}
+          </Button>
+        )}
+      >
+        {cargandoExistencias ? (
+          <p className="text-sm text-surface-500">…</p>
+        ) : filasExistencias.length === 0 ? (
+          <p className="text-sm text-surface-500">{t("Sin existencias para mostrar.")}</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <Th className="text-left">{t("Producto")}</Th>
+                <Th className="text-right">{t("Cantidad Inicial")}</Th>
+                <Th className="text-right">{t("Vendidas")}</Th>
+                <Th className="text-right">{t("Restantes")}</Th>
+                <Th className="text-right">{t("Subtotal")}</Th>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {filasExistencias.map((e) => (
+                <TableRow key={e.product_id}>
+                  <Td className="text-surface-100 font-medium">
+                    <span className="inline-flex items-center gap-2">
+                      {e.nombre}
+                      {e.es_estimado && <Badge variant="warning" size="sm">{t("Estimado")}</Badge>}
+                    </span>
+                  </Td>
+                  <Td className="text-right font-mono text-surface-300">
+                    {e.es_estimado ? "≈ " : ""}{fmt2(e.inicial)} {e.unidad_medida}
+                  </Td>
+                  <Td className="text-right font-mono text-surface-200">{fmt2(e.vendidas)} {e.unidad_medida}</Td>
+                  <Td className="text-right font-mono text-surface-100">{fmt2(e.restantes)} {e.unidad_medida}</Td>
+                  <Td className="text-right font-mono text-surface-100">${fmt2(e.importe || 0)}</Td>
+                </TableRow>
+              ))}
+            </TableBody>
+            <TableFooter>
+              <TableRow>
+                <Td colSpan={4} className="text-surface-100 font-semibold">{t("Total recaudado")}</Td>
+                <Td className="text-right font-mono text-surface-50 font-bold">${fmt2(totalRecaudado)}</Td>
+              </TableRow>
+            </TableFooter>
+          </Table>
+        )}
+        {totalPorCobrar > 0.005 && (
+          <p className="text-xs text-warning-400/90 mt-3">
+            {t("Por cobrar (fiado)")}: ${fmt2(totalPorCobrar)} · {t("No cuenta como recaudado hasta cobrarse.")}
+          </p>
+        )}
+        {filtrado && (
+          <p className="text-xs text-surface-500 mt-3">
+            {t("Las ventas se filtran por dependiente; el inicial y los restantes son del negocio completo.")}
+          </p>
         )}
       </CollapsibleSection>
 

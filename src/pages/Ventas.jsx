@@ -69,7 +69,6 @@ export default function Ventas() {
   const [ultimaVenta, setUltimaVenta] = useState(null);
   const [ultimoCambio, setUltimoCambio] = useState(null);
   const [ultimoRecibido, setUltimoRecibido] = useState(null);
-  const [enterAction, setEnterAction] = useState("cobrar");
   const [printing, setPrinting] = useState(false);
   const [modoPago, setModoPago] = useState("efectivo");
   const [cliente, setCliente] = useState("");
@@ -137,7 +136,6 @@ export default function Ventas() {
       setDependiente(fijo);
       setDependienteFijo(true);
     }
-    invoke("get_enter_key_action").then(c => setEnterAction(c.action)).catch(() => {});
     invoke("get_tarjeta_codigo").then(v => { if (v) setTarjetaCodigo(v); }).catch(() => {});
     invoke("get_transferencia_limite").then(v => setTransferenciaLimite(v)).catch(() => {});
     invoke("get_qr_image").then(path => { if (path) setQrImagePath(path); }).catch(() => {});
@@ -166,23 +164,6 @@ export default function Ventas() {
     "f5": () => cargar(),
     "ctrl+f": () => busquedaRef.current?.focus(),
   });
-
-  function handleEnterKey(e) {
-    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT") return;
-    if (carrito.length > 0 && !processing) {
-      e.preventDefault();
-      if (enterAction === "imprimir_factura") {
-        cobrarYFacturar();
-      } else {
-        cobrar();
-      }
-    }
-  }
-
-  useEffect(() => {
-    document.addEventListener("keydown", handleEnterKey);
-    return () => document.removeEventListener("keydown", handleEnterKey);
-  }, [carrito, processing, enterAction]);
 
   const categorias = [...new Set(inventario.map((i) => i.categoria).filter(Boolean))];
 
@@ -302,7 +283,11 @@ export default function Ventas() {
       setUltimaVenta(result);
       setUltimoCambio(cambio !== null && !cambioInsuficiente ? cambio : null);
       setUltimoRecibido(modoPago === "efectivo" && efectivoNum !== null ? efectivoNum : null);
+      // Vaciar el carrito también en el ref: `cargar()` lo lee antes de que
+      // React aplique el estado y, si no, vuelve a insertar lo recién vendido.
       setCarrito([]);
+      carritoRef.current = [];
+      setCantDraft({});
       setPagoRecibido(false);
       setEfectivoRecibido("");
       setCliente("");

@@ -2,7 +2,6 @@ use sha2::{Sha256, Digest};
 use bcrypt::{hash, verify, DEFAULT_COST};
 use rusqlite::OptionalExtension;
 use tauri::State;
-use serde::{Deserialize, Serialize};
 use crate::database::Database;
 
 pub(crate) fn get_config_str(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>, String> {
@@ -114,37 +113,6 @@ pub fn verify_password(db: State<Database>, password: String) -> Result<bool, St
         }
         None => Ok(false),
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct EnterKeyConfig {
-    pub action: String,
-}
-
-#[tauri::command]
-pub fn get_enter_key_action(db: State<Database>) -> Result<EnterKeyConfig, String> {
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let val: Option<String> = conn.query_row(
-        "SELECT value FROM app_config WHERE key='enter_key_action'",
-        [],
-        |row| row.get(0),
-    ).optional().map_err(|e| e.to_string())?;
-    let action = val.unwrap_or_else(|| "cobrar".to_string());
-    Ok(EnterKeyConfig { action })
-}
-
-#[tauri::command]
-pub fn set_enter_key_action(db: State<Database>, action: String) -> Result<(), String> {
-    db.licencia.validar()?;
-    if action != "cobrar" && action != "imprimir_factura" {
-        return Err("Acción inválida. Debe ser 'cobrar' o 'imprimir_factura'".to_string());
-    }
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT OR REPLACE INTO app_config (key, value) VALUES ('enter_key_action', ?1)",
-        rusqlite::params![action],
-    ).map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 #[tauri::command]

@@ -49,6 +49,9 @@ pub fn run() {
             // equipos Linux/contenedores). Se exporta antes de crear la BD.
             std::env::set_var("VENTABOX_DATA_DIR", &app_dir);
             let db = Database::new(app_dir.clone())?;
+            // Snapshot del stock de tienda al inicio del día (Mi Caja >
+            // Existencias del día). Idempotente: solo inserta si falta.
+            db.with_transaction(commands::history::capturar_inicio_dia)?;
             let sync_manager = new_manager(app_dir, &db);
             spawn_scheduler(sync_manager.clone());
             app.manage(db);
@@ -88,6 +91,7 @@ pub fn run() {
             commands::history::listar_ventas_hoy,
             commands::history::limpiar_historial_ventas,
             commands::history::resumen_caja,
+            commands::history::existencias_dia,
             commands::dashboard::obtener_dashboard,
             commands::dashboard::resetear_ventas_dia,
             commands::dashboard::cerrar_dia,
@@ -112,8 +116,6 @@ pub fn run() {
             commands::settings::has_password,
             commands::settings::set_password,
             commands::settings::verify_password,
-            commands::settings::get_enter_key_action,
-            commands::settings::set_enter_key_action,
             commands::settings::get_tarjeta_codigo,
             commands::settings::set_tarjeta_codigo,
             commands::settings::get_transferencia_limite,

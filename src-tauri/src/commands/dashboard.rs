@@ -197,6 +197,7 @@ pub fn cerrar_dia(db: State<Database>) -> Result<(), String> {
 pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
+        crate::commands::history::capturar_inicio_dia(conn)?;
         let hoy = Local::now().format("%Y-%m-%d").to_string();
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
