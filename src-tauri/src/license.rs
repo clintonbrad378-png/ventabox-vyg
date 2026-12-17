@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::fingerprint::get_fingerprint;
+use crate::applog;
+use crate::fingerprint::{get_fingerprint, get_fingerprint_candidatas};
 
 const PUBLIC_KEY_B64: &str = "fcq4lcF/qczYaDompzHsPwpgz3u1ama+puTdTRJ54+k=";
 
@@ -15,9 +16,18 @@ const PUBLIC_KEY_B64: &str = "fcq4lcF/qczYaDompzHsPwpgz3u1ama+puTdTRJ54+k=";
 /// de licencia en cada comando de escritura.
 const CACHE_TTL: Duration = Duration::from_secs(60);
 
-/// Tolerancia para desfases de reloj legítimos (DST, sincronización NTP).
-/// Un retroceso mayor a este margen invalida la licencia.
-const TOLERANCIA_RELOJ_DIAS: u64 = 2;
+/// Tolerancia para desfases de reloj legítimos (DST, sincronización NTP,
+/// corte de luz breve). Un retroceso mayor a este margen solo bloquea si el
+/// reloj parece configurado; si la fecha es anterior a la emisión de la
+/// licencia o al año de uso de la app se asume reloj reiniciado (CMOS) y se
+/// usa la última fecha válida registrada como fecha efectiva.
+const TOLERANCIA_RELOJ_DIAS: u64 = 7;
+
+/// Primer año en que pudo existir una instalación de VentaBox. Una fecha
+/// anterior indica reloj sin configurar tras un corte de energía.
+fn anio_minimo_plausible() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2024, 1, 1).unwrap_or(NaiveDate::MIN)
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct LicenseData {
@@ -103,10 +113,10 @@ pub fn validar_licencia(ruta: &str) -> Result<LicenseData, LicenseError> {
         .verify(data_json.as_bytes(), &signature)
         .map_err(|_| LicenseError::FirmaInvalida)?;
 
-    let fingerprint_actual = get_fingerprint()
+    let candidatas = get_fingerprint_candidatas()
         .map_err(|_| LicenseError::FingerprintNoObtenido)?;
 
-    if fingerprint_actual != license_file.data.fingerprint {
+    if !candidatas.contains(&license_file.data.fingerprint) {
         return Err(LicenseError::FingerprintNoCoincide);
     }
 
@@ -254,8 +264,9 @@ pub fn validar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
         return Err(LicenseError::DemoInvalida);
     }
 
-    let fp = get_fingerprint().map_err(|_| LicenseError::FingerprintNoObtenido)?;
-    if fp != demo.fingerprint {
+    let candidatas = get_fingerprint_candidatas()
+        .map_err(|_| LicenseError::FingerprintNoObtenido)?;
+    if !candidatas.contains(&demo.fingerprint) {
         return Err(LicenseError::FingerprintNoCoincide);
     }
 
@@ -305,7 +316,13 @@ pub struct LicenseGuard {
     estado: PathBuf,
     cache: Mutex<Option<LicenseData>>,
     verificado_en: Mutex<Option<Instant>>,
+    /// Último error ya registrado en `errores.log`, con su momento, para no
+    /// escribir una línea por cada comando mientras la licencia es inválida.
+    ultimo_error: Mutex<Option<(String, Instant)>>,
 }
+
+/// Un mismo error de licencia se graba como mucho una vez por hora.
+const LOG_ERROR_DEDUP: Duration = Duration::from_secs(60 * 60);
 
 impl LicenseGuard {
     pub fn new(app_dir: &Path) -> Self {
@@ -315,6 +332,7 @@ impl LicenseGuard {
             estado: app_dir.join(".license_state"),
             cache: Mutex::new(None),
             verificado_en: Mutex::new(None),
+            ultimo_error: Mutex::new(None),
         }
     }
 
@@ -329,10 +347,27 @@ impl LicenseGuard {
             }
         }
 
-        let data = validar_licencia_instalada(&self.licencia, &self.app_dir)
-            .map_err(error_to_string)?;
+        let data = match validar_licencia_instalada(&self.licencia, &self.app_dir) {
+            Ok(data) => data,
+            Err(e) => {
+                self.registrar_error_licencia(e.clone());
+                return Err(error_to_string(e));
+            }
+        };
 
-        self.verificar_reloj()?;
+        let emitida = NaiveDate::parse_from_str(&data.emitida, "%Y-%m-%d").ok();
+        let fecha_efectiva = self.verificar_reloj_hasta(emitida)?;
+        if let Ok(expira) = NaiveDate::parse_from_str(&data.expira, "%Y-%m-%d") {
+            if fecha_efectiva > expira {
+                let e = if data.fingerprint_method.as_deref() == Some("demo") {
+                    LicenseError::DemoExpirada
+                } else {
+                    LicenseError::Expirada
+                };
+                self.registrar_error_licencia(e.clone());
+                return Err(error_to_string(e));
+            }
+        }
 
         if let (Ok(mut cache), Ok(mut verificado)) = (self.cache.lock(), self.verificado_en.lock()) {
             *cache = Some(data.clone());
@@ -349,9 +384,83 @@ impl LicenseGuard {
         }
     }
 
+    /// Reinicia el anti-rollback de reloj a la fecha de hoy. Se llama al
+    /// activar una licencia firmada nueva (o al generar la demo): esa
+    /// licencia es el nuevo ancla de confianza, así que una fecha máxima
+    /// registrada en el pasado por un reloj adelantado ya no debe bloquear.
+    /// Sin esto, activar "funcionaba" pero el siguiente `validar()` volvía
+    /// a bloquear con el error de reloj. También descarta la caché.
+    pub fn reiniciar_reloj(&self) {
+        let hoy = Local::now().date_naive();
+        match fs::write(&self.estado, hoy.to_string()) {
+            Ok(()) => applog::registrar_info(
+                &self.app_dir,
+                "LICENCIA",
+                &format!("anti-rollback de reloj reiniciado tras activar licencia (fecha={})", hoy),
+            ),
+            Err(e) => applog::registrar_error(
+                &self.app_dir,
+                "LICENCIA",
+                &format!("no se pudo reiniciar el anti-rollback de reloj: {}", e),
+            ),
+        }
+        self.invalidar();
+    }
+
+    /// Graba un rechazo de licencia en `errores.log` con el contexto útil
+    /// para diagnosticar sin reproducir el fallo: huella actual, ruta y
+    /// existencia del archivo, fecha de hoy y fecha anti-rollback guardada.
+    /// Deduplicado por mensaje durante `LOG_ERROR_DEDUP`.
+    fn registrar_error_licencia(&self, e: LicenseError) {
+        let mensaje = error_to_string(e.clone());
+        let estado_reloj = fs::read_to_string(&self.estado)
+            .map(|c| c.trim().to_string())
+            .unwrap_or_default();
+        let huella = get_fingerprint().unwrap_or_else(|err| format!("(error: {})", err));
+        let detalle = format!(
+            "validación rechazada: {} | detalle={:?} | licencia.lic_existe={} ruta={} huella_actual={} hoy={} estado_reloj={}",
+            mensaje,
+            e,
+            self.licencia.exists(),
+            self.licencia.display(),
+            huella,
+            Local::now().date_naive(),
+            if estado_reloj.is_empty() { "-".to_string() } else { estado_reloj },
+        );
+        self.registrar_error_dedup(&mensaje, &detalle);
+    }
+
+    /// Escribe en el registro solo si este mismo error no se grabó en la
+    /// última hora (la validación se ejecuta en cada escritura y por poll).
+    fn registrar_error_dedup(&self, clave: &str, detalle: &str) {
+        {
+            let Ok(mut ultimo) = self.ultimo_error.lock() else {
+                return;
+            };
+            if let Some((previo, instante)) = &*ultimo {
+                if previo == clave && instante.elapsed() < LOG_ERROR_DEDUP {
+                    return;
+                }
+            }
+            *ultimo = Some((clave.to_string(), Instant::now()));
+        }
+        applog::registrar_error(&self.app_dir, "LICENCIA", detalle);
+    }
+
     /// Detecta retroceso del reloj: si la última fecha registrada supera la
-    /// fecha actual (más tolerancia), la licencia queda inválida.
+    /// fecha actual (más tolerancia), la licencia queda inválida, salvo que
+    /// el reloj parezca reiniciado (fecha anterior a la emisión o al primer
+    /// año de uso): ahí se continúa con la última fecha válida registrada.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn verificar_reloj(&self) -> Result<(), String> {
+        self.verificar_reloj_hasta(None).map(|_| ())
+    }
+
+    /// Igual que `verificar_reloj`, pero devuelve la fecha que debe usarse
+    /// para comprobar el vencimiento. Si el reloj fue reiniciado por un corte
+    /// de luz (CMOS), devuelve la última fecha válida registrada para que un
+    /// reloj atrasado no extienda la licencia ni bloquee el negocio.
+    fn verificar_reloj_hasta(&self, emitida: Option<NaiveDate>) -> Result<NaiveDate, String> {
         let hoy = Local::now().date_naive();
         let tope = hoy + Days::new(TOLERANCIA_RELOJ_DIAS);
 
@@ -361,16 +470,42 @@ impl LicenseGuard {
 
         if let Some(max_anterior) = previa {
             if max_anterior > tope {
+                let reloj_reiniciado = hoy < anio_minimo_plausible()
+                    || emitida.map(|e| hoy < e).unwrap_or(false);
+                if reloj_reiniciado && emitida.is_some() {
+                    let efectiva = emitida
+                        .map(|e| e.max(max_anterior))
+                        .unwrap_or(max_anterior);
+                    self.registrar_error_dedup(
+                        "reloj_reiniciado",
+                        &format!(
+                            "reloj del sistema parece reiniciado tras corte de luz (hoy={}); se usa fecha efectiva={} (última registrada={})",
+                            hoy, efectiva, max_anterior
+                        ),
+                    );
+                    let _ = fs::write(&self.estado, max_anterior.max(efectiva).to_string());
+                    return Ok(efectiva);
+                }
+
                 let dias = (max_anterior - tope).num_days();
                 let tiempo = if dias == 1 {
                     "en 1 día".to_string()
                 } else {
                     format!("en {} días", dias)
                 };
-                return Err(format!(
+                let desbloqueo = max_anterior - Days::new(TOLERANCIA_RELOJ_DIAS);
+                let mensaje = format!(
                     "El reloj del sistema fue retrocedido. La licencia se desbloqueará automáticamente {} (o restablece la fecha correcta). Ajusta la fecha y hora del equipo y reinicia la aplicación",
                     tiempo
-                ));
+                );
+                self.registrar_error_dedup(
+                    "reloj_retrocedido",
+                    &format!(
+                        "{} | hoy={} max_registrado={} tope={} desbloqueo_aprox={}",
+                        mensaje, hoy, max_anterior, tope, desbloqueo
+                    ),
+                );
+                return Err(mensaje);
             }
         }
 
@@ -379,7 +514,7 @@ impl LicenseGuard {
             _ => hoy,
         };
         let _ = fs::write(&self.estado, max.to_string());
-        Ok(())
+        Ok(hoy)
     }
 }
 
@@ -495,6 +630,58 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(validar_demo(&dir), Err(LicenseError::DemoExpirada)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloj_reiniciado_usa_fecha_maxima_sin_bloquear() {
+        let (guard, dir) = guard_temp("cmos");
+        let max_anterior = Local::now().date_naive() + Days::new(30);
+        std::fs::write(dir.join(".license_state"), max_anterior.to_string()).unwrap();
+        let emision_futura = Some(Local::now().date_naive() + Days::new(10));
+        let efectiva = guard
+            .verificar_reloj_hasta(emision_futura)
+            .expect("Un reloj anterior a la emisión (CMOS) no debe bloquear");
+        assert_eq!(efectiva, max_anterior);
+        let log = std::fs::read_to_string(dir.join("errores.log")).unwrap_or_default();
+        assert!(log.contains("reloj del sistema parece reiniciado"), "log: {log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reiniciar_reloj_libera_tras_rollback() {
+        let (guard, dir) = guard_temp("reinicia");
+        let futura = (Local::now().date_naive() + Days::new(10)).to_string();
+        std::fs::write(dir.join(".license_state"), &futura).unwrap();
+        assert!(guard.verificar_reloj().is_err(), "con fecha futura debe bloquear");
+
+        guard.reiniciar_reloj();
+        guard.verificar_reloj().expect("tras reiniciar debe validar");
+
+        // El reinicio también quedó registrado en errores.log
+        let log = std::fs::read_to_string(dir.join("errores.log")).unwrap_or_default();
+        assert!(
+            log.contains("anti-rollback de reloj reiniciado"),
+            "el reinicio debe quedar grabado: {log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn error_de_validacion_queda_registrado_una_sola_vez() {
+        let dir = std::env::temp_dir().join(format!("lic_test_{}_errorlog", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = LicenseGuard::new(&dir);
+
+        // Sin licencia ni demo: debe fallar y grabar el error con contexto.
+        assert!(guard.validar().is_err());
+        assert!(guard.validar().is_err());
+
+        let log = std::fs::read_to_string(dir.join("errores.log")).expect("errores.log debe existir");
+        let veces = log.matches("validación rechazada").count();
+        assert_eq!(veces, 1, "el mismo error se deduplica (1h):\n{log}");
+        assert!(log.contains("No se encontró archivo de licencia"), "detalle: {log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

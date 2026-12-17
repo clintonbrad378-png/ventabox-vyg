@@ -1,8 +1,124 @@
 use chrono::Local;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::database::Database;
+use crate::commands::settings;
 use crate::util::r2;
+
+/// Metadatos del pago guardados en la venta / abono: método específico
+/// (Transfermóvil, EnZona, MLC, Zelle...), referencia, comisión y conversión
+/// a moneda extranjera cuando aplica.
+struct PagoMetadata {
+    metodo_pago: String,
+    referencia_pago: String,
+    comision_pago: f64,
+    moneda_pago: String,
+    tasa_cambio: f64,
+    monto_moneda_extranjera: f64,
+}
+
+impl PagoMetadata {
+    fn vacio() -> Self {
+        Self {
+            metodo_pago: String::new(),
+            referencia_pago: String::new(),
+            comision_pago: 0.0,
+            moneda_pago: String::new(),
+            tasa_cambio: 0.0,
+            monto_moneda_extranjera: 0.0,
+        }
+    }
+}
+
+fn resolver_datos_pago(
+    conn: &rusqlite::Connection,
+    modo_pago: &str,
+    metodo_pago: Option<&str>,
+    referencia_pago: Option<&str>,
+    comision_pago: Option<f64>,
+    monto_transferencia: f64,
+) -> Result<PagoMetadata, String> {
+    if modo_pago == "credito" {
+        return Ok(PagoMetadata::vacio());
+    }
+    let config_moneda = settings::leer_config_moneda(conn)?;
+    let config_pagos = settings::leer_config_pagos(conn)?;
+    let base = config_moneda.moneda_base.to_uppercase();
+
+    // Cobros solo en efectivo (o casos antiguos sin transferencia).
+    if modo_pago == "efectivo" || monto_transferencia <= 0.005 {
+        return Ok(PagoMetadata {
+            metodo_pago: "efectivo".to_string(),
+            referencia_pago: String::new(),
+            comision_pago: 0.0,
+            moneda_pago: base,
+            tasa_cambio: 1.0,
+            monto_moneda_extranjera: 0.0,
+        });
+    }
+
+    let mut metodo = metodo_pago.unwrap_or("").trim().to_lowercase();
+    if metodo.is_empty() {
+        metodo = "transferencia".to_string();
+    }
+    if !["transferencia", "transfermovil", "enzona", "mlc", "zelle"].contains(&metodo.as_str()) {
+        return Err("Método de pago inválido".to_string());
+    }
+
+    let referencia = referencia_pago.unwrap_or("").trim().to_string();
+    if referencia.chars().count() > 120 {
+        return Err("La referencia de pago no puede superar 120 caracteres".to_string());
+    }
+    if metodo != "transferencia" && referencia.is_empty() {
+        return Err("La referencia del pago es obligatoria para este método".to_string());
+    }
+
+    let comision = match comision_pago {
+        Some(valor) => {
+            if !valor.is_finite() || valor < 0.0 {
+                return Err("La comisión no puede ser negativa".to_string());
+            }
+            r2(valor)
+        }
+        None => {
+            let pct = settings::comision_metodo(&config_pagos, &metodo);
+            r2(monto_transferencia * pct / 100.0)
+        }
+    };
+
+    let moneda_metodo = match metodo.as_str() {
+        "mlc" => "MLC",
+        "zelle" => "USD",
+        _ => base.as_str(),
+    };
+    let (moneda_pago, tasa_cambio, monto_moneda_extranjera) =
+        if moneda_metodo.eq_ignore_ascii_case(&base) {
+            (base.clone(), 1.0, 0.0)
+        } else {
+            let tasa = settings::tasa_para_moneda(&config_moneda, moneda_metodo);
+            if !(tasa > 0.0) || !tasa.is_finite() {
+                return Err(format!(
+                    "Configura la tasa de cambio de {} en Ajustes",
+                    moneda_metodo
+                ));
+            }
+            (
+                moneda_metodo.to_string(),
+                tasa,
+                r2(monto_transferencia / tasa),
+            )
+        };
+
+    Ok(PagoMetadata {
+        metodo_pago: metodo,
+        referencia_pago: referencia,
+        comision_pago: comision,
+        moneda_pago,
+        tasa_cambio,
+        monto_moneda_extranjera,
+    })
+}
 
 /// Devuelve unidades al stock de tienda conservando el precio de venta real
 /// de la operación. Si la fila desapareció, la recrea con ese precio (antes se
@@ -43,6 +159,18 @@ pub struct Sale {
     pub modo_pago: String,
     pub monto_transferencia: f64,
     pub monto_efectivo: f64,
+    #[serde(default)]
+    pub metodo_pago: String,
+    #[serde(default)]
+    pub referencia_pago: String,
+    #[serde(default)]
+    pub comision_pago: f64,
+    #[serde(default)]
+    pub moneda_pago: String,
+    #[serde(default)]
+    pub tasa_cambio: f64,
+    #[serde(default)]
+    pub monto_moneda_extranjera: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -72,6 +200,14 @@ pub struct SaleInput {
     pub monto_transferencia: Option<f64>,
     pub monto_efectivo: Option<f64>,
     pub cliente: Option<String>,
+    #[serde(default)]
+    pub cliente_id: Option<i64>,
+    #[serde(default)]
+    pub metodo_pago: Option<String>,
+    #[serde(default)]
+    pub referencia_pago: Option<String>,
+    #[serde(default)]
+    pub comision_pago: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -91,7 +227,8 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         crate::commands::history::capturar_inicio_dia(conn)?;
         let dependiente = input.dependiente.unwrap_or_default();
-        let cliente = input.cliente.unwrap_or_default();
+        let mut cliente = input.cliente.unwrap_or_default();
+        let mut cliente_id = input.cliente_id;
 
         // En móviles las ventas entran a la cola de envío por WiFi hasta que
         // el gerente las reciba en la computadora (subida_lan = 0). En
@@ -143,6 +280,60 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         }
 
         let (monto_transferencia, monto_efectivo, estado) = if modo_pago == "credito" {
+            // Resolver el cliente registrado (por id o por nombre) y validar
+            // su límite de crédito antes de descontar stock.
+            let revisar_limite = |conn: &rusqlite::Connection, cid: i64, limite: f64, nombre_cli: &str| -> Result<(), String> {
+                if limite <= 0.0 {
+                    return Ok(());
+                }
+                let deuda: f64 = conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(total - COALESCE(monto_pagado,0)),0) FROM sales
+                         WHERE cliente_id=?1 AND COALESCE(estado,'completada')='pendiente'",
+                        rusqlite::params![cid],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if deuda + total > limite + 0.01 {
+                    return Err(format!(
+                        "El cliente '{}' supera su límite de crédito (${:.2}). Deuda actual: ${:.2}, esta venta: ${:.2}",
+                        nombre_cli, limite, deuda, total
+                    ));
+                }
+                Ok(())
+            };
+
+            if let Some(cid) = cliente_id {
+                let info: Option<(String, f64)> = conn
+                    .query_row(
+                        "SELECT nombre, COALESCE(limite_credito,0) FROM clientes WHERE id=?1 AND activo=1",
+                        rusqlite::params![cid],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                let Some((nombre_cli, limite)) = info else {
+                    return Err("El cliente seleccionado no existe o está inactivo".to_string());
+                };
+                if cliente.trim().is_empty() {
+                    cliente = nombre_cli;
+                }
+                revisar_limite(conn, cid, limite, cliente.trim())?;
+            } else if !cliente.trim().is_empty() {
+                let existente: Option<(i64, f64)> = conn
+                    .query_row(
+                        "SELECT id, COALESCE(limite_credito,0) FROM clientes
+                         WHERE lower(nombre)=lower(?1) AND activo=1 LIMIT 1",
+                        rusqlite::params![cliente.trim()],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if let Some((cid, limite)) = existente {
+                    cliente_id = Some(cid);
+                    revisar_limite(conn, cid, limite, cliente.trim())?;
+                }
+            }
             if cliente.trim().is_empty() {
                 return Err("El nombre del cliente es obligatorio para ventas a crédito".to_string());
             }
@@ -176,9 +367,26 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
             (monto_transferencia, monto_efectivo, "completada")
         };
 
+        let meta = resolver_datos_pago(
+            conn,
+            &modo_pago,
+            input.metodo_pago.as_deref(),
+            input.referencia_pago.as_deref(),
+            input.comision_pago,
+            monto_transferencia,
+        )?;
+
+        let cliente = cliente.trim().to_string();
+        let monto_pagado_inicial = if modo_pago == "credito" { 0.0 } else { total };
         conn.execute(
-            "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, created_at, subida_lan) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, now, subida_lan],
+            "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, cliente_id, monto_pagado,
+                metodo_pago, referencia_pago, comision_pago, moneda_pago, tasa_cambio, monto_moneda_extranjera, created_at, subida_lan)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            rusqlite::params![
+                total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, cliente_id, monto_pagado_inicial,
+                meta.metodo_pago, meta.referencia_pago, meta.comision_pago, meta.moneda_pago, meta.tasa_cambio, meta.monto_moneda_extranjera,
+                now, subida_lan
+            ],
         ).map_err(|e| e.to_string())?;
         let sale_id = conn.last_insert_rowid();
 
@@ -229,7 +437,21 @@ pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, 
         }
 
         Ok(SaleResult {
-            sale: Sale { id: sale_id, total, dependiente, created_at: now, modo_pago, monto_transferencia, monto_efectivo },
+            sale: Sale {
+                id: sale_id,
+                total,
+                dependiente,
+                created_at: now,
+                modo_pago,
+                monto_transferencia,
+                monto_efectivo,
+                metodo_pago: meta.metodo_pago,
+                referencia_pago: meta.referencia_pago,
+                comision_pago: meta.comision_pago,
+                moneda_pago: meta.moneda_pago,
+                tasa_cambio: meta.tasa_cambio,
+                monto_moneda_extranjera: meta.monto_moneda_extranjera,
+            },
             items: items_result,
         })
     })
@@ -350,6 +572,15 @@ pub struct CobrarCreditoInput {
     pub modo_pago: String,
     pub monto_transferencia: Option<f64>,
     pub monto_efectivo: Option<f64>,
+    /// Importe del abono. Si se omite se cobra el resto completo (compatibilidad).
+    #[serde(default)]
+    pub monto: Option<f64>,
+    #[serde(default)]
+    pub metodo_pago: Option<String>,
+    #[serde(default)]
+    pub referencia_pago: Option<String>,
+    #[serde(default)]
+    pub comision_pago: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -359,22 +590,40 @@ pub struct CobrarCreditoResult {
     pub modo_pago: String,
     pub monto_transferencia: f64,
     pub monto_efectivo: f64,
+    pub monto_pagado: f64,
+    pub restante: f64,
+    pub estado: String,
 }
 
-/// Cobrar una venta a crédito pendiente: actualiza estado a 'completada', registra montos de pago
+#[derive(Debug, Serialize, Clone)]
+pub struct CreditoPago {
+    pub id: i64,
+    pub monto: f64,
+    pub modo_pago: String,
+    pub monto_efectivo: f64,
+    pub monto_transferencia: f64,
+    pub created_at: String,
+    pub metodo_pago: String,
+    pub referencia_pago: String,
+    pub comision_pago: f64,
+    pub moneda_pago: String,
+    pub tasa_cambio: f64,
+    pub monto_moneda_extranjera: f64,
+}
+
+/// Cobrar (total o parcialmente) una venta a crédito pendiente.
+/// Cada abono queda en `credit_payments`; cuando se cubre el total la venta
+/// pasa a `completada`.
 #[tauri::command]
 pub fn cobrar_venta_credito(db: State<Database>, input: CobrarCreditoInput) -> Result<CobrarCreditoResult, String> {
     db.licencia.validar()?;
 
-    let modo_pago = input.modo_pago;
-    let monto_transferencia = r2(input.monto_transferencia.unwrap_or(0.0));
-    let monto_efectivo = r2(input.monto_efectivo.unwrap_or(0.0));
+    let modo_pago = input.modo_pago.trim().to_lowercase();
+    let mut monto_transferencia = r2(input.monto_transferencia.unwrap_or(0.0));
+    let mut monto_efectivo = r2(input.monto_efectivo.unwrap_or(0.0));
 
-    if !(monto_transferencia >= 0.0) {
-        return Err("El monto de transferencia no puede ser negativo".to_string());
-    }
-    if !(monto_efectivo >= 0.0) {
-        return Err("El monto en efectivo no puede ser negativo".to_string());
+    if input.monto_transferencia.unwrap_or(0.0) < 0.0 || input.monto_efectivo.unwrap_or(0.0) < 0.0 {
+        return Err("Los montos de pago no pueden ser negativos".to_string());
     }
 
     if modo_pago != "efectivo" && modo_pago != "transferencia" && modo_pago != "mixto" {
@@ -384,45 +633,134 @@ pub fn cobrar_venta_credito(db: State<Database>, input: CobrarCreditoInput) -> R
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        let (total, estado, cliente): (f64, String, String) = conn.query_row(
-            "SELECT total, estado, COALESCE(cliente, '') FROM sales WHERE id=?1",
+        let (total, estado, cliente, cliente_id, dependiente, pagado_previo): (
+            f64, String, String, Option<i64>, String, f64,
+        ) = conn.query_row(
+            "SELECT total, COALESCE(estado,'completada'), COALESCE(cliente,''), cliente_id,
+                    COALESCE(dependiente,''), COALESCE(monto_pagado,0)
+             FROM sales WHERE id=?1",
             rusqlite::params![input.sale_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
         ).map_err(|_| "La venta no existe".to_string())?;
 
         if estado != "pendiente" {
             return Err("Esta venta no está pendiente de cobro".to_string());
         }
 
+        let restante_previo = r2((total - pagado_previo).max(0.0));
+        if restante_previo <= 0.005 {
+            return Err("Esta venta ya está cobrada en su totalidad".to_string());
+        }
+        let monto_pago = r2(input.monto.unwrap_or(restante_previo));
+        if !(monto_pago > 0.0) {
+            return Err("El monto del abono debe ser mayor a 0".to_string());
+        }
+        if monto_pago > restante_previo + 0.01 {
+            return Err(format!(
+                "El abono (${:.2}) supera lo que resta por cobrar (${:.2})",
+                monto_pago, restante_previo
+            ));
+        }
+        let monto_pago = if monto_pago > restante_previo { restante_previo } else { monto_pago };
+
+        // Si no especifican el reparto, se completa con el modo de pago.
+        if monto_transferencia + monto_efectivo <= 0.005 {
+            match modo_pago.as_str() {
+                "efectivo" => monto_efectivo = monto_pago,
+                "transferencia" => monto_transferencia = monto_pago,
+                _ => {}
+            }
+        }
         if modo_pago == "mixto" {
-            let suma = monto_transferencia + monto_efectivo;
-            if (suma - total).abs() > 0.01 {
+            let suma = r2(monto_transferencia + monto_efectivo);
+            if (suma - monto_pago).abs() > 0.01 {
                 return Err(format!(
-                    "Los montos de pago ({:.2}) no coinciden con el total de la venta ({:.2})",
-                    suma, total
+                    "Los montos de pago ({:.2}) no coinciden con el abono ({:.2})",
+                    suma, monto_pago
                 ));
             }
-        } else if modo_pago == "efectivo" && (monto_efectivo - total).abs() > 0.01 {
+        } else if modo_pago == "efectivo" && (monto_efectivo - monto_pago).abs() > 0.01 {
             return Err(format!(
-                "El monto en efectivo ({:.2}) no coincide con el total de la venta ({:.2})",
-                monto_efectivo, total
+                "El monto en efectivo ({:.2}) no coincide con el abono ({:.2})",
+                monto_efectivo, monto_pago
             ));
-        } else if modo_pago == "transferencia" && (monto_transferencia - total).abs() > 0.01 {
+        } else if modo_pago == "transferencia" && (monto_transferencia - monto_pago).abs() > 0.01 {
             return Err(format!(
-                "El monto de transferencia ({:.2}) no coincide con el total de la venta ({:.2})",
-                monto_transferencia, total
+                "El monto de transferencia ({:.2}) no coincide con el abono ({:.2})",
+                monto_transferencia, monto_pago
             ));
         }
 
+        let meta = resolver_datos_pago(
+            conn,
+            &modo_pago,
+            input.metodo_pago.as_deref(),
+            input.referencia_pago.as_deref(),
+            input.comision_pago,
+            monto_transferencia,
+        )?;
+
         conn.execute(
-            "UPDATE sales SET estado = 'completada', modo_pago = ?1, monto_transferencia = ?2, monto_efectivo = ?3 WHERE id = ?4",
-            rusqlite::params![modo_pago, monto_transferencia, monto_efectivo, input.sale_id],
+            "INSERT INTO credit_payments
+                (sale_id, cliente_id, dependiente, monto, modo_pago, monto_efectivo, monto_transferencia,
+                 metodo_pago, referencia_pago, comision_pago, moneda_pago, tasa_cambio, monto_moneda_extranjera, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            rusqlite::params![
+                input.sale_id, cliente_id, dependiente, monto_pago, modo_pago,
+                monto_efectivo, monto_transferencia,
+                meta.metodo_pago, meta.referencia_pago, meta.comision_pago,
+                meta.moneda_pago, meta.tasa_cambio, meta.monto_moneda_extranjera, now
+            ],
         ).map_err(|e| e.to_string())?;
 
-        let descripcion = if cliente.is_empty() {
-            format!("Cobro de venta a crédito #{}: {} (${:.2})", input.sale_id, modo_pago, total)
+        let nuevo_pagado = r2(pagado_previo + monto_pago);
+        let nuevo_restante = r2((total - nuevo_pagado).max(0.0));
+        let completada = nuevo_restante <= 0.005;
+        let nuevo_estado = if completada { "completada" } else { "pendiente" };
+
+        if completada {
+            // La venta completada guarda los montos acumulados de todos sus
+            // abonos (efectivo/transferencia) para que reportes y sincronía
+            // sigan viendo el cobro completo. Caja usa credit_payments por día.
+            let (pagos_ef, pagos_tr): (f64, f64) = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(monto_efectivo),0), COALESCE(SUM(monto_transferencia),0)
+                     FROM credit_payments WHERE sale_id=?1",
+                    rusqlite::params![input.sale_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE sales SET estado = 'completada', monto_pagado = ?1, modo_pago = ?2,
+                    monto_transferencia = ?3, monto_efectivo = ?4,
+                    metodo_pago = ?5, referencia_pago = ?6, comision_pago = ?7,
+                    moneda_pago = ?8, tasa_cambio = ?9, monto_moneda_extranjera = ?10
+                 WHERE id = ?11",
+                rusqlite::params![
+                    nuevo_pagado, modo_pago, r2(pagos_tr), r2(pagos_ef),
+                    meta.metodo_pago, meta.referencia_pago, meta.comision_pago,
+                    meta.moneda_pago, meta.tasa_cambio, meta.monto_moneda_extranjera,
+                    input.sale_id
+                ],
+            ).map_err(|e| e.to_string())?;
         } else {
-            format!("Cobro de venta a crédito #{} (Cliente: {}): {} (${:.2})", input.sale_id, cliente, modo_pago, total)
+            conn.execute(
+                "UPDATE sales SET monto_pagado = ?1 WHERE id = ?2",
+                rusqlite::params![nuevo_pagado, input.sale_id],
+            ).map_err(|e| e.to_string())?;
+        }
+
+        let etiqueta = if completada { "Cobro" } else { "Abono" };
+        let descripcion = if cliente.is_empty() {
+            format!(
+                "{} de venta a crédito #{}: {} (${:.2}). Restan ${:.2}",
+                etiqueta, input.sale_id, modo_pago, monto_pago, nuevo_restante
+            )
+        } else {
+            format!(
+                "{} de venta a crédito #{} (Cliente: {}): {} (${:.2}). Restan ${:.2}",
+                etiqueta, input.sale_id, cliente, modo_pago, monto_pago, nuevo_restante
+            )
         };
         conn.execute(
             "INSERT INTO movements (tipo, descripcion, referencia_id, created_at)
@@ -436,6 +774,9 @@ pub fn cobrar_venta_credito(db: State<Database>, input: CobrarCreditoInput) -> R
             modo_pago,
             monto_transferencia,
             monto_efectivo,
+            monto_pagado: nuevo_pagado,
+            restante: nuevo_restante,
+            estado: nuevo_estado.to_string(),
         })
     })
 }
@@ -446,21 +787,45 @@ pub struct VentaCredito {
     pub total: f64,
     pub dependiente: String,
     pub cliente: String,
+    pub cliente_id: Option<i64>,
+    pub telefono: String,
+    pub monto_pagado: f64,
+    pub restante: f64,
     pub created_at: String,
     pub items: Vec<SaleItem>,
+    pub pagos: Vec<CreditoPago>,
 }
+
+/// Consulta de ventas a crédito pendientes. Se resuelve el cliente por id
+/// o, en ventas antiguas sin id, por nombre enlazando tablas: SQLite no
+/// resuelve de forma fiable columnas externas dentro del ORDER BY de una
+/// subconsulta correlacionada.
+const SQL_VENTAS_CREDITO: &str =
+    "SELECT s.id, s.total, COALESCE(s.dependiente, ''), COALESCE(s.cliente, ''), s.created_at,
+            COALESCE(s.monto_pagado, 0),
+            COALESCE(s.cliente_id, cn.id),
+            COALESCE(ca.telefono, cn.telefono, '')
+     FROM sales s
+     LEFT JOIN clientes ca ON ca.id = s.cliente_id AND ca.activo = 1
+     LEFT JOIN clientes cn ON cn.id = (
+         SELECT c.id FROM clientes c
+         WHERE s.cliente_id IS NULL
+           AND lower(c.nombre) = lower(COALESCE(s.cliente, ''))
+           AND c.activo = 1
+         LIMIT 1
+     )
+     WHERE COALESCE(s.estado,'completada') = 'pendiente'
+     ORDER BY s.created_at DESC";
 
 /// Listar ventas a crédito pendientes de cobro
 #[tauri::command]
 pub fn listar_ventas_credito(db: State<Database>) -> Result<Vec<VentaCredito>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    listar_ventas_credito_en(&conn)
+}
 
-    let mut stmt = conn.prepare(
-        "SELECT id, total, COALESCE(dependiente, ''), COALESCE(cliente, ''), created_at
-         FROM sales
-         WHERE estado = 'pendiente'
-         ORDER BY created_at DESC"
-    ).map_err(|e| e.to_string())?;
+fn listar_ventas_credito_en(conn: &rusqlite::Connection) -> Result<Vec<VentaCredito>, String> {
+    let mut stmt = conn.prepare(SQL_VENTAS_CREDITO).map_err(|e| e.to_string())?;
 
     struct SaleRow {
         id: i64,
@@ -468,6 +833,9 @@ pub fn listar_ventas_credito(db: State<Database>) -> Result<Vec<VentaCredito>, S
         dependiente: String,
         cliente: String,
         created_at: String,
+        monto_pagado: f64,
+        cliente_id: Option<i64>,
+        telefono: String,
     }
 
     let sales: Vec<SaleRow> = stmt.query_map([], |row| {
@@ -477,6 +845,9 @@ pub fn listar_ventas_credito(db: State<Database>) -> Result<Vec<VentaCredito>, S
             dependiente: row.get(2)?,
             cliente: row.get(3)?,
             created_at: row.get(4)?,
+            monto_pagado: row.get(5)?,
+            cliente_id: row.get(6)?,
+            telefono: row.get(7)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -492,7 +863,7 @@ pub fn listar_ventas_credito(db: State<Database>) -> Result<Vec<VentaCredito>, S
              WHERE si.sale_id = ?1"
         ).map_err(|e| e.to_string())?;
 
-        let items = stmt2.query_map(rusqlite::params![sale.id], |row| {
+        let items: Vec<SaleItem> = stmt2.query_map(rusqlite::params![sale.id], |row| {
             Ok(SaleItem {
                 id: row.get(0)?,
                 sale_id: sale.id,
@@ -508,13 +879,45 @@ pub fn listar_ventas_credito(db: State<Database>) -> Result<Vec<VentaCredito>, S
         .filter_map(|r| r.ok())
         .collect();
 
+        let mut stmt3 = conn.prepare(
+            "SELECT id, monto, modo_pago, monto_efectivo, monto_transferencia, created_at,
+                    COALESCE(metodo_pago, ''), COALESCE(referencia_pago, ''), COALESCE(comision_pago, 0),
+                    COALESCE(moneda_pago, ''), COALESCE(tasa_cambio, 0), COALESCE(monto_moneda_extranjera, 0)
+             FROM credit_payments WHERE sale_id=?1 ORDER BY id DESC"
+        ).map_err(|e| e.to_string())?;
+        let pagos: Vec<CreditoPago> = stmt3.query_map(rusqlite::params![sale.id], |row| {
+            Ok(CreditoPago {
+                id: row.get(0)?,
+                monto: row.get(1)?,
+                modo_pago: row.get(2)?,
+                monto_efectivo: row.get(3)?,
+                monto_transferencia: row.get(4)?,
+                created_at: row.get(5)?,
+                metodo_pago: row.get(6)?,
+                referencia_pago: row.get(7)?,
+                comision_pago: row.get(8)?,
+                moneda_pago: row.get(9)?,
+                tasa_cambio: row.get(10)?,
+                monto_moneda_extranjera: row.get(11)?,
+            })
+        }).map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+
+        let monto_pagado = r2(sale.monto_pagado);
+        let restante = r2((sale.total - monto_pagado).max(0.0));
         result.push(VentaCredito {
             id: sale.id,
             total: sale.total,
             dependiente: sale.dependiente,
             cliente: sale.cliente,
+            cliente_id: sale.cliente_id,
+            telefono: sale.telefono,
+            monto_pagado,
+            restante,
             created_at: sale.created_at,
             items,
+            pagos,
         });
     }
 
@@ -554,14 +957,18 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        let (estado, _cliente, dependiente, created_at): (String, String, String, String) = conn.query_row(
-            "SELECT estado, COALESCE(cliente, ''), COALESCE(dependiente, ''), created_at FROM sales WHERE id=?1",
+        let (estado, _cliente, dependiente, created_at, pagado): (String, String, String, String, f64) = conn.query_row(
+            "SELECT COALESCE(estado,'completada'), COALESCE(cliente, ''), COALESCE(dependiente, ''), created_at,
+                    COALESCE(monto_pagado, 0) FROM sales WHERE id=?1",
             rusqlite::params![input.sale_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).map_err(|_| "La venta no existe".to_string())?;
 
         if estado != "pendiente" {
             return Err("Solo se pueden editar ventas a crédito pendientes".to_string());
+        }
+        if pagado > 0.005 {
+            return Err("No se puede editar una venta a crédito que ya tiene abonos registrados".to_string());
         }
 
         let current_items: Vec<(i64, i64, f64, f64, f64)> = {
@@ -742,7 +1149,21 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
         };
 
         Ok(SaleResult {
-            sale: Sale { id: input.sale_id, total, dependiente, created_at, modo_pago: "credito".to_string(), monto_transferencia: 0.0, monto_efectivo: 0.0 },
+            sale: Sale {
+                id: input.sale_id,
+                total,
+                dependiente,
+                created_at,
+                modo_pago: "credito".to_string(),
+                monto_transferencia: 0.0,
+                monto_efectivo: 0.0,
+                metodo_pago: String::new(),
+                referencia_pago: String::new(),
+                comision_pago: 0.0,
+                moneda_pago: String::new(),
+                tasa_cambio: 0.0,
+                monto_moneda_extranjera: 0.0,
+            },
             items: items_result,
         })
     })
@@ -756,14 +1177,18 @@ pub fn cancelar_venta_credito(db: State<Database>, sale_id: i64) -> Result<Strin
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        let (estado, cliente, total): (String, String, f64) = conn.query_row(
-            "SELECT COALESCE(estado, 'completada'), COALESCE(cliente, ''), total FROM sales WHERE id=?1",
+        let (estado, cliente, total, pagado): (String, String, f64, f64) = conn.query_row(
+            "SELECT COALESCE(estado, 'completada'), COALESCE(cliente, ''), total, COALESCE(monto_pagado,0)
+             FROM sales WHERE id=?1",
             rusqlite::params![sale_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).map_err(|_| "La venta no existe".to_string())?;
 
         if estado != "pendiente" {
             return Err("Solo se pueden cancelar ventas a crédito pendientes".to_string());
+        }
+        if pagado > 0.005 {
+            return Err("No se puede cancelar una venta a crédito que ya tiene abonos registrados".to_string());
         }
 
         let items: Vec<(i64, i64, f64, f64, String)> = {
@@ -836,4 +1261,158 @@ pub fn cancelar_venta_credito(db: State<Database>, sale_id: i64) -> Result<Strin
 
         Ok(format!("Venta a crédito #{} cancelada: stock restaurado (${:.2})", sale_id, total))
     })
+}
+#[cfg(test)]
+mod tests_pagos {
+    use super::*;
+
+    fn conn_con_config() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        ).unwrap();
+        conn
+    }
+
+    #[test]
+    fn efectivo_no_aplica_comision_ni_conversion() {
+        let conn = conn_con_config();
+        let meta = resolver_datos_pago(&conn, "efectivo", Some("zelle"), Some("x"), None, 0.0).unwrap();
+        assert_eq!(meta.metodo_pago, "efectivo");
+        assert_eq!(meta.referencia_pago, "");
+        assert_eq!(meta.comision_pago, 0.0);
+        assert_eq!(meta.moneda_pago, "CUP");
+        assert_eq!(meta.tasa_cambio, 1.0);
+        assert_eq!(meta.monto_moneda_extranjera, 0.0);
+    }
+
+    #[test]
+    fn transfermovil_calcula_comision_y_exige_referencia() {
+        let conn = conn_con_config();
+        settings::set_config_str(&conn, "comision_transfermovil", "2.5").unwrap();
+        let err = resolver_datos_pago(&conn, "mixto", Some("transfermovil"), None, None, 1000.0)
+            .err()
+            .expect("debe exigir referencia");
+        assert!(err.contains("referencia"));
+
+        let meta = resolver_datos_pago(
+            &conn,
+            "mixto",
+            Some("transfermovil"),
+            Some("  REF-99  "),
+            None,
+            1000.0,
+        )
+        .unwrap();
+        assert_eq!(meta.metodo_pago, "transfermovil");
+        assert_eq!(meta.referencia_pago, "REF-99");
+        assert_eq!(meta.comision_pago, 25.0);
+        assert_eq!(meta.moneda_pago, "CUP");
+        assert_eq!(meta.tasa_cambio, 1.0);
+        assert_eq!(meta.monto_moneda_extranjera, 0.0);
+    }
+
+    #[test]
+    fn zelle_convierte_a_usd_y_requiere_tasa() {
+        let conn = conn_con_config();
+        settings::set_config_str(&conn, "comision_zelle", "3").unwrap();
+        let err = resolver_datos_pago(&conn, "mixto", Some("zelle"), Some("Z-1"), None, 4000.0)
+            .err()
+            .expect("sin tasa debe fallar");
+        assert!(err.contains("tasa de cambio de USD"));
+
+        settings::set_config_str(&conn, "tasa_usd", "400").unwrap();
+        let meta = resolver_datos_pago(&conn, "mixto", Some("zelle"), Some("Z-1"), None, 4000.0)
+            .unwrap();
+        assert_eq!(meta.metodo_pago, "zelle");
+        assert_eq!(meta.comision_pago, 120.0);
+        assert_eq!(meta.moneda_pago, "USD");
+        assert_eq!(meta.tasa_cambio, 400.0);
+        assert_eq!(meta.monto_moneda_extranjera, 10.0);
+    }
+
+    #[test]
+    fn mlc_usa_tasa_mlc_y_rechaza_metodo_invalido() {
+        let conn = conn_con_config();
+        settings::set_config_str(&conn, "tasa_mlc", "250").unwrap();
+        let meta = resolver_datos_pago(&conn, "mixto", Some("mlc"), Some("MLC-7"), None, 1000.0)
+            .unwrap();
+        assert_eq!(meta.moneda_pago, "MLC");
+        assert_eq!(meta.tasa_cambio, 250.0);
+        assert_eq!(meta.monto_moneda_extranjera, 4.0);
+
+        assert!(resolver_datos_pago(&conn, "mixto", Some("bitcoin"), Some("x"), None, 100.0).is_err());
+    }
+
+    #[test]
+    fn base_distinta_no_marca_monto_extranjero_para_zelle() {
+        let conn = conn_con_config();
+        settings::set_config_str(&conn, "moneda_base", "USD").unwrap();
+        let meta = resolver_datos_pago(&conn, "mixto", Some("zelle"), Some("Z-2"), Some(1.5), 100.0)
+            .unwrap();
+        assert_eq!(meta.metodo_pago, "zelle");
+        assert_eq!(meta.moneda_pago, "USD");
+        assert_eq!(meta.tasa_cambio, 1.0);
+        assert_eq!(meta.monto_moneda_extranjera, 0.0);
+        assert_eq!(meta.comision_pago, 1.5);
+    }
+}
+
+#[cfg(test)]
+mod tests_credito {
+    use super::*;
+    use crate::database::Database;
+
+    fn db_temporal(nombre: &str) -> (Database, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "vb_credito_{}_{}",
+            nombre,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+        (db, dir)
+    }
+
+    #[test]
+    fn lista_creditos_por_id_y_por_nombre_legacy() {
+        let (db, dir) = db_temporal("listar");
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO clientes (nombre, telefono, activo, created_at, updated_at)
+             VALUES ('Ana Pérez', '555-0101', 1, '2026-01-01', '2026-01-01')",
+            [],
+        )
+        .unwrap();
+        let cliente_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO sales (total, dependiente, modo_pago, estado, cliente, cliente_id, monto_pagado, created_at)
+             VALUES (100.0, 'Juan', 'credito', 'pendiente', 'Ana Pérez', ?1, 20.0, '2026-01-02 10:00:00')",
+            rusqlite::params![cliente_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sales (total, dependiente, modo_pago, estado, cliente, cliente_id, monto_pagado, created_at)
+             VALUES (50.0, 'Juan', 'credito', 'pendiente', 'ana pérez', NULL, 0.0, '2026-01-01 09:00:00')",
+            [],
+        )
+        .unwrap();
+
+        let ventas = listar_ventas_credito_en(&conn).unwrap();
+        assert_eq!(ventas.len(), 2);
+
+        let con_id = ventas.iter().find(|v| v.total == 100.0).unwrap();
+        assert_eq!(con_id.cliente_id, Some(cliente_id));
+        assert_eq!(con_id.telefono, "555-0101");
+        assert_eq!(con_id.restante, 80.0);
+
+        let legacy = ventas.iter().find(|v| v.total == 50.0).unwrap();
+        assert_eq!(legacy.cliente_id, Some(cliente_id));
+        assert_eq!(legacy.telefono, "555-0101");
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

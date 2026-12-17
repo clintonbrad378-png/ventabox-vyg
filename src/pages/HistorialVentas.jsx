@@ -8,6 +8,7 @@ import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Select, Input, PageHeader, EmptyState } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
 import { imprimirTicketSistema } from "../utils/ticketPrint";
+import { etiquetaMetodo } from "../utils/pagos";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function HistorialVentas() {
@@ -67,6 +68,12 @@ export default function HistorialVentas() {
         modo_pago: venta.modo_pago,
         monto_transferencia: venta.monto_transferencia,
         monto_efectivo: venta.monto_efectivo,
+        metodo_pago: venta.metodo_pago || null,
+        referencia_pago: venta.referencia_pago || null,
+        comision_pago: venta.comision_pago ?? 0,
+        moneda_pago: venta.moneda_pago || null,
+        tasa_cambio: venta.tasa_cambio ?? 0,
+        monto_moneda_extranjera: venta.monto_moneda_extranjera ?? 0,
         items: (venta.items || []).map((i) => ({
           nombre: i.nombre,
           cantidad: i.cantidad,
@@ -416,7 +423,11 @@ export default function HistorialVentas() {
                               <span className="text-primary-500 font-semibold">{t("Venta #{id}", { id: v.id })}</span>
                               {getEstadoBadge(v.estado || "completada")}
                               {v.modo_pago === "mixto" && (
-                                <Badge variant="warning" size="sm" className="text-[10px]">{t("Mixto")}</Badge>
+                                <Badge variant="warning" size="sm" className="text-[10px]">
+                                  {v.metodo_pago && v.metodo_pago !== "efectivo"
+                                    ? t(etiquetaMetodo(v.metodo_pago) || "Mixto")
+                                    : t("Mixto")}
+                                </Badge>
                               )}
                               {v.dependiente && (
                                 <span className="text-surface-500 text-xs ml-1">{t("Dependiente: {nombre}", { nombre: v.dependiente })}</span>
@@ -461,9 +472,25 @@ export default function HistorialVentas() {
                           </div>
                         </div>
                         {v.modo_pago === "mixto" && (
-                          <div className="text-xs text-surface-400 mb-2 flex gap-4">
-                            <span>{t("Transferencia: {monto} MN", { monto: `$${(v.monto_transferencia ?? 0).toFixed(2)}` })}</span>
-                            <span>{t("Efectivo: {monto} MN", { monto: `$${(v.monto_efectivo ?? 0).toFixed(2)}` })}</span>
+                          <div className="text-xs text-surface-400 mb-2 flex flex-wrap gap-x-4 gap-y-1">
+                            {(v.monto_transferencia ?? 0) > 0 && (
+                              <span>{t("Transferencia: {monto} MN", { monto: `$${(v.monto_transferencia ?? 0).toFixed(2)}` })}</span>
+                            )}
+                            {(v.monto_efectivo ?? 0) > 0 && (
+                              <span>{t("Efectivo: {monto} MN", { monto: `$${(v.monto_efectivo ?? 0).toFixed(2)}` })}</span>
+                            )}
+                            {v.metodo_pago && v.metodo_pago !== "efectivo" && v.metodo_pago !== "transferencia" && (
+                              <span>{t("Método:")} {t(etiquetaMetodo(v.metodo_pago) || "Transferencia")}</span>
+                            )}
+                            {v.referencia_pago && (
+                              <span>{t("Referencia:")} <span className="font-mono text-surface-300">{v.referencia_pago}</span></span>
+                            )}
+                            {(v.comision_pago ?? 0) > 0.005 && (
+                              <span>{t("Comisión:")} ${fmt2(v.comision_pago)}</span>
+                            )}
+                            {(v.monto_moneda_extranjera ?? 0) > 0.005 && (
+                              <span>{t("Equivale a:")} ${fmt2(v.monto_moneda_extranjera)} {v.moneda_pago}</span>
+                            )}
                           </div>
                         )}
                         <div className="overflow-x-auto">
@@ -534,7 +561,11 @@ export default function HistorialVentas() {
                         <div className="flex items-center gap-2">
                           <span className="text-primary-500 font-semibold">{t("Venta #{id}", { id: v.id })}</span>
                           {v.modo_pago === "mixto" && (
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium">{t("Mixto")}</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium">
+                              {v.metodo_pago && v.metodo_pago !== "efectivo"
+                                ? t(etiquetaMetodo(v.metodo_pago) || "Mixto")
+                                : t("Mixto")}
+                            </span>
                           )}
                           {v.estado === "pendiente" && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-warning-500/20 text-warning-400 font-medium flex items-center gap-1"><Clock size={8} /> {t("Pendiente")}</span>
@@ -552,9 +583,25 @@ export default function HistorialVentas() {
                         </div>
                       </div>
                       {v.modo_pago === "mixto" && (
-                        <div className="text-xs text-surface-400 mb-2 flex gap-4">
-                          <span>{t("Transferencia: {monto} MN", { monto: `$${(v.monto_transferencia ?? 0).toFixed(2)}` })}</span>
-                          <span>{t("Efectivo: {monto} MN", { monto: `$${(v.monto_efectivo ?? 0).toFixed(2)}` })}</span>
+                        <div className="text-xs text-surface-400 mb-2 flex flex-wrap gap-x-4 gap-y-1">
+                          {(v.monto_transferencia ?? 0) > 0 && (
+                            <span>{t("Transferencia: {monto} MN", { monto: `$${(v.monto_transferencia ?? 0).toFixed(2)}` })}</span>
+                          )}
+                          {(v.monto_efectivo ?? 0) > 0 && (
+                            <span>{t("Efectivo: {monto} MN", { monto: `$${(v.monto_efectivo ?? 0).toFixed(2)}` })}</span>
+                          )}
+                          {v.metodo_pago && v.metodo_pago !== "efectivo" && v.metodo_pago !== "transferencia" && (
+                            <span>{t("Método:")} {t(etiquetaMetodo(v.metodo_pago) || "Transferencia")}</span>
+                          )}
+                          {v.referencia_pago && (
+                            <span>{t("Referencia:")} <span className="font-mono text-surface-300">{v.referencia_pago}</span></span>
+                          )}
+                          {(v.comision_pago ?? 0) > 0.005 && (
+                            <span>{t("Comisión:")} ${fmt2(v.comision_pago)}</span>
+                          )}
+                          {(v.monto_moneda_extranjera ?? 0) > 0.005 && (
+                            <span>{t("Equivale a:")} ${fmt2(v.monto_moneda_extranjera)} {v.moneda_pago}</span>
+                          )}
                         </div>
                       )}
                       <table className="w-full text-sm">
@@ -630,11 +677,23 @@ export default function HistorialVentas() {
                   {showSalePrint.modo_pago === "mixto" && (
                     <p className="text-warning-400 font-medium">{t("Pago mixto")}</p>
                   )}
+                  {showSalePrint.metodo_pago && showSalePrint.metodo_pago !== "efectivo" && (
+                    <p className="text-surface-300">{t("Método:")} {t(etiquetaMetodo(showSalePrint.metodo_pago) || "Transferencia")}</p>
+                  )}
                   {showSalePrint.monto_transferencia > 0 && (
                     <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(showSalePrint.monto_transferencia ?? 0).toFixed(2)}` })}</p>
                   )}
                   {showSalePrint.monto_efectivo > 0 && (
                     <p className="text-surface-400">{t("Efectivo: {monto} MN", { monto: `$${(showSalePrint.monto_efectivo ?? 0).toFixed(2)}` })}</p>
+                  )}
+                  {showSalePrint.referencia_pago && (
+                    <p className="text-surface-400">{t("Referencia:")} <span className="font-mono">{showSalePrint.referencia_pago}</span></p>
+                  )}
+                  {(showSalePrint.monto_moneda_extranjera ?? 0) > 0.005 && (
+                    <p className="text-surface-400">{t("Equivale a:")} ${fmt2(showSalePrint.monto_moneda_extranjera)} {showSalePrint.moneda_pago}</p>
+                  )}
+                  {(showSalePrint.comision_pago ?? 0) > 0.005 && (
+                    <p className="text-surface-400">{t("Comisión:")} ${fmt2(showSalePrint.comision_pago)}</p>
                   )}
                 </div>
               )}

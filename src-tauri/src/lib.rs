@@ -1,3 +1,4 @@
+mod applog;
 mod database;
 mod commands;
 mod fingerprint;
@@ -48,7 +49,14 @@ pub fn run() {
             // cuando no hay identificadores de hardware (Android y algunos
             // equipos Linux/contenedores). Se exporta antes de crear la BD.
             std::env::set_var("VENTABOX_DATA_DIR", &app_dir);
-            let db = Database::new(app_dir.clone())?;
+            let db = Database::new(app_dir.clone()).map_err(|e| {
+                applog::registrar_error(
+                    &app_dir,
+                    "APP",
+                    &format!("No se pudo inicializar la base de datos al arrancar: {}", e),
+                );
+                e
+            })?;
             // Snapshot del stock de tienda al inicio del día (Mi Caja >
             // Existencias del día). Idempotente: solo inserta si falta.
             db.with_transaction(commands::history::capturar_inicio_dia)?;
@@ -59,6 +67,8 @@ pub fn run() {
             app.manage(LanServerState::default());
             // Envío automático de ventas por WiFi (al conectar o por periodo).
             spawn_auto_envio(app.handle().clone());
+            // Respaldo automático periódico de la base de datos.
+            commands::backup::spawn_auto_backup(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -100,6 +110,8 @@ pub fn run() {
             commands::license::obtener_estado_licencia,
             commands::license::activar_licencia,
             commands::license::generar_licencia_demo,
+            commands::error_log::registrar_error_app,
+            commands::error_log::obtener_errores_recientes,
             commands::warehouses::listar_almacenes,
             commands::warehouses::crear_almacen,
             commands::warehouses::eliminar_almacen,
@@ -126,6 +138,10 @@ pub fn run() {
             commands::settings::set_ticket_logo,
             commands::settings::get_print_width,
             commands::settings::set_print_width,
+            commands::settings::obtener_config_pagos,
+            commands::settings::guardar_config_pagos,
+            commands::settings::obtener_config_moneda,
+            commands::settings::guardar_config_moneda,
             commands::pdf::exportar_pdf,
             commands::escpos::imprimir_ticket_escpos,
             commands::escpos::probar_impresora_escpos,
@@ -135,6 +151,21 @@ pub fn run() {
             commands::escpos::ble_listar_impresoras,
             commands::backup::crear_respaldo,
             commands::backup::restaurar_respaldo,
+            commands::backup::obtener_config_respaldo_auto,
+            commands::backup::guardar_config_respaldo_auto,
+            commands::backup::crear_respaldo_auto_ahora,
+            commands::backup::listar_respaldos_auto,
+            commands::backup::eliminar_respaldo_auto,
+            commands::backup::restaurar_respaldo_auto,
+            commands::clientes::listar_clientes,
+            commands::clientes::crear_cliente,
+            commands::clientes::editar_cliente,
+            commands::clientes::eliminar_cliente,
+            commands::caja::estado_caja,
+            commands::caja::abrir_caja,
+            commands::caja::registrar_movimiento_caja,
+            commands::caja::cerrar_caja,
+            commands::caja::listar_sesiones_caja,
             commands::waste::registrar_merma,
             commands::waste::listar_mermas,
             commands::import::importar_productos,

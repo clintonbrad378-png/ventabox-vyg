@@ -1,6 +1,7 @@
 import { Component, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n";
+import { registrarErrorApp } from "../utils/errorLog";
 
 function ErrorScreen({ error, onRetry }) {
   const { t } = useLang();
@@ -65,6 +66,14 @@ export default class ErrorBoundary extends Component {
 
   static getDerivedStateFromError(error) {
     return { error };
+  }
+
+  componentDidCatch(error, info) {
+    // Todo crash de página queda grabado en el registro de la app.
+    registrarErrorApp(
+      "react",
+      `${error?.message || String(error)}${info?.componentStack ? ` | ${info.componentStack}` : ""}`
+    );
   }
 
   render() {

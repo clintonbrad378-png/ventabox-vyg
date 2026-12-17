@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
   Warehouse, Settings, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
   DollarSign, Building2, ChevronDown, CreditCard, CalendarDays, LogOut,
-  Users, Truck, Wallet, X, Eye, EyeOff,
+  Users, Truck, Wallet, X, Eye, EyeOff, PanelLeftClose,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAuth } from "../context/AuthContext";
@@ -72,11 +72,12 @@ const gruposMenu = [
 ];
 
 // Sidebar de navegación.
-// Escritorio (lg+): columna fija de 256px, igual que siempre.
+// Escritorio (lg+): columna fija de 256px que puede ocultarse con el botón
+// del encabezado (o Ctrl+B); el estado se recuerda entre sesiones.
 // Móvil / tablet (< lg): panel lateral deslizante (drawer) con fondo oscuro
 // de bloqueo; se abre con el botón hamburguesa y se cierra al navegar,
 // pulsar el fondo o la X del encabezado.
-export default function Sidebar({ abierto = false, onCerrar }) {
+export default function Sidebar({ abierto = false, onCerrar, oculto = false, onOcultar }) {
   const { usuario, esGerente, puedeVer, cerrarSesion } = useAuth();
   const { t } = useLang();
   const navigate = useNavigate();
@@ -157,27 +158,39 @@ export default function Sidebar({ abierto = false, onCerrar }) {
       )}
       <aside
         className={`
-        fixed lg:static inset-y-0 left-0 z-40 w-64 h-screen flex flex-col border-r border-surface-700
+        fixed lg:static inset-y-0 left-0 z-40 w-64 h-screen flex-col border-r border-surface-700
         bg-surface-900 lg:bg-surface-900/50
         transition-transform duration-200 ease-out
-        ${abierto ? "translate-x-0" : "-translate-x-full"}
+        ${abierto ? "translate-x-0 flex" : "-translate-x-full flex"}
         lg:translate-x-0
+        ${oculto ? "lg:hidden" : "lg:flex"}
       `}
       >
         <div className="p-5 border-b border-surface-700">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
               <h1 className="text-xl font-bold text-surface-50 tracking-wide">VentaBox</h1>
               <p className="text-surface-500 text-xs mt-1 font-medium">{t("Sistema de Inventario")}</p>
             </div>
-            <button
-              type="button"
-              onClick={onCerrar}
-              aria-label={t("Cerrar menú")}
-              className="lg:hidden -mr-2 p-2 rounded-lg text-surface-400 hover:text-surface-100 hover:bg-surface-800 transition-colors"
-            >
-              <X size={20} />
-            </button>
+            <div className="flex items-center gap-1 flex-shrink-0">
+              <button
+                type="button"
+                onClick={onOcultar}
+                aria-label={t("Ocultar menú")}
+                title={`${t("Ocultar menú")} (Ctrl+B)`}
+                className="hidden lg:inline-flex -mr-2 p-2 rounded-lg text-surface-400 hover:text-surface-100 hover:bg-surface-800 transition-colors"
+              >
+                <PanelLeftClose size={20} />
+              </button>
+              <button
+                type="button"
+                onClick={onCerrar}
+                aria-label={t("Cerrar menú")}
+                className="lg:hidden -mr-2 p-2 rounded-lg text-surface-400 hover:text-surface-100 hover:bg-surface-800 transition-colors"
+              >
+                <X size={20} />
+              </button>
+            </div>
           </div>
           <div className="mt-3 flex items-center gap-2 flex-wrap">
             <Badge

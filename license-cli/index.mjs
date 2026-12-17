@@ -7,23 +7,57 @@ const command = process.argv[2];
 if (command === "generar-claves") {
   generarClaves();
 } else if (command === "generar") {
-  const args = {};
-  for (let i = 3; i < process.argv.length; i++) {
-    const m = process.argv[i].match(/^--(\w+)$/);
-    if (m) args[m[1]] = process.argv[++i];
+  const args = parsearArgumentos(process.argv.slice(3));
+  const dias = Number.parseInt(args.dias || "365", 10);
+  if (!args.cliente || !args.fingerprint || !args.salida || !Number.isInteger(dias) || dias <= 0) {
+    console.error("Faltan argumentos o --dias no es un entero positivo.");
+    console.error(
+      '  node index.mjs generar --cliente <nombre> --fingerprint <fp> [--dias 365] --salida <archivo>'
+    );
+    process.exit(1);
   }
-  generarLicencia(
-    args.cliente,
-    args.fingerprint,
-    parseInt(args.dias || "365"),
-    args.salida
-  );
+  generarLicencia(args.cliente, args.fingerprint, dias, args.salida);
 } else {
   console.log("Uso:");
   console.log("  node index.mjs generar-claves");
   console.log(
     '  node index.mjs generar --cliente <nombre> --fingerprint <fp> [--dias 365] --salida <archivo>'
   );
+}
+
+// Acepta "--clave valor" y "--clave=valor".
+function parsearArgumentos(argv) {
+  const args = {};
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    const conIgual = token.match(/^--(\w+)=(.*)$/);
+    if (conIgual) {
+      args[conIgual[1]] = conIgual[2];
+      continue;
+    }
+    const m = token.match(/^--(\w+)$/);
+    if (m && i + 1 < argv.length) {
+      args[m[1]] = argv[++i];
+    }
+  }
+  return args;
+}
+
+// Fecha AAAA-MM-DD en hora LOCAL. toISOString() es UTC: en zonas al oeste
+// de UTC, por la noche ya devuelve el día siguiente, y el validador de la
+// app compara contra la fecha local del cliente.
+function fmtFechaLocal(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const dia = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${dia}`;
+}
+
+// Días exactos entre dos fechas AAAA-MM-DD (en UTC para no arrastrar DST).
+function diasEntre(desdeYmd, hastaYmd) {
+  const [y1, m1, d1] = desdeYmd.split("-").map(Number);
+  const [y2, m2, d2] = hastaYmd.split("-").map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
 }
 
 function generarClaves() {
@@ -63,18 +97,25 @@ function generarLicencia(cliente, fingerprint, dias, salida) {
   });
 
   const hoy = new Date();
-  const expira = new Date(hoy);
-  expira.setDate(expira.getDate() + dias);
-
-  const fmt = (d) => d.toISOString().split("T")[0];
+  // Mediodía local del día destino: inmune a DST y a desfases de minutos.
+  const expira = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + dias, 12);
 
   const data = {
     cliente,
     fingerprint,
-    emitida: fmt(hoy),
-    expira: fmt(expira),
+    emitida: fmtFechaLocal(hoy),
+    expira: fmtFechaLocal(expira),
     features: ["inventario", "reportes"],
   };
+
+  // Guardia final: lo que queda escrito debe durar exactamente lo pedido.
+  // (Hubo licencias "anuales" de 4/15 días por un --dias equivocado.)
+  const duracion = diasEntre(data.emitida, data.expira);
+  if (duracion !== dias) {
+    throw new Error(
+      `Duración calculada ${duracion} días != solicitada ${dias}. No se genera la licencia.`
+    );
+  }
 
   const dataJson = JSON.stringify(data);
   const signature = crypto.sign(null, Buffer.from(dataJson), privateKey);
@@ -83,4 +124,7 @@ function generarLicencia(cliente, fingerprint, dias, salida) {
 
   fs.writeFileSync(salida, JSON.stringify(licencia, null, 2));
   console.log("Licencia generada:", salida);
+  console.log(`  cliente:   ${data.cliente}`);
+  console.log(`  emitida:   ${data.emitida}`);
+  console.log(`  expira:    ${data.expira} (${duracion} días)`);
 }

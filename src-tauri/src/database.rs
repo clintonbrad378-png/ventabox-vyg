@@ -2,9 +2,10 @@ use rusqlite::{Connection, OptionalExtension, Result};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use crate::applog;
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 31] = [
+const EXPECTED_TABLES: [&str; 35] = [
     "products",
     "store_inventory",
     "movements",
@@ -36,6 +37,10 @@ const EXPECTED_TABLES: [&str; 31] = [
     "wifi_puntos",
     "wifi_imports_negocio",
     "sync_tombstones",
+    "clientes",
+    "credit_payments",
+    "caja_sesiones",
+    "caja_movimientos",
 ];
 
 /// Se asegura de que `table` exista creándola si falta (para bases creadas
@@ -131,6 +136,10 @@ impl Database {
     pub fn new(app_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&app_dir).ok();
         let db_path = app_dir.join("ventaboxinventory.db");
+        // La licencia se migra siempre que falte en el directorio nuevo,
+        // aunque la BD nueva ya exista (antes quedaba atado a la migración
+        // de la BD y podía perderse en una actualización).
+        Self::migrar_licencia_legacy(&app_dir);
         Self::migrar_db_legacy(&app_dir, &db_path);
 
         let conn = Self::open_or_recreate(&db_path)?;
@@ -143,13 +152,61 @@ impl Database {
         Ok(db)
     }
 
+    /// Copia la licencia y los archivos de estado/demo/errores desde el
+    /// directorio del identifier anterior (`com.jrr.ventaboxinventary`)
+    /// siempre que falten en el directorio actual. Es independiente de la
+    /// migración de la BD: antes solo se copiaba si la BD venía de ese
+    /// directorio, y una actualización que ya había creado la BD nueva
+    /// dejaba al usuario sin su licencia activa.
+    /// Nunca sobrescribe un archivo ya presente en el directorio nuevo.
+    fn migrar_licencia_legacy(app_dir: &std::path::Path) {
+        let Some(old_dir) = app_dir
+            .parent()
+            .map(|p| p.join("com.jrr.ventaboxinventary"))
+        else {
+            return;
+        };
+        if old_dir == app_dir {
+            return;
+        }
+
+        for nombre in [
+            "licencia.lic",
+            ".license_state",
+            ".demo_usada",
+            "demo.json",
+            "errores.log",
+        ] {
+            let destino = app_dir.join(nombre);
+            if destino.exists() {
+                continue;
+            }
+            let origen = old_dir.join(nombre);
+            if !origen.exists() {
+                continue;
+            }
+            match std::fs::copy(&origen, &destino) {
+                Ok(_) => applog::registrar_info(
+                    app_dir,
+                    "APP",
+                    &format!("migrado {} desde el directorio del identifier anterior", nombre),
+                ),
+                Err(e) => applog::registrar_error(
+                    app_dir,
+                    "APP",
+                    &format!("no se pudo migrar {} desde {:?}: {}", nombre, origen, e),
+                ),
+            }
+        }
+    }
+
     /// Si existía la base de datos con el nombre anterior (`ventaboxinventary.db`),
     /// la copia a `ventaboxinventory.db` para no perder datos de instalaciones viejas.
     ///
     /// Busca en dos ubicaciones: el directorio actual (desarrollos locales) y el
     /// directorio del identifier anterior (`com.jrr.ventaboxinventary`, instalaciones
-    /// existentes). Al migrar también copia los archivos WAL/SHM asociados y, si la
-    /// base venía del directorio anterior, la licencia activa para no invalidarla.
+    /// existentes). Al migrar también copia los archivos WAL/SHM asociados y los
+    /// archivos de licencia/estado (ver `migrar_licencia_legacy`).
     fn migrar_db_legacy(app_dir: &std::path::Path, db_path: &std::path::Path) {
         if db_path.exists() {
             return;
@@ -170,6 +227,11 @@ impl Database {
 
         if let Err(e) = std::fs::copy(&src, db_path) {
             eprintln!("No se pudo migrar la base de datos anterior: {}", e);
+            applog::registrar_error(
+                app_dir,
+                "APP",
+                &format!("no se pudo migrar la base de datos anterior desde {:?}: {}", src, e),
+            );
             return;
         }
 
@@ -181,17 +243,9 @@ impl Database {
             }
         }
 
-        let viene_del_dir_anterior = app_dir.parent().map(|p| p.join(&legacy_dir)) == src.parent().map(|p| p.to_path_buf());
-        if viene_del_dir_anterior {
-            if let Some(old_dir) = src.parent() {
-                for nombre in ["licencia.lic", ".license_state"] {
-                    let destino = app_dir.join(nombre);
-                    if !destino.exists() {
-                        std::fs::copy(old_dir.join(nombre), &destino).ok();
-                    }
-                }
-            }
-        }
+        // La licencia/estado se migra también desde aquí (idempotente:
+        // nunca sobrescribe lo que ya esté en el directorio nuevo).
+        Self::migrar_licencia_legacy(app_dir);
     }
 
     fn open_or_recreate(db_path: &std::path::Path) -> Result<Connection> {
@@ -996,6 +1050,91 @@ impl Database {
         // Costo promedio móvil guardado en cada observación (bases antiguas).
         asegurar_columna(&conn, "price_history", "costo_promedio", "costo_promedio REAL");
         asegurar_columna(&conn, "price_history", "stock_antes", "stock_antes REAL");
+
+        // Clientes, abonos parciales y arqueo de caja (v35).
+        asegurar_tabla(
+            &conn,
+            "clientes",
+            "CREATE TABLE clientes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                telefono TEXT NOT NULL DEFAULT '',
+                direccion TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                limite_credito REAL NOT NULL DEFAULT 0,
+                activo INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_clientes_nombre ON clientes(nombre COLLATE NOCASE);",
+        );
+        asegurar_tabla(
+            &conn,
+            "credit_payments",
+            "CREATE TABLE credit_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+                cliente_id INTEGER,
+                dependiente TEXT NOT NULL DEFAULT '',
+                monto REAL NOT NULL,
+                modo_pago TEXT NOT NULL DEFAULT 'efectivo',
+                monto_efectivo REAL NOT NULL DEFAULT 0,
+                monto_transferencia REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_credit_payments_sale ON credit_payments(sale_id);
+            CREATE INDEX IF NOT EXISTS idx_credit_payments_fecha ON credit_payments(created_at);",
+        );
+        asegurar_tabla(
+            &conn,
+            "caja_sesiones",
+            "CREATE TABLE caja_sesiones (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usuario TEXT NOT NULL DEFAULT '',
+                fondo_inicial REAL NOT NULL DEFAULT 0,
+                estado TEXT NOT NULL DEFAULT 'abierta',
+                abierta_at TEXT NOT NULL,
+                cerrada_at TEXT,
+                efectivo_esperado REAL,
+                efectivo_contado REAL,
+                diferencia REAL,
+                notas TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_caja_sesiones_estado ON caja_sesiones(estado);",
+        );
+        asegurar_tabla(
+            &conn,
+            "caja_movimientos",
+            "CREATE TABLE caja_movimientos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sesion_id INTEGER NOT NULL REFERENCES caja_sesiones(id) ON DELETE CASCADE,
+                tipo TEXT NOT NULL,
+                monto REAL NOT NULL,
+                descripcion TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_caja_movimientos_sesion ON caja_movimientos(sesion_id);",
+        );
+        asegurar_columna(&conn, "sales", "cliente_id", "cliente_id INTEGER");
+        asegurar_columna(&conn, "sales", "monto_pagado", "monto_pagado REAL NOT NULL DEFAULT 0");
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_sales_cliente ON sales(cliente_id);")?;
+
+        // Métodos de pago cubanos, referencia/comisión y multimoneda (v36).
+        for (columna, ddl) in [
+            ("metodo_pago", "metodo_pago TEXT NOT NULL DEFAULT ''"),
+            ("referencia_pago", "referencia_pago TEXT NOT NULL DEFAULT ''"),
+            ("comision_pago", "comision_pago REAL NOT NULL DEFAULT 0"),
+            ("moneda_pago", "moneda_pago TEXT NOT NULL DEFAULT ''"),
+            ("tasa_cambio", "tasa_cambio REAL NOT NULL DEFAULT 0"),
+            ("monto_moneda_extranjera", "monto_moneda_extranjera REAL NOT NULL DEFAULT 0"),
+        ] {
+            asegurar_columna(&conn, "sales", columna, ddl);
+            asegurar_columna(&conn, "credit_payments", columna, ddl);
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_sales_metodo_pago ON sales(metodo_pago);
+             CREATE INDEX IF NOT EXISTS idx_credit_payments_metodo ON credit_payments(metodo_pago);",
+        )?;
         Ok(())
     }
 
@@ -1419,7 +1558,35 @@ impl Database {
             }
         }
 
-Ok(())
+        // Clientes, abonos parciales y caja (v35).
+        // Las tablas/columnas ya se aseguran en `initialize`; aquí solo se
+        // crean índices y se marca la versión del esquema.
+        if current_version < 35 {
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_credit_payments_sale ON credit_payments(sale_id);
+                     CREATE INDEX IF NOT EXISTS idx_credit_payments_fecha ON credit_payments(created_at);
+                     CREATE INDEX IF NOT EXISTS idx_caja_movimientos_sesion ON caja_movimientos(sesion_id);
+                     CREATE INDEX IF NOT EXISTS idx_sales_cliente ON sales(cliente_id);",
+                )?;
+                registrar_migracion(c, 35)
+            })?;
+        }
+
+        // Métodos de pago cubanos, referencia/comisión y multimoneda (v36).
+        // Las columnas ya se aseguran en `initialize`; aquí solo se crean
+        // índices y se marca la versión del esquema.
+        if current_version < 36 {
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_sales_metodo_pago ON sales(metodo_pago);
+                     CREATE INDEX IF NOT EXISTS idx_credit_payments_metodo ON credit_payments(metodo_pago);",
+                )?;
+                registrar_migracion(c, 36)
+            })?;
+        }
+
+        Ok(())
     }
 
     /// Ejecuta `f` dentro de una transacción IMMEDIATE.
@@ -1460,6 +1627,37 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn esquema_v36_tiene_columnas_de_metodos_pago_y_moneda() {
+        let dir = temp_dir("v36");
+        let db = Database::new(dir.clone()).unwrap();
+        let conn = db.conn.lock().unwrap();
+        for tabla in ["sales", "credit_payments"] {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({tabla})")).unwrap();
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .filter_map(|r| r.ok())
+                .collect();
+            for col in [
+                "metodo_pago",
+                "referencia_pago",
+                "comision_pago",
+                "moneda_pago",
+                "tasa_cambio",
+                "monto_moneda_extranjera",
+            ] {
+                assert!(cols.contains(&col.to_string()), "falta {tabla}.{col}");
+            }
+        }
+        let version: i64 = conn
+            .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 36);
+        drop(conn);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1519,13 +1717,38 @@ mod tests {
     #[test]
     fn no_migra_si_ya_existe_la_db_nueva() {
         let dir = temp_dir("existente");
-        fs::write(dir.join("ventaboxinventory.db"), b"nueva").unwrap();
         fs::write(dir.join("ventaboxinventary.db"), b"vieja").unwrap();
+        fs::write(dir.join("ventaboxinventory.db"), b"nueva").unwrap();
 
         let nuevo = dir.join("ventaboxinventory.db");
         Database::migrar_db_legacy(&dir, &nuevo);
 
         assert_eq!(fs::read(&nuevo).unwrap(), b"nueva");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migra_licencia_legacy_aunque_ya_exista_la_db_nueva() {
+        // Este es el hueco anterior: la build nueva ya había creado su BD,
+        // `migrar_db_legacy` retornaba y la licencia nunca se copiaba.
+        let raiz = temp_dir("lic_solo");
+        let antiguo = raiz.join("com.jrr.ventaboxinventary");
+        fs::create_dir_all(&antiguo).unwrap();
+        fs::write(antiguo.join("licencia.lic"), b"licencia antigua").unwrap();
+        fs::write(antiguo.join(".license_state"), b"estado").unwrap();
+        fs::write(antiguo.join(".demo_usada"), b"demo").unwrap();
+
+        let nuevo_dir = raiz.join("com.jrr.ventaboxinventory");
+        fs::create_dir_all(&nuevo_dir).unwrap();
+        fs::write(nuevo_dir.join("ventaboxinventory.db"), b"db nueva").unwrap();
+        fs::write(nuevo_dir.join(".license_state"), b"estado nuevo").unwrap();
+
+        Database::migrar_licencia_legacy(&nuevo_dir);
+
+        assert_eq!(fs::read(nuevo_dir.join("licencia.lic")).unwrap(), b"licencia antigua");
+        assert_eq!(fs::read(nuevo_dir.join(".demo_usada")).unwrap(), b"demo");
+        // Lo ya presente en el directorio nuevo nunca se sobrescribe.
+        assert_eq!(fs::read(nuevo_dir.join(".license_state")).unwrap(), b"estado nuevo");
+        fs::remove_dir_all(&raiz).ok();
     }
 }

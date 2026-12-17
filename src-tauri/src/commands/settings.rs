@@ -1,6 +1,7 @@
 use sha2::{Sha256, Digest};
 use bcrypt::{hash, verify, DEFAULT_COST};
 use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::database::Database;
 
@@ -232,4 +233,222 @@ pub fn set_print_width(db: State<Database>, width: i64) -> Result<(), String> {
     }
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     set_config_str(&conn, "print_width", &width.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Métodos de pago (comisiones) y multimoneda / tasa de cambio
+// ---------------------------------------------------------------------------
+
+fn get_config_f64(conn: &rusqlite::Connection, key: &str, default: f64) -> Result<f64, String> {
+    Ok(get_config_str(conn, key)?
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(default))
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ConfigPagos {
+    #[serde(default)]
+    pub comision_transferencia: f64,
+    #[serde(default)]
+    pub comision_transfermovil: f64,
+    #[serde(default)]
+    pub comision_enzona: f64,
+    #[serde(default)]
+    pub comision_mlc: f64,
+    #[serde(default)]
+    pub comision_zelle: f64,
+}
+
+impl Default for ConfigPagos {
+    fn default() -> Self {
+        Self {
+            comision_transferencia: 0.0,
+            comision_transfermovil: 0.0,
+            comision_enzona: 0.0,
+            comision_mlc: 0.0,
+            comision_zelle: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ConfigMoneda {
+    #[serde(default = "moneda_base_default")]
+    pub moneda_base: String,
+    #[serde(default)]
+    pub tasa_usd: f64,
+    #[serde(default)]
+    pub tasa_mlc: f64,
+    #[serde(default)]
+    pub tasa_eur: f64,
+}
+
+fn moneda_base_default() -> String {
+    "CUP".to_string()
+}
+
+impl Default for ConfigMoneda {
+    fn default() -> Self {
+        Self {
+            moneda_base: moneda_base_default(),
+            tasa_usd: 0.0,
+            tasa_mlc: 0.0,
+            tasa_eur: 0.0,
+        }
+    }
+}
+
+pub(crate) fn leer_config_pagos(conn: &rusqlite::Connection) -> Result<ConfigPagos, String> {
+    Ok(ConfigPagos {
+        comision_transferencia: get_config_f64(conn, "comision_transferencia", 0.0)?,
+        comision_transfermovil: get_config_f64(conn, "comision_transfermovil", 0.0)?,
+        comision_enzona: get_config_f64(conn, "comision_enzona", 0.0)?,
+        comision_mlc: get_config_f64(conn, "comision_mlc", 0.0)?,
+        comision_zelle: get_config_f64(conn, "comision_zelle", 0.0)?,
+    })
+}
+
+pub(crate) fn leer_config_moneda(conn: &rusqlite::Connection) -> Result<ConfigMoneda, String> {
+    let base = get_config_str(conn, "moneda_base")?
+        .map(|v| v.trim().to_uppercase())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(moneda_base_default);
+    Ok(ConfigMoneda {
+        moneda_base: base,
+        tasa_usd: get_config_f64(conn, "tasa_usd", 0.0)?,
+        tasa_mlc: get_config_f64(conn, "tasa_mlc", 0.0)?,
+        tasa_eur: get_config_f64(conn, "tasa_eur", 0.0)?,
+    })
+}
+
+pub(crate) fn comision_metodo(config: &ConfigPagos, metodo: &str) -> f64 {
+    match metodo {
+        "transferencia" => config.comision_transferencia,
+        "transfermovil" => config.comision_transfermovil,
+        "enzona" => config.comision_enzona,
+        "mlc" => config.comision_mlc,
+        "zelle" => config.comision_zelle,
+        _ => 0.0,
+    }
+}
+
+pub(crate) fn tasa_para_moneda(config: &ConfigMoneda, moneda: &str) -> f64 {
+    if moneda.eq_ignore_ascii_case(&config.moneda_base) {
+        return 1.0;
+    }
+    match moneda.to_uppercase().as_str() {
+        "USD" => config.tasa_usd,
+        "MLC" => config.tasa_mlc,
+        "EUR" => config.tasa_eur,
+        _ => 0.0,
+    }
+}
+
+fn validar_comision(nombre: &str, valor: f64) -> Result<f64, String> {
+    if !valor.is_finite() || valor < 0.0 || valor > 100.0 {
+        return Err(format!("La comisión de {} debe estar entre 0 y 100", nombre));
+    }
+    Ok((valor * 100.0).round() / 100.0)
+}
+
+fn validar_tasa(nombre: &str, valor: f64) -> Result<f64, String> {
+    if !valor.is_finite() || valor < 0.0 || valor > 1_000_000_000.0 {
+        return Err(format!("La tasa de {} no es válida", nombre));
+    }
+    Ok((valor * 1_000_000.0).round() / 1_000_000.0)
+}
+
+#[tauri::command]
+pub fn obtener_config_pagos(db: State<Database>) -> Result<ConfigPagos, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    leer_config_pagos(&conn)
+}
+
+#[tauri::command]
+pub fn guardar_config_pagos(db: State<Database>, config: ConfigPagos) -> Result<ConfigPagos, String> {
+    db.licencia.validar()?;
+    let config = ConfigPagos {
+        comision_transferencia: validar_comision("transferencia", config.comision_transferencia)?,
+        comision_transfermovil: validar_comision("Transfermóvil", config.comision_transfermovil)?,
+        comision_enzona: validar_comision("EnZona", config.comision_enzona)?,
+        comision_mlc: validar_comision("MLC", config.comision_mlc)?,
+        comision_zelle: validar_comision("Zelle", config.comision_zelle)?,
+    };
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    set_config_str(&conn, "comision_transferencia", &config.comision_transferencia.to_string())?;
+    set_config_str(&conn, "comision_transfermovil", &config.comision_transfermovil.to_string())?;
+    set_config_str(&conn, "comision_enzona", &config.comision_enzona.to_string())?;
+    set_config_str(&conn, "comision_mlc", &config.comision_mlc.to_string())?;
+    set_config_str(&conn, "comision_zelle", &config.comision_zelle.to_string())?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn obtener_config_moneda(db: State<Database>) -> Result<ConfigMoneda, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    leer_config_moneda(&conn)
+}
+
+#[tauri::command]
+pub fn guardar_config_moneda(db: State<Database>, config: ConfigMoneda) -> Result<ConfigMoneda, String> {
+    db.licencia.validar()?;
+    let base = config.moneda_base.trim().to_uppercase();
+    if !["CUP", "USD", "MLC", "EUR"].contains(&base.as_str()) {
+        return Err("La moneda base debe ser CUP, USD, MLC o EUR".to_string());
+    }
+    let config = ConfigMoneda {
+        moneda_base: base,
+        tasa_usd: validar_tasa("USD", config.tasa_usd)?,
+        tasa_mlc: validar_tasa("MLC", config.tasa_mlc)?,
+        tasa_eur: validar_tasa("EUR", config.tasa_eur)?,
+    };
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    set_config_str(&conn, "moneda_base", &config.moneda_base)?;
+    set_config_str(&conn, "tasa_usd", &config.tasa_usd.to_string())?;
+    set_config_str(&conn, "tasa_mlc", &config.tasa_mlc.to_string())?;
+    set_config_str(&conn, "tasa_eur", &config.tasa_eur.to_string())?;
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valida_y_redondea_comisiones_y_tasas() {
+        assert_eq!(validar_comision("x", 2.555).unwrap(), 2.56);
+        assert!(validar_comision("x", -0.1).is_err());
+        assert!(validar_comision("x", 100.1).is_err());
+        assert!(validar_comision("x", f64::NAN).is_err());
+        assert_eq!(validar_tasa("USD", 400.1234567).unwrap(), 400.123457);
+        assert!(validar_tasa("USD", -1.0).is_err());
+        assert!(validar_tasa("USD", f64::INFINITY).is_err());
+    }
+
+    #[test]
+    fn resuelve_comision_y_tasa_por_metodo_y_moneda() {
+        let pagos = ConfigPagos {
+            comision_transferencia: 1.0,
+            comision_transfermovil: 2.0,
+            comision_enzona: 3.0,
+            comision_mlc: 4.0,
+            comision_zelle: 5.0,
+        };
+        assert_eq!(comision_metodo(&pagos, "transfermovil"), 2.0);
+        assert_eq!(comision_metodo(&pagos, "zelle"), 5.0);
+        assert_eq!(comision_metodo(&pagos, "otro"), 0.0);
+
+        let moneda = ConfigMoneda {
+            moneda_base: "CUP".to_string(),
+            tasa_usd: 400.0,
+            tasa_mlc: 250.0,
+            tasa_eur: 450.0,
+        };
+        assert_eq!(tasa_para_moneda(&moneda, "CUP"), 1.0);
+        assert_eq!(tasa_para_moneda(&moneda, "usd"), 400.0);
+        assert_eq!(tasa_para_moneda(&moneda, "MLC"), 250.0);
+        assert_eq!(tasa_para_moneda(&moneda, "EUR"), 450.0);
+        assert_eq!(tasa_para_moneda(&moneda, "USD"), 400.0);
+    }
 }

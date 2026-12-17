@@ -30,10 +30,11 @@ import { Button, Input, Badge } from "./components/ui";
 import ErrorBoundary from "./components/ErrorBoundary";
 import LanguageSwitcher from "./components/LanguageSwitcher";
 import { useLang } from "./i18n";
-import { Menu } from "lucide-react";
+import { Menu, PanelLeftOpen } from "lucide-react";
 import { Lock, UserRound, ArrowLeft, ShieldAlert } from "lucide-react";
 import { toggleFullscreen } from "./hooks/useKeyboardShortcuts";
 import { applyPrintWidth } from "./utils/print";
+import { registrarErrorApp } from "./utils/errorLog";
 
 // Tabla central de rutas: cada ruta exige la sección indicada.
 // Debe mantenerse sincronizada con el catálogo de `src/utils/permisos.js`.
@@ -218,10 +219,32 @@ function SinAcceso() {
 
 function AppContent() {
   const { autenticado, loading, puedeVer } = useAuth();
+  const { t } = useLang();
   // En móvil/tablet el sidebar es un drawer: custodiamos su apertura aquí.
   const [menuAbierto, setMenuAbierto] = useState(false);
+  // En escritorio el sidebar se puede ocultar/mostrar y se recuerda la preferencia.
+  const [sidebarOculto, setSidebarOculto] = useState(() => {
+    try { return localStorage.getItem("ventabox_sidebar_oculto") === "1"; } catch { return false; }
+  });
+
+  const cambiarSidebar = (ocultar) => {
+    setSidebarOculto(ocultar);
+    if (ocultar) setMenuAbierto(false);
+    try { localStorage.setItem("ventabox_sidebar_oculto", ocultar ? "1" : "0"); } catch {}
+  };
 
   useKeyboardShortcuts({});
+
+  useEffect(() => {
+    function onKeyDown(e) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        cambiarSidebar(!sidebarOculto);
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [sidebarOculto]);
 
   if (loading) {
     return (
@@ -244,18 +267,34 @@ function AppContent() {
 
   return (
     <div className="flex h-screen bg-surface-950 text-surface-50">
-      <Sidebar abierto={menuAbierto} onCerrar={() => setMenuAbierto(false)} />
-      <main className="flex-1 min-w-0 overflow-auto p-4 pt-14 md:p-5 lg:p-6 lg:pt-6">
-        {/* Botón hamburguesa: solo visible en móvil y tablet (< lg). En
-            escritorio el sidebar es fijo y no hace falta. */}
+      <Sidebar
+        abierto={menuAbierto}
+        onCerrar={() => setMenuAbierto(false)}
+        oculto={sidebarOculto}
+        onOcultar={() => cambiarSidebar(true)}
+      />
+      <main className={`flex-1 min-w-0 overflow-auto p-4 pt-14 md:p-5 lg:p-6 lg:pt-6 ${sidebarOculto ? "lg:pl-16" : ""}`}>
+        {/* Botón hamburguesa: solo visible en móvil y tablet (< lg). */}
         <button
           type="button"
           onClick={() => setMenuAbierto(true)}
-          aria-label="Abrir menú"
+          aria-label={t("Abrir menú")}
           className="lg:hidden fixed top-3 left-3 z-30 inline-flex items-center justify-center w-10 h-10 rounded-xl bg-surface-900 border border-surface-700 text-surface-200 shadow-md active:bg-surface-800 transition-colors"
         >
           <Menu size={20} />
         </button>
+        {/* En escritorio, cuando el sidebar está oculto, botón para mostrarlo. */}
+        {sidebarOculto && (
+          <button
+            type="button"
+            onClick={() => cambiarSidebar(false)}
+            aria-label={t("Mostrar menú")}
+            title={`${t("Mostrar menú")} (Ctrl+B)`}
+            className="hidden lg:inline-flex fixed top-3 left-3 z-30 items-center justify-center w-10 h-10 rounded-xl bg-surface-900 border border-surface-700 text-surface-200 shadow-md hover:bg-surface-800 hover:text-surface-50 transition-colors"
+          >
+            <PanelLeftOpen size={20} />
+          </button>
+        )}
         <Routes>
           <Route path="/" element={inicio} />
           {permitidas.map((r) => (
@@ -282,9 +321,17 @@ function App() {
     try {
       const estado = await invoke("obtener_estado_licencia");
       setLicenciaValida(estado.activa);
-      if (estado.activa) setErrorLicencia(null);
+      if (estado.activa) {
+        setErrorLicencia(null);
+      } else if (estado.error) {
+        // Antes este motivo se descartaba y cualquier rechazo (fingerprint,
+        // reloj retrocedido, expirada…) se veía como una pantalla de
+        // activación sin explicación.
+        setErrorLicencia(estado.error);
+      }
     } catch (e) {
       console.error("Error al verificar licencia:", e);
+      registrarErrorApp("licencia", String(e));
       setLicenciaValida(false);
       setErrorLicencia(t("Error al verificar licencia: {err}", { err: String(e) }));
     }
@@ -341,7 +388,9 @@ function App() {
 
   return (
     <AuthProvider>
-      <AppContent />
+      <ErrorBoundary>
+        <AppContent />
+      </ErrorBoundary>
     </AuthProvider>
   );
 }

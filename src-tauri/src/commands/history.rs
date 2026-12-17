@@ -23,6 +23,12 @@ pub struct SaleSummary {
     pub estado: String,
     pub cliente: String,
     pub items: Vec<SaleItemDetail>,
+    pub metodo_pago: String,
+    pub referencia_pago: String,
+    pub comision_pago: f64,
+    pub moneda_pago: String,
+    pub tasa_cambio: f64,
+    pub monto_moneda_extranjera: f64,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -63,13 +69,19 @@ pub fn listar_resumen_dias(db: State<Database>) -> Result<Vec<DaySummary>, Strin
 pub fn listar_ventas_del_dia(db: State<Database>, fecha: String) -> Result<Vec<SaleSummary>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT id, total, COALESCE(dependiente, ''), created_at, modo_pago, monto_transferencia, monto_efectivo, COALESCE(estado, 'completada'), COALESCE(cliente, '') FROM sales WHERE DATE(created_at) = ?1 ORDER BY created_at DESC"
+        "SELECT id, total, COALESCE(dependiente, ''), created_at, modo_pago, monto_transferencia, monto_efectivo,
+                COALESCE(estado, 'completada'), COALESCE(cliente, ''),
+                COALESCE(metodo_pago, ''), COALESCE(referencia_pago, ''), COALESCE(comision_pago, 0),
+                COALESCE(moneda_pago, ''), COALESCE(tasa_cambio, 0), COALESCE(monto_moneda_extranjera, 0)
+         FROM sales WHERE DATE(created_at) = ?1 ORDER BY created_at DESC"
     ).map_err(|e| e.to_string())?;
 
     struct SaleRow {
         id: i64, total: f64, dependiente: String, created_at: String,
         modo_pago: Option<String>, monto_transferencia: Option<f64>, monto_efectivo: Option<f64>,
         estado: String, cliente: String,
+        metodo_pago: String, referencia_pago: String, comision_pago: f64,
+        moneda_pago: String, tasa_cambio: f64, monto_moneda_extranjera: f64,
     }
 
     let sales: Vec<SaleRow> = stmt.query_map(
@@ -78,13 +90,16 @@ pub fn listar_ventas_del_dia(db: State<Database>, fecha: String) -> Result<Vec<S
             id: row.get(0)?, total: row.get(1)?, dependiente: row.get(2)?, created_at: row.get(3)?,
             modo_pago: row.get(4)?, monto_transferencia: row.get(5)?, monto_efectivo: row.get(6)?,
             estado: row.get(7)?, cliente: row.get(8)?,
+            metodo_pago: row.get(9)?, referencia_pago: row.get(10)?, comision_pago: row.get(11)?,
+            moneda_pago: row.get(12)?, tasa_cambio: row.get(13)?, monto_moneda_extranjera: row.get(14)?,
         }),
     ).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
     .collect();
 
     let mut result = Vec::new();
-    for SaleRow { id, total, dependiente, created_at, modo_pago, monto_transferencia, monto_efectivo, estado, cliente } in sales {
+    for SaleRow { id, total, dependiente, created_at, modo_pago, monto_transferencia, monto_efectivo, estado, cliente,
+        metodo_pago, referencia_pago, comision_pago, moneda_pago, tasa_cambio, monto_moneda_extranjera } in sales {
         let mut stmt2 = conn.prepare(
             "SELECT si.id, si.product_id, p.nombre, si.cantidad, si.precio_unitario, si.subtotal,
                     COALESCE(si.precio_costo, 0), COALESCE(si.ganancia, 0)
@@ -108,7 +123,10 @@ pub fn listar_ventas_del_dia(db: State<Database>, fecha: String) -> Result<Vec<S
         .filter_map(|r| r.ok())
         .collect();
 
-        result.push(SaleSummary { id, total, dependiente, created_at, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, items });
+        result.push(SaleSummary {
+            id, total, dependiente, created_at, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, items,
+            metodo_pago, referencia_pago, comision_pago, moneda_pago, tasa_cambio, monto_moneda_extranjera,
+        });
     }
 
     Ok(result)
@@ -241,6 +259,11 @@ pub struct CajaVenta {
     pub monto_transferencia: f64,
     pub total: f64,
     pub estado: String,
+    /// La venta tiene abonos registrados en `credit_payments` (su cobro real
+    /// se contabiliza por pagos, no por los montos de la venta).
+    pub tiene_pagos: bool,
+    pub metodo_pago: String,
+    pub referencia_pago: String,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -296,7 +319,9 @@ pub fn resumen_caja(
     let sql_ventas = format!(
         "SELECT s.id, s.total, COALESCE(s.dependiente, ''), s.created_at,
                 COALESCE(s.modo_pago, 'efectivo'), COALESCE(s.monto_transferencia, 0),
-                COALESCE(s.monto_efectivo, 0), COALESCE(s.estado, 'completada'), COALESCE(s.cliente, '')
+                COALESCE(s.monto_efectivo, 0), COALESCE(s.estado, 'completada'), COALESCE(s.cliente, ''),
+                EXISTS(SELECT 1 FROM credit_payments cp WHERE cp.sale_id = s.id),
+                COALESCE(s.metodo_pago, ''), COALESCE(s.referencia_pago, '')
          FROM sales s
          WHERE DATE(s.created_at) = ?1 AND COALESCE(s.estado, 'completada') IN ('completada', 'pendiente')
          {} ORDER BY s.created_at DESC",
@@ -315,6 +340,9 @@ pub fn resumen_caja(
                 monto_efectivo: row.get(6)?,
                 estado: row.get(7)?,
                 cliente: row.get(8)?,
+                tiene_pagos: row.get(9)?,
+                metodo_pago: row.get(10)?,
+                referencia_pago: row.get(11)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -328,6 +356,13 @@ pub fn resumen_caja(
     let mut num_ventas: i64 = 0;
     for v in &ventas {
         if v.estado == "completada" {
+            total_vendido += v.total;
+            num_ventas += 1;
+            // Las ventas con abonos en credit_payments se contabilizan por
+            // cada pago (abajo), no por los montos guardados en la venta.
+            if v.tiene_pagos {
+                continue;
+            }
             // Ventas antiguas pueden tener ambos montos en 0 aunque estén
             // completadas; se usa el total según el modo para no perder caja.
             if v.monto_efectivo + v.monto_transferencia <= 0.005 {
@@ -340,29 +375,43 @@ pub fn resumen_caja(
                 total_efectivo += v.monto_efectivo;
                 total_transferencia += v.monto_transferencia;
             }
-            total_vendido += v.total;
-            num_ventas += 1;
         }
     }
 
-    // Cobros del día de créditos de días anteriores (dinero que también entró
-    // a caja hoy). Se detectan por el movement 'credit_payment' del día.
+    // Abonos de crédito cobrados hoy (nuevo esquema con credit_payments):
+    // incluye tanto abonos parciales como cobros totales, del día o de
+    // ventas anteriores.
+    let (cobro_ef, cobro_tr): (f64, f64) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(cp.monto_efectivo), 0), COALESCE(SUM(cp.monto_transferencia), 0)
+             FROM credit_payments cp
+             WHERE DATE(cp.created_at) = ?1 AND (?2 IS NULL OR COALESCE(cp.dependiente,'') = ?2)",
+            rusqlite::params![fecha, filtro],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    total_efectivo += cobro_ef;
+    total_transferencia += cobro_tr;
+
+    // Compatibilidad: cobros de créditos anteriores a esta versión (sin
+    // fila en credit_payments) que dejaron movement 'credit_payment' hoy.
     let sql_cobros = format!(
         "SELECT COALESCE(SUM(s.monto_efectivo), 0), COALESCE(SUM(s.monto_transferencia), 0)
          FROM sales s
          WHERE s.estado = 'completada' AND DATE(s.created_at) < ?1
+           AND NOT EXISTS (SELECT 1 FROM credit_payments cp WHERE cp.sale_id = s.id)
            AND EXISTS (SELECT 1 FROM movements m WHERE m.tipo = 'credit_payment'
                        AND m.referencia_id = s.id AND DATE(m.created_at) = ?1)
          {}",
         filtro_sql
     );
-    let (cobro_ef, cobro_tr): (f64, f64) = conn
+    let (cobro_ef_legacy, cobro_tr_legacy): (f64, f64) = conn
         .query_row(&sql_cobros, rusqlite::params![fecha, filtro], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .map_err(|e| e.to_string())?;
-    total_efectivo += cobro_ef;
-    total_transferencia += cobro_tr;
+    total_efectivo += cobro_ef_legacy;
+    total_transferencia += cobro_tr_legacy;
     let total_recaudado = r2(total_efectivo + total_transferencia);
     total_efectivo = r2(total_efectivo);
     total_transferencia = r2(total_transferencia);
@@ -382,9 +431,10 @@ pub fn resumen_caja(
                 COUNT(*)
          FROM sales s
          WHERE DATE(s.created_at) = ?1 AND COALESCE(s.estado, 'completada') = 'completada'
+           AND NOT EXISTS (SELECT 1 FROM credit_payments cp WHERE cp.sale_id = s.id)
          GROUP BY COALESCE(s.dependiente, '') ORDER BY 1";
     let mut stmt = conn.prepare(sql_dep).map_err(|e| e.to_string())?;
-    let por_dependiente: Vec<CajaPorDependiente> = stmt
+    let mut por_dependiente: Vec<CajaPorDependiente> = stmt
         .query_map(rusqlite::params![fecha], |row| {
             let ef: f64 = row.get(1)?;
             let tr: f64 = row.get(2)?;
@@ -399,6 +449,46 @@ pub fn resumen_caja(
         .map_err(|e| e.to_string())?
         .filter_map(|r| r.ok())
         .collect();
+
+    // Los cobros de crédito del día se suman por dependiente (el abono pudo
+    // hacerlo otra persona distinta a quien vendió). Así el desglose por
+    // persona sigue cuadrando con el total recaudado.
+    {
+        let mut stmt_pay = conn
+            .prepare(
+                "SELECT COALESCE(dependiente, ''), COALESCE(SUM(monto_efectivo), 0),
+                        COALESCE(SUM(monto_transferencia), 0)
+                 FROM credit_payments WHERE DATE(created_at) = ?1
+                 GROUP BY COALESCE(dependiente, '')",
+            )
+            .map_err(|e| e.to_string())?;
+        let cobros: Vec<(String, f64, f64)> = stmt_pay
+            .query_map(rusqlite::params![fecha], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| r.ok())
+            .collect();
+        for (dep, ef, tr) in cobros {
+            if let Some(item) = por_dependiente
+                .iter_mut()
+                .find(|d| d.dependiente == dep)
+            {
+                item.efectivo = r2(item.efectivo + ef);
+                item.transferencia = r2(item.transferencia + tr);
+                item.total = r2(item.efectivo + item.transferencia);
+            } else if ef.abs() > 0.005 || tr.abs() > 0.005 {
+                por_dependiente.push(CajaPorDependiente {
+                    dependiente: dep,
+                    efectivo: r2(ef),
+                    transferencia: r2(tr),
+                    total: r2(ef + tr),
+                    num_ventas: 0,
+                });
+            }
+        }
+        por_dependiente.sort_by(|a, b| a.dependiente.cmp(&b.dependiente));
+    }
 
     // Productos vendidos del día (completadas + pendientes: ambas son salida).
     let sql_prod = format!(
@@ -430,8 +520,9 @@ pub fn resumen_caja(
     // Ojo: estas consultas no llevan fecha, así que el filtro usa ?1.
     let filtro_pend = "AND (?1 IS NULL OR COALESCE(s.dependiente, '') = ?1)";
     let sql_pend = format!(
-        "SELECT s.id, COALESCE(s.cliente, ''), s.total, COALESCE(s.dependiente, ''),
-                s.created_at, (SELECT COUNT(*) FROM sale_items i WHERE i.sale_id = s.id)
+        "SELECT s.id, COALESCE(s.cliente, ''), s.total - COALESCE(s.monto_pagado, 0),
+                COALESCE(s.dependiente, ''), s.created_at,
+                (SELECT COUNT(*) FROM sale_items i WHERE i.sale_id = s.id)
          FROM sales s
          WHERE COALESCE(s.estado, 'completada') = 'pendiente'
          {} ORDER BY s.created_at DESC LIMIT 200",
@@ -453,7 +544,7 @@ pub fn resumen_caja(
         .filter_map(|r| r.ok())
         .collect();
     let sql_pend_tot = format!(
-        "SELECT COALESCE(SUM(s.total), 0), COUNT(*)
+        "SELECT COALESCE(SUM(s.total - COALESCE(s.monto_pagado, 0)), 0), COUNT(*)
          FROM sales s
          WHERE COALESCE(s.estado, 'completada') = 'pendiente' {}",
         filtro_pend

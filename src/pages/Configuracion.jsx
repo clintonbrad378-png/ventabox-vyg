@@ -7,6 +7,7 @@ import BackupSection from "./configuracion/BackupSection";
 import SyncSection from "./configuracion/SyncSection";
 import UsuariosSection from "./configuracion/UsuariosSection";
 import BankSection from "./configuracion/BankSection";
+import PagosMonedaSection from "./configuracion/PagosMonedaSection";
 import ImportSection from "./configuracion/ImportSection";
 import NegocioSection from "./configuracion/NegocioSection";
 import PrintSection from "./configuracion/PrintSection";
@@ -41,6 +42,7 @@ export default function Configuracion() {
       <CollapsibleSection title={t("Caja y cobro")} icon={SlidersHorizontal} defaultOpen={false}>
         <div className="space-y-4">
           <BankSection />
+          <PagosMonedaSection />
           <PonderacionSection />
         </div>
       </CollapsibleSection>

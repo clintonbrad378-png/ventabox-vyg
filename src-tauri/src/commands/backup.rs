@@ -1,12 +1,281 @@
-use chrono::Local;
+use chrono::{Local, TimeZone};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
-use std::time::Duration;
-use tauri::{Manager, State};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
+use crate::applog;
 use crate::database::Database;
 use crate::sync::SyncManager;
+
+const KEY_ACTIVO: &str = "backup_auto_activo";
+const KEY_INTERVALO: &str = "backup_auto_intervalo_horas";
+const KEY_RETENCION: &str = "backup_auto_retencion";
+const KEY_ULTIMO_TS: &str = "backup_auto_ultimo_ts";
+const PREFIJO_AUTO: &str = "respaldo_auto_";
+const MAX_BYTES_LISTADO: u64 = 2 * 1024 * 1024 * 1024;
+
+fn leer_config(conn: &rusqlite::Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM app_config WHERE key=?1",
+        rusqlite::params![key],
+        |row| row.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn guardar_config(conn: &rusqlite::Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO app_config (key, value) VALUES (?1, ?2)",
+        rusqlite::params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct BackupAutoConfig {
+    pub activo: bool,
+    pub intervalo_horas: u32,
+    pub retencion: u32,
+    pub ultimo_respaldo: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BackupAutoConfigInput {
+    pub activo: bool,
+    pub intervalo_horas: Option<u32>,
+    pub retencion: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct BackupAutoItem {
+    pub nombre: String,
+    pub ruta: String,
+    pub tamano: u64,
+    pub modificado: String,
+}
+
+fn leer_auto_config(conn: &rusqlite::Connection) -> BackupAutoConfig {
+    let activo = matches!(
+        leer_config(conn, KEY_ACTIVO).as_deref(),
+        Some("1") | Some("true") | Some("TRUE")
+    );
+    let intervalo_horas = leer_config(conn, KEY_INTERVALO)
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(24)
+        .clamp(1, 168);
+    let retencion = leer_config(conn, KEY_RETENCION)
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(7)
+        .clamp(1, 60);
+    let ultimo_ts = leer_config(conn, KEY_ULTIMO_TS).and_then(|v| v.parse::<i64>().ok());
+    let ultimo_respaldo = ultimo_ts
+        .and_then(|ts| Local.timestamp_opt(ts, 0).single())
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string());
+    BackupAutoConfig {
+        activo,
+        intervalo_horas,
+        retencion,
+        ultimo_respaldo,
+    }
+}
+
+fn backup_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("backups");
+    fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear la carpeta de respaldos: {}", e))?;
+    Ok(dir)
+}
+
+/// Escribe la base de datos en `destino` usando VACUUM INTO sobre un temporal
+/// y reemplaza el archivo final solo cuando la copia terminó bien.
+fn respaldar_conexion(conn: &rusqlite::Connection, destino: &Path) -> Result<(), String> {
+    if let Some(parent) = destino.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let nombre = destino
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "respaldo.db".to_string());
+    let tmp_path = destino.with_file_name(format!(".{}.{}.tmp", nombre, std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+
+    conn.execute_batch(&format!(
+        "VACUUM INTO '{}'",
+        tmp_path.to_string_lossy().replace('\'', "''")
+    ))
+    .map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })?;
+
+    if destino.exists() {
+        fs::remove_file(destino).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            e.to_string()
+        })?;
+    }
+    fs::rename(&tmp_path, destino).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })?;
+    Ok(())
+}
+
+fn nombre_auto_valido(nombre: &str) -> bool {
+    if !nombre.starts_with(PREFIJO_AUTO) || !nombre.ends_with(".db") {
+        return false;
+    }
+    nombre
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        && !nombre.contains("..")
+}
+
+fn listar_archivos_auto(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+    let mut archivos = Vec::new();
+    let Ok(entradas) = fs::read_dir(dir) else {
+        return archivos;
+    };
+    for entrada in entradas.flatten() {
+        let nombre = entrada.file_name().to_string_lossy().to_string();
+        if !nombre_auto_valido(&nombre) {
+            continue;
+        }
+        let Ok(meta) = entrada.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modificado = meta.modified().unwrap_or(UNIX_EPOCH);
+        archivos.push((entrada.path(), meta.len(), modificado));
+    }
+    archivos.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
+    archivos
+}
+
+fn rotar_respaldos(dir: &Path, retencion: u32) {
+    let archivos = listar_archivos_auto(dir);
+    let retencion = retencion.max(1) as usize;
+    if archivos.len() <= retencion {
+        return;
+    }
+    let sobran = archivos.len() - retencion;
+    for (ruta, _, _) in archivos.into_iter().take(sobran) {
+        let _ = fs::remove_file(ruta);
+    }
+}
+
+/// Crea un respaldo automático en la carpeta de datos de la app, aplica la
+/// retención configurada y registra la fecha del último respaldo.
+fn crear_respaldo_auto_en(app: &AppHandle, db: &Database) -> Result<String, String> {
+    let dir = backup_dir(app)?;
+    let config = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        leer_auto_config(&conn)
+    };
+
+    let sello = Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let mut destino = dir.join(format!("{}{}.db", PREFIJO_AUTO, sello));
+    let mut extra = 2;
+    while destino.exists() {
+        destino = dir.join(format!("{}{}_{}.db", PREFIJO_AUTO, sello, extra));
+        extra += 1;
+    }
+
+    {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        respaldar_conexion(&conn, &destino)?;
+        guardar_config(&conn, KEY_ULTIMO_TS, &Local::now().timestamp().to_string())?;
+    }
+    rotar_respaldos(&dir, config.retencion);
+
+    let ruta = destino.to_string_lossy().to_string();
+    let app_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
+    applog::registrar_info(
+        &app_dir,
+        "RESPALDO",
+        &format!(
+            "Respaldo automático creado: {} (retención: {})",
+            ruta, config.retencion
+        ),
+    );
+    Ok(ruta)
+}
+
+#[tauri::command]
+pub fn obtener_config_respaldo_auto(db: State<Database>) -> Result<BackupAutoConfig, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    Ok(leer_auto_config(&conn))
+}
+
+#[tauri::command]
+pub fn guardar_config_respaldo_auto(
+    db: State<Database>,
+    config: BackupAutoConfigInput,
+) -> Result<BackupAutoConfig, String> {
+    db.licencia.validar()?;
+    let intervalo = config.intervalo_horas.unwrap_or(24).clamp(1, 168);
+    let retencion = config.retencion.unwrap_or(7).clamp(1, 60);
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    guardar_config(&conn, KEY_ACTIVO, if config.activo { "1" } else { "0" })?;
+    guardar_config(&conn, KEY_INTERVALO, &intervalo.to_string())?;
+    guardar_config(&conn, KEY_RETENCION, &retencion.to_string())?;
+    Ok(leer_auto_config(&conn))
+}
+
+#[tauri::command]
+pub fn crear_respaldo_auto_ahora(app: AppHandle, db: State<Database>) -> Result<String, String> {
+    db.licencia.validar()?;
+    crear_respaldo_auto_en(&app, &db)
+}
+
+#[tauri::command]
+pub fn listar_respaldos_auto(app: AppHandle, db: State<Database>) -> Result<Vec<BackupAutoItem>, String> {
+    let _ = db;
+    let dir = backup_dir(&app)?;
+    let mut archivos = listar_archivos_auto(&dir);
+    // Más recientes primero.
+    archivos.reverse();
+    let items = archivos
+        .into_iter()
+        .map(|(ruta, tamano, modificado)| {
+            let dt: chrono::DateTime<Local> = modificado.into();
+            BackupAutoItem {
+                nombre: ruta
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                ruta: ruta.to_string_lossy().to_string(),
+                tamano: tamano.min(MAX_BYTES_LISTADO),
+                modificado: dt.format("%Y-%m-%d %H:%M:%S").to_string(),
+            }
+        })
+        .collect();
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn eliminar_respaldo_auto(app: AppHandle, db: State<Database>, nombre: String) -> Result<(), String> {
+    db.licencia.validar()?;
+    if !nombre_auto_valido(&nombre) {
+        return Err("Nombre de respaldo inválido".to_string());
+    }
+    let ruta = backup_dir(&app)?.join(&nombre);
+    if !ruta.exists() {
+        return Err("El respaldo no existe".to_string());
+    }
+    fs::remove_file(&ruta).map_err(|e| e.to_string())?;
+    Ok(())
+}
 
 #[tauri::command]
 pub async fn crear_respaldo(app: tauri::AppHandle, db: State<'_, Database>) -> Result<String, String> {
@@ -32,66 +301,19 @@ pub async fn crear_respaldo(app: tauri::AppHandle, db: State<'_, Database>) -> R
         .ok_or("Ruta inválida".to_string())?
         .to_path_buf();
 
-    // VACUUM INTO falla si el destino ya existe, así que se escribe primero
-    // en un temporal y solo se reemplaza el archivo elegido al terminar.
-    let tmp_path = backup_path.with_file_name(format!(
-        ".{}.{}.tmp",
-        backup_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "respaldo.db".to_string()),
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&tmp_path);
-
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        &format!("VACUUM INTO '{}'", tmp_path.to_string_lossy().replace('\'', "''"))
-    ).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        e.to_string()
-    })?;
+    respaldar_conexion(&conn, &backup_path)?;
     drop(conn);
-
-    if backup_path.exists() {
-        fs::remove_file(&backup_path).map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            e.to_string()
-        })?;
-    }
-    fs::rename(&tmp_path, &backup_path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        e.to_string()
-    })?;
 
     Ok(backup_path.to_string_lossy().to_string())
 }
 
-#[tauri::command]
-pub async fn restaurar_respaldo(
-    app: tauri::AppHandle,
-    db: State<'_, Database>,
-    manager: State<'_, SyncManager>,
+async fn restaurar_desde_ruta(
+    app: &AppHandle,
+    db: &Database,
+    manager: &SyncManager,
+    backup_path: &Path,
 ) -> Result<String, String> {
-    db.licencia.validar()?;
-    let (tx, rx) = oneshot::channel();
-
-    app.dialog()
-        .file()
-        .set_title("Seleccionar archivo de respaldo")
-        .add_filter("Base de Datos", &["db"])
-        .pick_file(move |file_path| {
-            let _ = tx.send(file_path);
-        });
-
-    let file_path = rx.await
-        .map_err(|_| "Error al obtener la ruta".to_string())?
-        .ok_or("Restauración cancelada".to_string())?;
-
-    let backup_path: PathBuf = file_path.as_path()
-        .ok_or("Ruta inválida".to_string())?
-        .to_path_buf();
-
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let live_path = app_dir.join("ventaboxinventory.db");
     if live_path.canonicalize().ok() == backup_path.canonicalize().ok() {
@@ -100,7 +322,7 @@ pub async fn restaurar_respaldo(
 
     // Validar el archivo antes de tocar la base actual. No basta con que
     // exista la tabla products: se comprueba integridad y tablas esenciales.
-    let backup_conn = rusqlite::Connection::open(&backup_path)
+    let backup_conn = rusqlite::Connection::open(backup_path)
         .map_err(|_| "El archivo seleccionado no es una base de datos válida".to_string())?;
     let integridad: String = backup_conn
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
@@ -132,11 +354,8 @@ pub async fn restaurar_respaldo(
     ));
     {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute_batch(&format!(
-            "VACUUM INTO '{}'",
-            safety.to_string_lossy().replace('\'', "''")
-        ))
-        .map_err(|e| format!("No se pudo crear la copia de seguridad previa: {}", e))?;
+        respaldar_conexion(&conn, &safety)
+            .map_err(|e| format!("No se pudo crear la copia de seguridad previa: {}", e))?;
     }
 
     {
@@ -187,8 +406,8 @@ pub async fn restaurar_respaldo(
 
     // Sube el estado restaurado a la nube de inmediato (en segundo plano),
     // para que el panel no quede con datos viejos hasta el próximo intervalo.
-    let m = manager.inner().clone();
     if manager.config().enabled {
+        let m = manager.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(1));
             m.sync_now();
@@ -196,4 +415,90 @@ pub async fn restaurar_respaldo(
     }
 
     Ok(format!("Base de datos restaurada correctamente desde: {}", backup_path.to_string_lossy()))
+}
+
+#[tauri::command]
+pub async fn restaurar_respaldo(
+    app: tauri::AppHandle,
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+) -> Result<String, String> {
+    db.licencia.validar()?;
+    let (tx, rx) = oneshot::channel();
+
+    app.dialog()
+        .file()
+        .set_title("Seleccionar archivo de respaldo")
+        .add_filter("Base de Datos", &["db"])
+        .pick_file(move |file_path| {
+            let _ = tx.send(file_path);
+        });
+
+    let file_path = rx.await
+        .map_err(|_| "Error al obtener la ruta".to_string())?
+        .ok_or("Restauración cancelada".to_string())?;
+
+    let backup_path: PathBuf = file_path.as_path()
+        .ok_or("Ruta inválida".to_string())?
+        .to_path_buf();
+
+    restaurar_desde_ruta(&app, &db, &manager, &backup_path).await
+}
+
+#[tauri::command]
+pub async fn restaurar_respaldo_auto(
+    app: tauri::AppHandle,
+    db: State<'_, Database>,
+    manager: State<'_, SyncManager>,
+    nombre: String,
+) -> Result<String, String> {
+    db.licencia.validar()?;
+    if !nombre_auto_valido(&nombre) {
+        return Err("Nombre de respaldo inválido".to_string());
+    }
+    let ruta = backup_dir(&app)?.join(&nombre);
+    if !ruta.exists() {
+        return Err("El respaldo no existe".to_string());
+    }
+    restaurar_desde_ruta(&app, &db, &manager, &ruta).await
+}
+
+/// Hilo que revisa cada minuto si toca crear un respaldo automático.
+pub fn spawn_auto_backup(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(60));
+
+        let (config, ultimo_ts) = {
+            let db = app.state::<Database>();
+            let Ok(conn) = db.conn.lock() else { continue };
+            let cfg = leer_auto_config(&conn);
+            let ts = leer_config(&conn, KEY_ULTIMO_TS)
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            (cfg, ts)
+        };
+        if !config.activo {
+            continue;
+        }
+
+        let ahora = Local::now().timestamp();
+        let intervalo_seg = config.intervalo_horas as i64 * 3600;
+        if ultimo_ts > 0 && ahora.saturating_sub(ultimo_ts) < intervalo_seg {
+            continue;
+        }
+
+        let db = app.state::<Database>();
+        if db.licencia.validar().is_err() {
+            continue;
+        }
+        let app_dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("."));
+        match crear_respaldo_auto_en(&app, &db) {
+            Ok(_) => {}
+            Err(e) => applog::registrar_error(
+                &app_dir,
+                "RESPALDO",
+                &format!("No se pudo crear el respaldo automático: {}", e),
+            ),
+        }
+    });
 }

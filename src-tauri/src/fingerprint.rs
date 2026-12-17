@@ -4,82 +4,161 @@ use std::process::Command;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+/// Todas las huellas estables que este equipo puede presentar, en orden de
+/// prioridad. La primera es la "primaria": la que se muestra en la pantalla
+/// de activación y con la que se emiten licencias y demos nuevas. El resto
+/// son candidatas de aceptación: una licencia firmada se considera de este
+/// equipo si su fingerprint coincide con **cualquiera** de ellas.
+///
+/// Esto evita el fallo clásico: la licencia se emitió con el método A
+/// (p. ej. el UUID vía WMIC) y días después ese método deja de responder
+/// (WMIC eliminado en Windows recientes, una fuente DMI no legible…) y el
+/// equipo pasa a identificarse por el método B, rechazando una licencia
+/// válida. Con el conjunto de candidatas, basta que un método estable
+/// coincida. Las candidatas incluyen además los valores "legados" tal cual
+/// los producían las versiones anteriores, para no invalidar licencias ya
+/// entregadas.
+pub fn get_fingerprint_candidatas() -> Result<Vec<String>, String> {
+    let (candidatas, errores) = candidatas_internas();
+    if candidatas.is_empty() {
+        Err(format!(
+            "No se pudo identificar el equipo: {}",
+            errores.join(" | ")
+        ))
+    } else {
+        Ok(candidatas)
+    }
+}
+
+/// Fingerprint primario del equipo (el primero de `get_fingerprint_candidatas`).
 pub fn get_fingerprint() -> Result<String, String> {
+    get_fingerprint_candidatas().map(|candidatas| candidatas[0].clone())
+}
+
+fn push_unico(candidatas: &mut Vec<String>, id: Option<String>) {
+    if let Some(id) = id {
+        let id = id.trim().to_string();
+        if !id.is_empty() && !candidatas.contains(&id) {
+            candidatas.push(id);
+        }
+    }
+}
+
+fn candidatas_internas() -> (Vec<String>, Vec<String>) {
+    let mut candidatas: Vec<String> = Vec::new();
     let mut errores: Vec<String> = Vec::new();
 
     #[cfg(target_os = "windows")]
     {
-        if let Some(id) = try_wmic_uuid() {
-            return Ok(id);
-        }
-        errores.push("wmic csproduct uuid falló".to_string());
+        // Valores crudos legados (una sola ejecución de cada comando) para
+        // aceptación de licencias antiguas; y versiones validadas para ser
+        // primaria/candidatas nuevas.
+        let uuid_wmic_crudo = try_wmic_uuid_crudo();
+        let bios_crudo = try_wmic_serial_crudo("bios", "serialnumber");
+        let baseboard_crudo = try_wmic_serial_crudo("baseboard", "serialnumber");
+        let disco_crudo = try_wmic_serial_crudo("diskdrive", "serial");
 
-        if let Some(id) = try_vol_serial() {
-            return Ok(id);
+        // 1) Primarias validadas, de más a menos estable.
+        push_unico(&mut candidatas, try_cim_uuid());
+        if candidatas.is_empty() {
+            errores.push("CIM (PowerShell) UUID no disponible".to_string());
         }
-        errores.push("vol C: no devolvió un serial válido".to_string());
+        push_unico(
+            &mut candidatas,
+            uuid_wmic_crudo.as_deref().and_then(es_uuid_valido),
+        );
+        push_unico(
+            &mut candidatas,
+            bios_crudo.as_deref().and_then(es_serial_valido),
+        );
+        push_unico(
+            &mut candidatas,
+            baseboard_crudo.as_deref().and_then(es_serial_valido),
+        );
+        push_unico(
+            &mut candidatas,
+            disco_crudo.as_deref().and_then(es_serial_valido),
+        );
+        push_unico(&mut candidatas, try_vol_serial());
 
-        if let Some(id) = try_disk_serial() {
-            return Ok(id);
-        }
-        errores.push("wmic diskdrive serial falló".to_string());
+        // 2) Candidatas legadas sin validar (licencias ya emitidas con los
+        //    criterios antiguos, incluidos placeholders de BIOS).
+        push_unico(&mut candidatas, bios_crudo);
+        push_unico(&mut candidatas, baseboard_crudo);
+        push_unico(&mut candidatas, disco_crudo);
+        push_unico(&mut candidatas, uuid_wmic_crudo);
 
-        if let Some(id) = try_bios_serial() {
-            return Ok(id);
+        push_unico(&mut candidatas, try_hostname());
+        if candidatas.is_empty() {
+            errores.push("wmic/vol/CIM y hostname no disponibles".to_string());
         }
-        errores.push("wmic bios serial falló".to_string());
-
-        if let Some(id) = try_baseboard_serial() {
-            return Ok(id);
-        }
-        errores.push("wmic baseboard serial falló".to_string());
-
-        if let Some(id) = try_hostname() {
-            return Ok(id);
-        }
-        errores.push("hostname no disponible".to_string());
     }
 
     #[cfg(target_os = "linux")]
     {
-        let mut partes: Vec<String> = Vec::new();
-        if let Some(id) = try_file("/etc/machine-id") {
-            partes.push(id);
-        } else {
+        let machine_id = try_file("/etc/machine-id")
+            .filter(|id| !id.chars().all(|c| c == '0'));
+        let product_uuid = try_file("/sys/class/dmi/id/product_uuid")
+            .filter(|id| !es_todo_ceros(id));
+
+        if machine_id.is_none() {
             errores.push("/etc/machine-id no disponible".to_string());
         }
-
-        if let Some(uuid) = try_file("/sys/class/dmi/id/product_uuid") {
-            partes.push(uuid);
-        } else {
+        if product_uuid.is_none() {
             errores.push("product_uuid (DMI) no disponible".to_string());
         }
 
-        if !partes.is_empty() {
-            return Ok(fingerprint_combinado(&partes.join("|")));
+        // Primaria nueva: solo el machine-id (estable aunque cambie la
+        // legibilidad del DMI). Antes se hasheaba el conjunto variable
+        // {machine-id?, product_uuid?}: si una fuente aparecía o dejaba de
+        // ser legible, el hash cambiaba por completo.
+        if let Some(mid) = &machine_id {
+            push_unico(&mut candidatas, Some(fingerprint_combinado(mid)));
+        }
+        // Candidatas legadas: el combinado anterior y el UUID suelto.
+        if let (Some(mid), Some(uuid)) = (&machine_id, &product_uuid) {
+            push_unico(
+                &mut candidatas,
+                Some(fingerprint_combinado(&format!("{}|{}", mid, uuid))),
+            );
+        }
+        if machine_id.is_none() {
+            if let Some(uuid) = &product_uuid {
+                push_unico(&mut candidatas, Some(fingerprint_combinado(uuid)));
+            }
         }
 
-        // Sin machine-id ni UUID de placa (contenedores, equipos antiguos):
-        // se usa un identificador persistente propio. Nunca boot_id, que
-        // cambia en cada arranque e invalidaría la licencia al reiniciar.
-        match id_persistente_linux() {
-            Ok(Some(id)) => return Ok(id),
-            Ok(None) => errores.push("no hay directorio para guardar el id del equipo".to_string()),
-            Err(e) => errores.push(e),
+        if candidatas.is_empty() {
+            // Sin machine-id ni UUID de placa (contenedores, equipos antiguos):
+            // se usa un identificador persistente propio. Nunca boot_id, que
+            // cambia en cada arranque e invalidaría la licencia al reiniciar.
+            match id_persistente_linux() {
+                Ok(Some(id)) => push_unico(&mut candidatas, Some(id)),
+                Ok(None) => errores.push("no hay directorio para guardar el id del equipo".to_string()),
+                Err(e) => errores.push(e),
+            }
         }
     }
 
     #[cfg(target_os = "macos")]
     {
-        if let Some(id) = try_diskutil_uuid() {
-            return Ok(id);
+        let disco = try_diskutil_uuid();
+        push_unico(
+            &mut candidatas,
+            disco.as_deref().and_then(es_uuid_valido),
+        );
+        if candidatas.is_empty() {
+            errores.push("diskutil/UUID no disponible".to_string());
         }
-        errores.push("diskutil volume UUID falló".to_string());
 
-        if let Some(id) = try_hardware_serial() {
-            return Ok(id);
-        }
-        errores.push("system_profiler serial falló".to_string());
+        let serial_crudo = try_hardware_serial();
+        push_unico(
+            &mut candidatas,
+            serial_crudo.as_deref().and_then(es_serial_valido),
+        );
+        // Legado: tal cual lo producían las versiones anteriores.
+        push_unico(&mut candidatas, disco);
+        push_unico(&mut candidatas, serial_crudo);
     }
 
     // Android no expone machine-id ni UUID de motherboard, y boot_id cambia
@@ -88,38 +167,70 @@ pub fn get_fingerprint() -> Result<String, String> {
     // desinstala la app). lib.rs exporta VENTABOX_DATA_DIR en el setup.
     #[cfg(target_os = "android")]
     {
-        let dir = match std::env::var("VENTABOX_DATA_DIR") {
-            Ok(d) if !d.is_empty() => d,
-            _ => {
-                errores.push("VENTABOX_DATA_DIR no definida".to_string());
-                return Err(format!(
-                    "No se pudo identificar el dispositivo Android: {}",
-                    errores.join(" | ")
-                ));
-            }
-        };
-
-        let dir = dir.trim_end_matches('/').to_string();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return Err(format!("No se pudo asegurar el directorio de datos: {}", e));
-        }
-
-        let archivo = format!("{}/ventabox_device_id.txt", dir);
-        if let Some(id) = try_file(&archivo) {
-            return Ok(id);
-        }
-        errores.push("device id no persistido; generando uno nuevo".to_string());
-
-        let nuevo = generar_uuid_v4();
-        std::fs::write(&archivo, &nuevo)
-            .map_err(|e| format!("No se pudo guardar el device id: {}", e))?;
-        return Ok(nuevo);
+        push_unico(&mut candidatas, id_dispositivo_android(&mut errores));
     }
 
-    Err(format!(
-        "No se pudo identificar el equipo: {}",
-        errores.join(" | ")
-    ))
+    (candidatas, errores)
+}
+
+/// UUID con formato estricto 8-4-4-4-12 y sin ser todo ceros ni todo F.
+/// Devuelve el UUID en mayúsculas si es válido.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn es_uuid_valido(s: &str) -> Option<String> {
+    let t = s.trim().to_uppercase();
+    if t.len() != 36 {
+        return None;
+    }
+    for (i, b) in t.bytes().enumerate() {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != b'-' {
+                return None;
+            }
+        } else if !b.is_ascii_hexdigit() {
+            return None;
+        }
+    }
+    let hex: String = t.chars().filter(|c| *c != '-').collect();
+    if hex.chars().all(|c| c == '0') || hex.chars().all(|c| c == 'F') {
+        return None;
+    }
+    Some(t)
+}
+
+/// Serial de hardware utilizable como identificador: longitud mínima, con
+/// algún carácter alfanumérico, no repetitivo constante y no placeholder
+/// conocido de fabricantes ("To be filled by O.E.M.", "Default string"…).
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn es_serial_valido(s: &str) -> Option<String> {
+    let t = s.trim().to_uppercase();
+    if t.len() < 4 {
+        return None;
+    }
+    if !t.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let primero = t.chars().next()?;
+    if t.chars().all(|c| c == primero) {
+        return None;
+    }
+    const PLACEHOLDERS: &[&str] = &[
+        "TO BE FILLED BY O.E.M.",
+        "DEFAULT STRING",
+        "NONE",
+        "N/A",
+        "NOT APPLICABLE",
+        "NOT SPECIFIED",
+        "SYSTEM SERIAL NUMBER",
+        "SERIAL NUMBER",
+        "SERIALNUMBER",
+        "UNKNOWN",
+        "00000000",
+        "FFFFFFFF",
+    ];
+    if PLACEHOLDERS.contains(&t.as_str()) {
+        return None;
+    }
+    Some(t)
 }
 
 #[cfg(target_os = "windows")]
@@ -184,11 +295,6 @@ fn extract_uuid(text: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn has_any_hexdigit(s: &str) -> bool {
-    s.chars().any(|c| c.is_ascii_hexdigit())
-}
-
-#[cfg(target_os = "windows")]
 fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     if output.status.success() {
@@ -201,66 +307,51 @@ fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
 #[cfg(target_os = "windows")]
 fn try_vol_serial() -> Option<String> {
     let stdout = run_cmd("cmd", &["/C", "vol", "C:"])?;
-    extract_hex_pattern(&stdout)
+    let serial = extract_hex_pattern(&stdout)?;
+    // Un volumen recién formateado puede reportar ceros; no sirve de huella.
+    if serial.chars().filter(|c| *c != '-').all(|c| c == '0') {
+        return None;
+    }
+    Some(serial)
+}
+
+/// UUID de placa vía CIM/PowerShell. WMIC está deprecado y puede no venir
+/// instalado en Windows recientes, por eso esta es la vía primaria.
+#[cfg(target_os = "windows")]
+fn try_cim_uuid() -> Option<String> {
+    let stdout = run_cmd(
+        "powershell",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-CimInstance Win32_ComputerSystemProduct -Property UUID).UUID",
+        ],
+    )?;
+    stdout.lines().find_map(es_uuid_valido)
+}
+
+/// Valor de la primera línea de datos de `wmic <clase> get <propiedad>`
+/// (salta la cabecera), en mayúsculas y sin recortar por validación alguna:
+/// es el valor "legado" de aceptación.
+#[cfg(target_os = "windows")]
+fn try_wmic_serial_crudo(clase: &str, propiedad: &str) -> Option<String> {
+    let stdout = run_cmd("wmic", &[clase, "get", propiedad])?;
+    stdout.lines().map(|l| l.trim().to_uppercase()).find(|l| {
+        !l.is_empty()
+            && !l.eq_ignore_ascii_case(propiedad)
+            && !l.eq_ignore_ascii_case("serial")
+            && !l.eq_ignore_ascii_case("serialnumber")
+    })
 }
 
 #[cfg(target_os = "windows")]
-fn try_wmic_uuid() -> Option<String> {
+fn try_wmic_uuid_crudo() -> Option<String> {
     let stdout = run_cmd("wmic", &["csproduct", "get", "uuid"])?;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.len() >= 36 && has_any_hexdigit(trimmed) {
-            return Some(trimmed.to_uppercase());
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn try_disk_serial() -> Option<String> {
-    let stdout = run_cmd("wmic", &["diskdrive", "get", "serial"])?;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty()
-            && !trimmed.eq_ignore_ascii_case("serialnumber")
-            && has_any_hexdigit(trimmed)
-        {
-            return Some(trimmed.to_uppercase());
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn try_bios_serial() -> Option<String> {
-    let stdout = run_cmd("wmic", &["bios", "get", "serialnumber"])?;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty()
-            && !trimmed.eq_ignore_ascii_case("serialnumber")
-            && trimmed.len() > 3
-            && has_any_hexdigit(trimmed)
-        {
-            return Some(trimmed.to_uppercase());
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn try_baseboard_serial() -> Option<String> {
-    let stdout = run_cmd("wmic", &["baseboard", "get", "serialnumber"])?;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty()
-            && !trimmed.eq_ignore_ascii_case("serialnumber")
-            && trimmed.len() > 3
-            && has_any_hexdigit(trimmed)
-        {
-            return Some(trimmed.to_uppercase());
-        }
-    }
-    None
+    stdout
+        .lines()
+        .map(|l| l.trim().to_uppercase())
+        .find(|l| l.len() >= 36)
 }
 
 #[cfg(target_os = "windows")]
@@ -299,6 +390,12 @@ fn try_file(path: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+#[cfg(target_os = "linux")]
+fn es_todo_ceros(id: &str) -> bool {
+    let limpio: String = id.chars().filter(|c| *c != '-').collect();
+    !limpio.is_empty() && limpio.chars().all(|c| c == '0')
 }
 
 #[cfg(target_os = "linux")]
@@ -342,6 +439,38 @@ fn id_persistente_linux() -> Result<Option<String>, String> {
     std::fs::write(&archivo, &nuevo)
         .map_err(|e| format!("No se pudo guardar el id del equipo: {}", e))?;
     Ok(Some(nuevo))
+}
+
+#[cfg(target_os = "android")]
+fn id_dispositivo_android(errores: &mut Vec<String>) -> Option<String> {
+    let dir = match std::env::var("VENTABOX_DATA_DIR") {
+        Ok(d) if !d.is_empty() => d,
+        _ => {
+            errores.push("VENTABOX_DATA_DIR no definida".to_string());
+            return None;
+        }
+    };
+
+    let dir = dir.trim_end_matches('/').to_string();
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        errores.push(format!("No se pudo asegurar el directorio de datos: {}", e));
+        return None;
+    }
+
+    let archivo = format!("{}/ventabox_device_id.txt", dir);
+    if let Some(id) = try_file(&archivo) {
+        return Some(id);
+    }
+    errores.push("device id no persistido; generando uno nuevo".to_string());
+
+    let nuevo = generar_uuid_v4();
+    match std::fs::write(&archivo, &nuevo) {
+        Ok(()) => Some(nuevo),
+        Err(e) => {
+            errores.push(format!("No se pudo guardar el device id: {}", e));
+            None
+        }
+    }
 }
 
 // UUID v4 canónico (rand ya es dependencia del proyecto).
@@ -391,4 +520,59 @@ fn try_hardware_serial() -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_unico_deduplica_y_ignora_vacios() {
+        let mut candidatas = vec!["AAA".to_string()];
+        push_unico(&mut candidatas, Some("AAA".to_string()));
+        push_unico(&mut candidatas, Some("  BBB  ".to_string()));
+        push_unico(&mut candidatas, Some("   ".to_string()));
+        push_unico(&mut candidatas, None);
+        assert_eq!(candidatas, vec!["AAA".to_string(), "BBB".to_string()]);
+    }
+
+    #[test]
+    fn candidatas_no_vacias_en_este_equipo() {
+        let candidatas = get_fingerprint_candidatas().expect("Debe haber al menos una candidata");
+        assert!(!candidatas.is_empty());
+        assert_eq!(get_fingerprint().unwrap(), candidatas[0]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn todo_ceros_se_detecta() {
+        assert!(es_todo_ceros("00000000-0000-0000-0000-000000000000"));
+        assert!(es_todo_ceros("0000"));
+        assert!(!es_todo_ceros("0123-0000"));
+        assert!(!es_todo_ceros(""));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn uuid_valido_estricto() {
+        assert_eq!(
+            es_uuid_valido("32444335-3232-3530-5931-313532324435").as_deref(),
+            Some("32444335-3232-3530-5931-313532324435")
+        );
+        assert!(es_uuid_valido("ffffffff-ffff-ffff-ffff-ffffffffffff").is_none());
+        assert!(es_uuid_valido("00000000-0000-0000-0000-000000000000").is_none());
+        assert!(es_uuid_valido("To be filled by O.E.M.").is_none());
+        assert!(es_uuid_valido("1234").is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn serial_valido_rechaza_placeholders() {
+        assert_eq!(es_serial_valido(" abc-1234 ").as_deref(), Some("ABC-1234"));
+        assert!(es_serial_valido("To be filled by O.E.M.").is_none());
+        assert!(es_serial_valido("Default string").is_none());
+        assert!(es_serial_valido("00000000").is_none());
+        assert!(es_serial_valido("XXXX").is_none());
+        assert!(es_serial_valido("ab").is_none());
+    }
 }

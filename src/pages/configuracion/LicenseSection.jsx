@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { KeyRound, RefreshCw, FlaskConical, Fingerprint, Copy, QrCode } from "lucide-react";
+import { KeyRound, RefreshCw, FlaskConical, Fingerprint, Copy, QrCode, AlertCircle } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../../i18n";
 import { Button, SectionCard, Badge } from "../../components/ui";
+import { registrarErrorApp } from "../../utils/errorLog";
 
 function diasTexto(dias, t) {
   if (dias === null || dias === undefined) return "—";
@@ -22,14 +23,23 @@ export default function LicenseSection() {
   const [renovando, setRenovando] = useState(false);
   const [generandoDemo, setGenerandoDemo] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
+  const [erroresRecientes, setErroresRecientes] = useState([]);
 
   const cargar = useCallback(async () => {
     try {
       setEstado(await invoke("obtener_estado_licencia"));
     } catch (e) {
+      registrarErrorApp("licencia-config", String(e));
       error(String(e));
     } finally {
       setCargando(false);
+    }
+    // Registro persistente de errores (errores.log): se muestra para que
+    // cualquier rechazo quede visible también desde la propia app.
+    try {
+      setErroresRecientes(await invoke("obtener_errores_recientes", { limite: 15 }));
+    } catch {
+      setErroresRecientes([]);
     }
   }, [error]);
 
@@ -56,10 +66,12 @@ export default function LicenseSection() {
       if (resultado.activa) {
         success(t("Licencia renovada. Vence el {fecha}.", { fecha: resultado.expira }));
         setEstado(resultado);
+        cargar();
       } else {
         error(resultado.error || t("Error desconocido al activar la licencia"));
       }
     } catch (e) {
+      registrarErrorApp("licencia-config", String(e));
       error(t("Error al seleccionar archivo: {err}", { err: String(e) }));
     } finally {
       setRenovando(false);
@@ -73,10 +85,12 @@ export default function LicenseSection() {
       if (resultado.activa) {
         success(t("Prueba activada por 7 días. Vence el {fecha}.", { fecha: resultado.expira }));
         setEstado(resultado);
+        cargar();
       } else {
         error(resultado.error || t("Error desconocido al generar la prueba"));
       }
     } catch (e) {
+      registrarErrorApp("licencia-config/demo", String(e));
       error(t("Error al generar la prueba: {err}", { err: String(e) }));
     } finally {
       setGenerandoDemo(false);
@@ -145,6 +159,27 @@ export default function LicenseSection() {
           {estado.error && !activa && (
             <p className="text-xs text-danger-400">{estado.error}</p>
           )}
+
+          <div className="rounded-lg bg-surface-800/50 p-3">
+            <p className="flex items-center gap-1.5 text-xs font-medium text-surface-300">
+              <AlertCircle className="h-3.5 w-3.5" />
+              {t("Errores registrados en este equipo")}
+            </p>
+            {erroresRecientes.length > 0 ? (
+              <ul className="mt-2 space-y-1">
+                {erroresRecientes.map((linea, i) => (
+                  <li key={i} className="break-all font-mono text-[11px] leading-snug text-danger-400/90">
+                    {linea}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1 text-xs text-surface-500">{t("Sin errores registrados")}</p>
+            )}
+            <p className="mt-2 text-[11px] text-surface-500">
+              {t("Los errores se guardan automáticamente en el registro de la aplicación (errores.log).")}
+            </p>
+          </div>
 
           <div className="flex items-start gap-3 p-3 bg-surface-800/50 rounded-lg">
             <Fingerprint className="w-5 h-5 text-surface-400 mt-0.5 shrink-0" />

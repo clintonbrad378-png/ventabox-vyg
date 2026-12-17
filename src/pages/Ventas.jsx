@@ -8,11 +8,23 @@ import { useLang } from "../i18n";
 import { Button, Input, Select, SectionCard, Badge, Modal, ConfirmDialog, PageHeader, EmptyState } from "../components/ui";
 import { parseNum, redondear, a2, fmt2 } from "../utils/numbers";
 import { imprimirTicketSistema } from "../utils/ticketPrint";
+import {
+  METODOS_ELECTRONICOS,
+  etiquetaMetodo,
+  monedaBase,
+  monedaDeMetodo,
+  tasaDeMetodo,
+  comisionPct,
+} from "../utils/pagos";
 import { useNavigate } from "react-router-dom";
 
-function calcularPago(total, limite, modo) {
+function calcularPago(total, limite, modo, metodo = "transferencia") {
   if (modo === "efectivo") {
     return { transferencia: 0, efectivo: total };
+  }
+  // MLC y Zelle se cobran completos en su moneda (sin límite en MN).
+  if (metodo === "mlc" || metodo === "zelle") {
+    return { transferencia: total, efectivo: 0 };
   }
   if (total <= limite) {
     return { transferencia: total, efectivo: 0 };
@@ -71,7 +83,13 @@ export default function Ventas() {
   const [ultimoRecibido, setUltimoRecibido] = useState(null);
   const [printing, setPrinting] = useState(false);
   const [modoPago, setModoPago] = useState("efectivo");
+  const [metodoPago, setMetodoPago] = useState("transferencia");
+  const [referenciaPago, setReferenciaPago] = useState("");
+  const [configPagos, setConfigPagos] = useState({});
+  const [configMoneda, setConfigMoneda] = useState({ moneda_base: "CUP", tasa_usd: 0, tasa_mlc: 0, tasa_eur: 0 });
   const [cliente, setCliente] = useState("");
+  const [clienteId, setClienteId] = useState(null);
+  const [clientes, setClientes] = useState([]);
   const [tarjetaCodigo, setTarjetaCodigo] = useState("");
   const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
   const [pagoRecibido, setPagoRecibido] = useState(false);
@@ -91,7 +109,26 @@ export default function Ventas() {
   const [cantDraft, setCantDraft] = useState({});
 
   const total = carrito.reduce((sum, p) => sum + a2((p.precio_unitario ?? 0) * (p.cantidad ?? 0)), 0);
-  const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago), [total, transferenciaLimite, modoPago]);
+  const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago, metodoPago), [total, transferenciaLimite, modoPago, metodoPago]);
+  const monedaBaseActual = monedaBase(configMoneda);
+  const esPagoElectronico = modoPago === "mixto";
+  const monedaPagoMetodo = monedaDeMetodo(metodoPago, monedaBaseActual);
+  const tasaPago = esPagoElectronico ? tasaDeMetodo(metodoPago, configMoneda) : 1;
+  const requiereTasa = esPagoElectronico && pago.transferencia > 0.005 && monedaPagoMetodo !== monedaBaseActual;
+  const tasaFaltante = requiereTasa && !(tasaPago > 0);
+  const montoMonedaExtranjera = esPagoElectronico && tasaPago > 0
+    ? a2((pago.transferencia ?? 0) / tasaPago)
+    : 0;
+  const comisionPctActual = esPagoElectronico ? comisionPct(configPagos, metodoPago) : 0;
+  const comisionEstimada = esPagoElectronico ? a2((pago.transferencia ?? 0) * comisionPctActual / 100) : 0;
+  const referenciaRequerida = esPagoElectronico && pago.transferencia > 0.005 && metodoPago !== "transferencia";
+  const referenciaFaltante = referenciaRequerida && !referenciaPago.trim();
+  const clienteSeleccionado = clientes.find((c) => c.id === clienteId) || null;
+  const limiteClienteExcedido = !!(
+    clienteSeleccionado &&
+    clienteSeleccionado.limite_credito > 0 &&
+    (clienteSeleccionado.saldo_pendiente + total) > clienteSeleccionado.limite_credito + 0.01
+  );
   const efectivoNum = efectivoRecibido.trim() === "" ? null : parseNum(efectivoRecibido);
   const cambio = efectivoNum === null ? null : redondear(efectivoNum - total);
   const cambioInsuficiente = cambio !== null && cambio < 0;
@@ -108,10 +145,14 @@ export default function Ventas() {
     cargaEnCurso.current = true;
     if (!silencioso) setLoading(true);
     try {
-      const datos = await invoke("listar_inventario_tienda");
+      const [datos, listaClientes] = await Promise.all([
+        invoke("listar_inventario_tienda"),
+        invoke("listar_clientes").catch(() => []),
+      ]);
       const lista = datos ?? [];
       inventarioRef.current = lista;
       setInventario(lista);
+      setClientes(listaClientes || []);
       // Alinear el carrito abierto con el inventario nuevo (cambia el stock
       // por WiFi mientras se estaba vendiendo): al instante y sin bloquear.
       const previo = carritoRef.current;
@@ -140,6 +181,8 @@ export default function Ventas() {
     invoke("get_transferencia_limite").then(v => setTransferenciaLimite(v)).catch(() => {});
     invoke("get_qr_image").then(path => { if (path) setQrImagePath(path); }).catch(() => {});
     invoke("get_business_name").then(v => { if (v) setBusinessName(v); }).catch(() => {});
+    invoke("obtener_config_pagos").then(v => { if (v) setConfigPagos(v); }).catch(() => {});
+    invoke("obtener_config_moneda").then(v => { if (v) setConfigMoneda(v); }).catch(() => {});
   }, []);
 
   useEffect(() => { cargar(); }, [cargar]);
@@ -245,6 +288,14 @@ export default function Ventas() {
     }
   }
 
+  function seleccionarCliente(valor) {
+    setCliente(valor);
+    const encontrado = clientes.find(
+      (c) => c.nombre.trim().toLowerCase() === valor.trim().toLowerCase()
+    );
+    setClienteId(encontrado ? encontrado.id : null);
+  }
+
   async function cobrar() {
     if (carrito.length === 0 || processingRef.current) return;
     if (modoPago === "mixto" && !pagoRecibido) {
@@ -255,8 +306,20 @@ export default function Ventas() {
       error(t("El nombre del cliente es obligatorio para ventas a crédito"));
       return;
     }
+    if (modoPago === "credito" && limiteClienteExcedido) {
+      error(t("Esta venta supera el límite de crédito del cliente"));
+      return;
+    }
     if (modoPago === "efectivo" && cambioInsuficiente) {
       error(t("El efectivo recibido es menor que el total"));
+      return;
+    }
+    if (esPagoElectronico && referenciaFaltante) {
+      error(t("La referencia del pago es obligatoria para este método"));
+      return;
+    }
+    if (esPagoElectronico && tasaFaltante) {
+      error(t("Configura la tasa de cambio de {moneda} en Ajustes", { moneda: monedaPagoMetodo }));
       return;
     }
     processingRef.current = true;
@@ -271,6 +334,9 @@ export default function Ventas() {
           monto_transferencia: pago.transferencia,
           monto_efectivo: pago.efectivo,
           cliente: modoPago === "credito" ? cliente.trim() : null,
+          cliente_id: modoPago === "credito" ? clienteId : null,
+          metodo_pago: esPagoElectronico ? metodoPago : null,
+          referencia_pago: esPagoElectronico ? (referenciaPago.trim() || null) : null,
         }
       });
       if (modoPago === "credito") {
@@ -290,7 +356,9 @@ export default function Ventas() {
       setCantDraft({});
       setPagoRecibido(false);
       setEfectivoRecibido("");
+      setReferenciaPago("");
       setCliente("");
+      setClienteId(null);
       if (!dependienteFijo) setDependiente("");
       cargar();
       return result;
@@ -313,6 +381,14 @@ export default function Ventas() {
     if (carrito.length === 0 || processing) return;
     if (modoPago === "mixto" && !pagoRecibido) {
       error(t("Confirma que recibiste el pago antes de cobrar"));
+      return;
+    }
+    if (esPagoElectronico && referenciaFaltante) {
+      error(t("La referencia del pago es obligatoria para este método"));
+      return;
+    }
+    if (esPagoElectronico && tasaFaltante) {
+      error(t("Configura la tasa de cambio de {moneda} en Ajustes", { moneda: monedaPagoMetodo }));
       return;
     }
     if (modoPago === "mixto") {
@@ -351,6 +427,12 @@ export default function Ventas() {
         monto_efectivo: ultimaVenta.sale.monto_efectivo,
         efectivo_recibido: ultimoRecibido,
         cambio: ultimoCambio,
+        metodo_pago: ultimaVenta.sale.metodo_pago || null,
+        referencia_pago: ultimaVenta.sale.referencia_pago || null,
+        comision_pago: ultimaVenta.sale.comision_pago ?? 0,
+        moneda_pago: ultimaVenta.sale.moneda_pago || null,
+        tasa_cambio: ultimaVenta.sale.tasa_cambio ?? 0,
+        monto_moneda_extranjera: ultimaVenta.sale.monto_moneda_extranjera ?? 0,
         items: (ultimaVenta.items || []).map((i) => ({
           nombre: i.nombre,
           cantidad: i.cantidad,
@@ -573,26 +655,98 @@ export default function Ventas() {
           {mostrarOpcionesPago && (
             <div className="space-y-3 rounded-xl border border-surface-700 bg-surface-800/40 p-3">
               <div className="flex gap-2">
-                <Button variant={modoPago === "efectivo" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); setCliente(""); }} className="flex-1 justify-center" icon={Banknote}>{t("Efectivo")}</Button>
-                <Button variant={modoPago === "mixto" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("mixto"); setEfectivoRecibido(""); setCliente(""); }} disabled={!tarjetaCodigo} className="flex-1 justify-center" icon={Smartphone}>{t("Transferencia")}</Button>
+                <Button variant={modoPago === "efectivo" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("efectivo"); setPagoRecibido(false); setCliente(""); setClienteId(null); }} className="flex-1 justify-center" icon={Banknote}>{t("Efectivo")}</Button>
+                <Button variant={modoPago === "mixto" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("mixto"); setPagoRecibido(false); setEfectivoRecibido(""); setCliente(""); setClienteId(null); }} className="flex-1 justify-center" icon={Smartphone}>{t("Transferencia")}</Button>
                 <Button variant={modoPago === "credito" ? "primary" : "outline"} size="sm" onClick={() => { setModoPago("credito"); setPagoRecibido(false); setEfectivoRecibido(""); }} className="flex-1 justify-center" icon={CreditCardIcon}>{t("Fiado")}</Button>
               </div>
 
               {modoPago === "credito" && (
                 <div className="space-y-2">
                   <label className="text-xs text-surface-400 block">{t("Nombre del cliente (obligatorio)")}</label>
-                  <Input value={cliente} onChange={(e) => setCliente(e.target.value)} placeholder={t("Ej: María Pérez")} />
+                  <Input
+                    list="clientes-credito-datalist"
+                    value={cliente}
+                    onChange={(e) => seleccionarCliente(e.target.value)}
+                    placeholder={t("Ej: María Pérez")}
+                    autoComplete="off"
+                  />
+                  <datalist id="clientes-credito-datalist">
+                    {clientes.map((c) => (
+                      <option key={c.id} value={c.nombre} />
+                    ))}
+                  </datalist>
+                  {clienteSeleccionado && (
+                    <div className="text-xs text-surface-400 flex flex-wrap gap-x-3 gap-y-1">
+                      <span>{t("Saldo pendiente:")} <span className="font-mono text-warning-400">${fmt2(clienteSeleccionado.saldo_pendiente)}</span></span>
+                      {clienteSeleccionado.limite_credito > 0 && (
+                        <span>{t("Límite:")} <span className="font-mono text-surface-300">${fmt2(clienteSeleccionado.limite_credito)}</span></span>
+                      )}
+                      {clienteSeleccionado.telefono && <span>{clienteSeleccionado.telefono}</span>}
+                    </div>
+                  )}
+                  {limiteClienteExcedido && (
+                    <p className="text-xs text-danger-400 flex items-center gap-1">
+                      <AlertCircle size={12} /> {t("Esta venta supera el límite de crédito del cliente")}
+                    </p>
+                  )}
                   <p className="text-xs text-warning-400 flex items-center gap-1"><AlertCircle size={12} /> {t("Se descontará el producto ahora. El cobro se hace después en “Fiados”.")}</p>
                 </div>
               )}
 
               {modoPago === "mixto" && (
                 <div className="space-y-3">
+                  <div>
+                    <label className="text-xs text-surface-400 block mb-1.5">{t("Método de pago")}</label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {METODOS_ELECTRONICOS.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => { setMetodoPago(m); setReferenciaPago(""); setPagoRecibido(false); }}
+                          className={`px-2 py-1.5 rounded-lg text-xs font-medium border transition-colors ${metodoPago === m ? "bg-primary-500/15 text-primary-400 border-primary-500/40" : "bg-surface-900 text-surface-300 border-surface-700 hover:border-surface-500"}`}
+                        >
+                          {t(etiquetaMetodo(m))}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {pago.transferencia > 0 && (
                     <div className="text-center space-y-2">
                       {qrImagePath && <div className="inline-flex p-2 rounded-lg bg-white cursor-pointer" onClick={() => setShowQrModal(true)}><img src={safeFileSrc(qrImagePath)} alt={t("QR de pago")} className="w-[120px] h-[120px] object-contain" /></div>}
                       <p className="text-sm font-bold text-primary-400 font-mono">{t("Transferir: {monto}", { monto: `$${(pago.transferencia ?? 0).toFixed(2)}` })}</p>
+                      <p className="text-xs text-surface-400">{t("Método:")} <span className="text-surface-200 font-medium">{t(etiquetaMetodo(metodoPago))}</span></p>
                       {tarjetaCodigo && <p className="text-xs text-surface-400">{t("Código:")} <span className="font-mono text-surface-200">{tarjetaCodigo}</span></p>}
+                      {requiereTasa && tasaPago > 0 && (
+                        <div className="rounded-lg bg-primary-500/10 border border-primary-500/30 px-3 py-2">
+                          <p className="text-sm text-surface-100">
+                            {t("Equivale a:")} <span className="font-bold font-mono text-primary-300">${fmt2(montoMonedaExtranjera)} {monedaPagoMetodo}</span>
+                          </p>
+                          <p className="text-[11px] text-surface-400 mt-0.5">
+                            {t("Tasa: 1 {moneda} = ${tasa} {base}", { moneda: monedaPagoMetodo, tasa: fmt2(tasaPago), base: monedaBaseActual })}
+                          </p>
+                        </div>
+                      )}
+                      {comisionEstimada > 0 && (
+                        <p className="text-xs text-warning-400">
+                          {t("Comisión estimada ({pct}%): ${monto}", { pct: fmt2(comisionPctActual), monto: fmt2(comisionEstimada) })}
+                        </p>
+                      )}
+                      {tasaFaltante && (
+                        <p className="text-xs text-danger-400 flex items-center justify-center gap-1">
+                          <AlertCircle size={12} /> {t("Configura la tasa de cambio de {moneda} en Ajustes", { moneda: monedaPagoMetodo })}
+                        </p>
+                      )}
+                      <div className="text-left">
+                        <label className="text-xs text-surface-400 block mb-1">
+                          {referenciaRequerida ? t("Referencia de pago (obligatoria)") : t("Referencia de pago (opcional)")}
+                        </label>
+                        <Input
+                          value={referenciaPago}
+                          onChange={(e) => setReferenciaPago(e.target.value)}
+                          placeholder={t("Ej: folio de la transferencia")}
+                          maxLength={120}
+                        />
+                      </div>
                     </div>
                   )}
                   {pago.efectivo > 0 && <p className="text-sm text-center"><span className="text-surface-400">{t("Efectivo:")} </span><span className="font-bold text-surface-50 font-mono">${(pago.efectivo ?? 0).toFixed(2)}</span></p>}
@@ -608,7 +762,7 @@ export default function Ventas() {
 
           <Button
             onClick={() => iniciarCobro("normal")}
-            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido) || (modoPago === "credito" && !cliente.trim())}
+            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && (!pagoRecibido || tasaFaltante || referenciaFaltante)) || (modoPago === "credito" && (!cliente.trim() || limiteClienteExcedido))}
             className="w-full justify-center text-base py-4 font-bold"
             icon={modoPago === "credito" ? CreditCardIcon : Banknote}
             isLoading={processing}
@@ -617,7 +771,7 @@ export default function Ventas() {
           </Button>
           <Button
             onClick={() => iniciarCobro("factura")}
-            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && !pagoRecibido) || (modoPago === "credito" && !cliente.trim())}
+            disabled={carrito.length === 0 || processing || cambioInsuficiente || (modoPago === "mixto" && (!pagoRecibido || tasaFaltante || referenciaFaltante)) || (modoPago === "credito" && (!cliente.trim() || limiteClienteExcedido))}
             variant="secondary"
             className="w-full justify-center text-sm py-3"
             icon={Printer}
@@ -647,6 +801,9 @@ export default function Ventas() {
                   {ultimaVenta.sale.modo_pago === "mixto" && (
                     <p className="text-primary-400">{t("Pago mixto")}</p>
                   )}
+                  {ultimaVenta.sale.metodo_pago && ultimaVenta.sale.metodo_pago !== "efectivo" && (
+                    <p className="text-surface-300">{t("Método:")} {t(etiquetaMetodo(ultimaVenta.sale.metodo_pago) || "Transferencia")}</p>
+                  )}
                   {ultimaVenta.sale.monto_transferencia > 0 && (
                     <p className="text-surface-400">{t("Transferencia: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_transferencia ?? 0).toFixed(2)}` })}</p>
                   )}
@@ -656,6 +813,15 @@ export default function Ventas() {
                         ? t("Recibido: {monto} MN", { monto: `$${ultimoRecibido.toFixed(2)}` })
                         : t("Efectivo: {monto} MN", { monto: `$${(ultimaVenta.sale.monto_efectivo ?? 0).toFixed(2)}` })}
                     </p>
+                  )}
+                  {ultimaVenta.sale.referencia_pago && (
+                    <p className="text-surface-400">{t("Referencia:")} <span className="font-mono">{ultimaVenta.sale.referencia_pago}</span></p>
+                  )}
+                  {(ultimaVenta.sale.monto_moneda_extranjera ?? 0) > 0.005 && (
+                    <p className="text-surface-400">{t("Equivale a:")} ${fmt2(ultimaVenta.sale.monto_moneda_extranjera)} {ultimaVenta.sale.moneda_pago}</p>
+                  )}
+                  {(ultimaVenta.sale.comision_pago ?? 0) > 0.005 && (
+                    <p className="text-surface-400">{t("Comisión:")} ${fmt2(ultimaVenta.sale.comision_pago)}</p>
                   )}
                 </div>
               )}
@@ -722,8 +888,9 @@ export default function Ventas() {
         onClose={() => setShowConfirmMixto(false)}
         onConfirm={confirmarCobroMixto}
         title={t("Confirmar pago mixto")}
-        message={t("Vas a cobrar {transferencia} por transferencia y {efectivo} en efectivo. Total: {total}. ¿Confirmas?", {
+        message={t("Vas a cobrar {transferencia} por {metodo} y {efectivo} en efectivo. Total: {total}. ¿Confirmas?", {
           transferencia: `$${(pago.transferencia ?? 0).toFixed(2)}`,
+          metodo: t(etiquetaMetodo(metodoPago) || "Transferencia"),
           efectivo: `$${(pago.efectivo ?? 0).toFixed(2)}`,
           total: `$${(total ?? 0).toFixed(2)}`,
         })}

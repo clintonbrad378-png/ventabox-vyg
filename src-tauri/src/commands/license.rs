@@ -1,8 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::applog;
 use crate::database::Database;
-use crate::fingerprint::get_fingerprint;
+use crate::fingerprint::{get_fingerprint, get_fingerprint_candidatas};
 use crate::license::{
     LicenseData, default_demo_path, default_licencia_path, demo_disponible, dias_restantes,
     error_to_string, generar_demo, validar_licencia,
@@ -55,8 +56,19 @@ fn dir_datos(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn obtener_fingerprint() -> Result<String, String> {
-    get_fingerprint()
+pub fn obtener_fingerprint(app: AppHandle) -> Result<String, String> {
+    match get_fingerprint() {
+        Ok(fp) => Ok(fp),
+        Err(e) => {
+            let app_dir = dir_datos(&app).unwrap_or_else(|_| PathBuf::from("."));
+            applog::registrar_error(
+                &app_dir,
+                "LICENCIA",
+                &format!("obtener_fingerprint falló: {}", e),
+            );
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]
@@ -70,13 +82,39 @@ pub fn obtener_estado_licencia(app: AppHandle, db: State<Database>) -> LicenseSt
 
 #[tauri::command]
 pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Result<LicenseState, String> {
+    let app_dir_log = dir_datos(&app).unwrap_or_else(|_| PathBuf::from("."));
+    // Todo intento de activación rechazado queda grabado con contexto
+    // (huellas candidatas actuales frente a la del archivo), para poder
+    // diagnosticar después por qué una licencia válida "no entraba".
+    let registrar_rechazo = |origen: &str, detalle: String| {
+        let candidatas = get_fingerprint_candidatas()
+            .map(|c| c.join(", "))
+            .unwrap_or_else(|e| format!("(error: {})", e));
+        applog::registrar_error(
+            &app_dir_log,
+            "LICENCIA",
+            &format!(
+                "activar_licencia {}: {} | archivo={} | huella_licencia_candidatas={} hoy={}",
+                origen,
+                detalle,
+                ruta,
+                candidatas,
+                chrono::Local::now().date_naive()
+            ),
+        );
+    };
+
     match validar_licencia(&ruta) {
         Ok(data) => {
-            let destino = get_licencia_path(&app)
-                .map_err(|e| format!("No se pudo determinar la ruta de licencia: {}", e))?;
+            let destino = get_licencia_path(&app).map_err(|e| {
+                registrar_rechazo("ruta_destino", e.clone());
+                format!("No se pudo determinar la ruta de licencia: {}", e)
+            })?;
             if let Some(parent) = destino.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("No se pudo crear directorio: {}", e))?;
+                fs::create_dir_all(parent).map_err(|e| {
+                    registrar_rechazo("crear_directorio", e.to_string());
+                    format!("No se pudo crear directorio: {}", e)
+                })?;
             }
 
             // Si el usuario elige la licencia que ya está instalada, copiarla
@@ -88,16 +126,21 @@ pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Re
             if !misma_ruta {
                 // Se lee primero y se escribe en un temporal para no destruir
                 // la licencia vigente si la copia falla a mitad de camino.
-                let contenido = fs::read(&ruta)
-                    .map_err(|e| format!("No se pudo leer la licencia: {}", e))?;
+                let contenido = fs::read(&ruta).map_err(|e| {
+                    registrar_rechazo("leer_archivo", e.to_string());
+                    format!("No se pudo leer la licencia: {}", e)
+                })?;
                 let temporal = destino.with_extension("lic.tmp");
-                fs::write(&temporal, contenido)
-                    .map_err(|e| format!("No se pudo escribir la licencia: {}", e))?;
+                fs::write(&temporal, contenido).map_err(|e| {
+                    registrar_rechazo("escribir_temporal", e.to_string());
+                    format!("No se pudo escribir la licencia: {}", e)
+                })?;
                 if fs::rename(&temporal, &destino).is_err() {
                     // Windows no reemplaza un archivo existente con rename.
                     let _ = fs::remove_file(&destino);
                     fs::rename(&temporal, &destino).map_err(|e| {
                         let _ = fs::remove_file(&temporal);
+                        registrar_rechazo("instalar_destino", e.to_string());
                         format!("No se pudo instalar la licencia: {}", e)
                     })?;
                 }
@@ -107,13 +150,25 @@ pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Re
             // La marca de demo usada se conserva: la prueba sigue siendo una sola vez.
             let _ = fs::remove_file(default_demo_path(destino.parent().unwrap_or(Path::new("."))));
 
-            db.licencia.invalidar();
+            // La licencia recién activada es el ancla de confianza: se
+            // reinicia el anti-rollback (y la caché) para que una fecha
+            // máxima antigua no vuelva a bloquear a los pocos minutos.
+            db.licencia.reiniciar_reloj();
+            applog::registrar_info(
+                &app_dir_log,
+                "LICENCIA",
+                &format!(
+                    "licencia activada: cliente={} emitida={} expira={} archivo={}",
+                    data.cliente, data.emitida, data.expira, ruta
+                ),
+            );
 
             let estado = estado_ok(&data, destino.parent().unwrap_or(Path::new(".")));
             Ok(estado)
         }
         Err(e) => {
             let app_dir = dir_datos(&app).unwrap_or_else(|_| PathBuf::from("."));
+            registrar_rechazo("validacion", format!("{} ({:?})", error_to_string(e.clone()), e));
             Ok(estado_error(&app_dir, error_to_string(e)))
         }
     }
@@ -126,10 +181,25 @@ pub fn generar_licencia_demo(app: AppHandle, db: State<Database>) -> Result<Lice
     let app_dir = dir_datos(&app)?;
     match generar_demo(&app_dir) {
         Ok(data) => {
-            db.licencia.invalidar();
+            // La demo recién generada también reinicia el anti-rollback:
+            // si no, la fecha máxima de un reloj antes adelantado la
+            // bloquearía en la siguiente comprobación.
+            db.licencia.reiniciar_reloj();
+            applog::registrar_info(
+                &app_dir,
+                "LICENCIA",
+                &format!("demo generada: expira={}", data.expira),
+            );
             Ok(estado_ok(&data, &app_dir))
         }
-        Err(e) => Ok(estado_error(&app_dir, error_to_string(e))),
+        Err(e) => {
+            applog::registrar_error(
+                &app_dir,
+                "LICENCIA",
+                &format!("generar demo rechazada: {} ({:?})", error_to_string(e.clone()), e),
+            );
+            Ok(estado_error(&app_dir, error_to_string(e)))
+        }
     }
 }
 

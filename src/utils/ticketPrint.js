@@ -44,6 +44,12 @@ function normalizarVenta(payload) {
     monto_efectivo: payload.monto_efectivo ?? 0,
     efectivo_recibido: payload.efectivo_recibido ?? null,
     cambio: payload.cambio ?? null,
+    metodo_pago: payload.metodo_pago ?? null,
+    referencia_pago: payload.referencia_pago ?? null,
+    comision_pago: payload.comision_pago ?? 0,
+    moneda_pago: payload.moneda_pago ?? null,
+    tasa_cambio: payload.tasa_cambio ?? 0,
+    monto_moneda_extranjera: payload.monto_moneda_extranjera ?? 0,
     items: (payload.items ?? []).map((i) => ({
       nombre: String(i.nombre ?? ""),
       cantidad: Number(i.cantidad ?? 0),

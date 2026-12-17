@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { KeyRound, Upload, AlertCircle, CheckCircle2, Fingerprint, Copy, QrCode, FlaskConical } from "lucide-react";
 import { QRCodeCanvas } from "qrcode.react";
 import { useLang } from "../i18n";
+import { registrarErrorApp } from "../utils/errorLog";
 
 function ActivacionLicencia({ onActivada, errorInicial }) {
   const { t } = useLang();
@@ -13,10 +14,19 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
   const [generandoDemo, setGenerandoDemo] = useState(false);
   const [error, setError] = useState(errorInicial || null);
 
+  // El motivo del rechazo puede llegar después del montaje (poll horario
+  // de App mientras estamos en esta pantalla): hay que reflejarlo.
+  useEffect(() => {
+    if (errorInicial) setError(errorInicial);
+  }, [errorInicial]);
+
   useEffect(() => {
     invoke("obtener_fingerprint")
       .then((fp) => setFingerprint(fp))
-      .catch((e) => setError(t("No se pudo obtener el identificador del equipo: {err}", { err: String(e) })))
+      .catch((e) => {
+        registrarErrorApp("activacion", String(e));
+        setError(t("No se pudo obtener el identificador del equipo: {err}", { err: String(e) }));
+      })
       .finally(() => setCargando(false));
   }, [t]);
 
@@ -43,6 +53,7 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
         setError(resultado.error || t("Error desconocido al activar la licencia"));
       }
     } catch (e) {
+      registrarErrorApp("activacion", String(e));
       setError(t("Error al seleccionar archivo: {err}", { err: String(e) }));
     }
 
@@ -62,6 +73,7 @@ function ActivacionLicencia({ onActivada, errorInicial }) {
         setError(resultado.error || t("Error desconocido al generar la prueba"));
       }
     } catch (e) {
+      registrarErrorApp("activacion/demo", String(e));
       setError(t("Error al generar la prueba: {err}", { err: String(e) }));
     }
 

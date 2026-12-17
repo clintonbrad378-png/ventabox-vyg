@@ -22,3 +22,6 @@ pub mod empleados;
 pub mod distribuidores;
 pub mod pricing;
 pub mod lan;
+pub mod error_log;
+pub mod clientes;
+pub mod caja;

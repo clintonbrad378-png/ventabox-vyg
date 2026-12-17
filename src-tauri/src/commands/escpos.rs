@@ -59,6 +59,18 @@ pub struct TicketPayload {
     #[serde(default)]
     pub cambio: Option<f64>,
     #[serde(default)]
+    pub metodo_pago: Option<String>,
+    #[serde(default)]
+    pub referencia_pago: Option<String>,
+    #[serde(default)]
+    pub comision_pago: f64,
+    #[serde(default)]
+    pub moneda_pago: Option<String>,
+    #[serde(default)]
+    pub tasa_cambio: f64,
+    #[serde(default)]
+    pub monto_moneda_extranjera: f64,
+    #[serde(default)]
     pub items: Vec<TicketItem>,
     #[serde(default)]
     pub total: f64,
@@ -328,8 +340,25 @@ fn construir_ticket(
     t.dos_con_ancho("TOTAL", &format!("${:.2}", p.total), (t.cols / 2).max(10));
     t.doble(false);
     t.bold(false);
+    fn etiqueta_metodo(metodo: &str) -> &'static str {
+        match metodo.trim().to_lowercase().as_str() {
+            "transferencia" => "Transferencia",
+            "transfermovil" => "Transfermovil",
+            "enzona" => "EnZona",
+            "mlc" => "MLC",
+            "zelle" => "Zelle",
+            "efectivo" => "Efectivo",
+            _ => "",
+        }
+    }
     if p.modo_pago.as_deref() == Some("mixto") {
         t.dos("Pago", "MIXTO");
+    }
+    if let Some(m) = p.metodo_pago.as_deref() {
+        let etiqueta = etiqueta_metodo(m);
+        if !etiqueta.is_empty() && m != "efectivo" {
+            t.dos("Metodo", etiqueta);
+        }
     }
     if let Some(r) = p.efectivo_recibido.filter(|r| r > &0.0) {
         t.dos("Recibido", &format!("${:.2}", r));
@@ -339,6 +368,27 @@ fn construir_ticket(
     }
     if p.monto_efectivo > 0.0 {
         t.dos("Efectivo", &format!("${:.2}", p.monto_efectivo));
+    }
+    if let Some(referencia) = p.referencia_pago.as_deref() {
+        let referencia = referencia.trim();
+        if !referencia.is_empty() {
+            t.dos("Referencia", &truncar(referencia, 24).trim_end().to_string());
+        }
+    }
+    if p.comision_pago > 0.005 {
+        t.dos("Comision", &format!("${:.2}", p.comision_pago));
+    }
+    if p.monto_moneda_extranjera > 0.005 {
+        let moneda = p.moneda_pago.as_deref().unwrap_or("").trim();
+        let etiqueta = if moneda.is_empty() {
+            "Equivale".to_string()
+        } else {
+            format!("Equivale ({})", moneda)
+        };
+        t.dos(&etiqueta, &format!("{:.2}", p.monto_moneda_extranjera));
+        if p.tasa_cambio > 0.0 && (p.tasa_cambio - 1.0).abs() > 0.0001 {
+            t.dos("Tasa", &format!("{:.2}", p.tasa_cambio));
+        }
     }
     if let Some(c) = p.cambio.filter(|c| c >= &0.0) {
         t.dos("CAMBIO", &format!("${:.2}", c));
@@ -371,6 +421,12 @@ mod test_terminales {
             monto_efectivo: 2.8,
             efectivo_recibido: Some(3.0),
             cambio: Some(0.2),
+            metodo_pago: Some("transfermovil".to_string()),
+            referencia_pago: Some("REF-123".to_string()),
+            comision_pago: 0.1,
+            moneda_pago: Some("CUP".to_string()),
+            tasa_cambio: 1.0,
+            monto_moneda_extranjera: 0.0,
             items: vec![TicketItem {
                 nombre: "Gaseosa 500 ml".to_string(),
                 cantidad: 2.0,
@@ -569,6 +625,12 @@ pub async fn probar_impresora_escpos(
         monto_efectivo: 0.0,
         efectivo_recibido: None,
         cambio: None,
+        metodo_pago: None,
+        referencia_pago: None,
+        comision_pago: 0.0,
+        moneda_pago: None,
+        tasa_cambio: 0.0,
+        monto_moneda_extranjera: 0.0,
         items: vec![TicketItem {
             nombre: "Ticket de prueba".to_string(),
             cantidad: 1.0,
