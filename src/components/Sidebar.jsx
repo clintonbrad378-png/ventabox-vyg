@@ -282,7 +282,7 @@ export default function Sidebar({ abierto = false, onCerrar, oculto = false, onO
           <div className="flex justify-center">
             <LanguageSwitcher />
           </div>
-          <p className="text-center text-surface-600 text-xs font-medium">v0.1.0</p>
+          <p className="text-center text-surface-600 text-xs font-medium">v2.0.0</p>
         </div>
       </aside>
     </>

@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Settings, Store, Users, Printer, Wifi, Save, Shield, SlidersHorizontal } from "lucide-react";
+import { Settings, Store, Users, Printer, Wifi, Save, Shield, SlidersHorizontal, Palette } from "lucide-react";
 import { useLang } from "../i18n";
 import { PageHeader, CollapsibleSection } from "../components/ui";
+import ThemeSection from "./configuracion/ThemeSection";
 import ShortcutsSection from "./configuracion/ShortcutsSection";
 import BackupSection from "./configuracion/BackupSection";
 import SyncSection from "./configuracion/SyncSection";
@@ -26,6 +27,15 @@ export default function Configuracion() {
         title={t("Ajustes")}
         subtitle={t("Cambia solo lo que necesites. Lo más importante está arriba.")}
       />
+
+      <CollapsibleSection title={t("Apariencia")} icon={Palette} defaultOpen={true}>
+        <div className="space-y-4">
+          <p className="text-sm text-surface-400">
+            {t("Colores y tema de la interfaz.")}
+          </p>
+          <ThemeSection />
+        </div>
+      </CollapsibleSection>
 
       <CollapsibleSection title={t("Mi negocio")} icon={Store} defaultOpen={true}>
         <div className="space-y-4">
