@@ -29,8 +29,11 @@ function Monospace({ children, className = "" }) {
   );
 }
 
-function resumenSincro(r) {
+function resumenSincro(r, t) {
   const partes = [];
+  if (r.ambito === "negocio" && r.negocio) {
+    partes.push(t("Inventario del negocio «{negocio}»", { negocio: r.negocio }));
+  }
   if (r.ventas_enviadas > 0 || r.ventas_fallidas > 0) {
     partes.push(`${r.ventas_enviadas} venta(s) enviada(s)${r.ventas_fallidas ? `, ${r.ventas_fallidas} con error` : ""}`);
   }
@@ -230,7 +233,7 @@ export default function WifiSection() {
       };
       const r = await invoke("lan_sincronizar_catalogo", { destino: d });
       setResultadoSincro(r);
-      success(t("Sincronización con la computadora: {resumen}", { resumen: resumenSincro(r) }));
+      success(t("Sincronización con la computadora: {resumen}", { resumen: resumenSincro(r, t) }));
       refrescarPendientes();
     } catch (e) {
       setErrorSincro(String(e));
@@ -249,7 +252,7 @@ export default function WifiSection() {
       <div className="space-y-4">
         <p className="text-sm text-surface-400">
           {t(
-            "Los dependientes venden desde el teléfono; al terminar el turno, activa el punto de acceso WiFi del teléfono y conecta la computadora a esa red; desde esta misma app en la computadora se reciben las ventas (se descuenta el stock, se suma a la caja y queda en el historial). La sincronización ahora es en ambos sentidos: los cambios que el gerente haga en la computadora (productos nuevos o editados, precios, stock de tienda y límite de transferencia) se bajan al teléfono con «Sincronizar con la computadora» y de manera automática después de cada envío."
+            "Los dependientes venden desde el teléfono; al terminar el turno, activa el punto de acceso WiFi del teléfono y conecta la computadora a esa red; desde esta misma app en la computadora se reciben las ventas (se descuenta el stock, se suma a la caja y queda en el historial). La sincronización ahora es en ambos sentidos: los cambios que el gerente haga en la computadora (productos nuevos o editados, precios, stock de la tienda o del negocio asignado y límite de transferencia) se bajan al teléfono con «Sincronizar con la computadora» y de manera automática después de cada envío."
           )}
         </p>
 
@@ -332,7 +335,7 @@ export default function WifiSection() {
                 <Badge variant="secondary" dot>{t("Esperando teléfonos…")}</Badge>
                 <p className="text-xs text-surface-500">
                   {t(
-                    "Mientras este servidor está activo, los teléfonos también pueden pedir los cambios hechos aquí: botón «Sincronizar con la computadora» en su app (o al terminar de enviar sus ventas). Se comparte catálogo, precios, stock de tienda y el límite de transferencia."
+                    "Mientras este servidor está activo, los teléfonos también pueden pedir los cambios hechos aquí: botón «Sincronizar con la computadora» en su app (o al terminar de enviar sus ventas). Se comparte catálogo, precios, inventario (de la tienda principal o del negocio asignado al punto) y el límite de transferencia."
                   )}
                 </p>
                 {dispositivos.length > 0 && (
@@ -346,9 +349,9 @@ export default function WifiSection() {
                         {d.negocio_id > 0 && d.negocio_nombre ? (
                           <> · {t("Punto: {nombre}", { nombre: d.negocio_nombre })}</>
                         ) : null}
-                        {d.en_linea ? (
-                          <> · <span className="text-success-500">{t("En línea")}</span></>
-                        ) : null}
+                        <> · {d.en_linea
+                          ? <span className="text-success-500">{t("En línea")}</span>
+                          : <span className="text-surface-400">{t("Desconectado")}</span>}</>
                       </p>
                     ))}
                   </div>
@@ -492,7 +495,7 @@ export default function WifiSection() {
                   <p className="text-danger-400">{errorSincro}</p>
                 ) : (
                   <>
-                    <p className="text-surface-300">{resumenSincro(resultadoSincro)}</p>
+                    <p className="text-surface-300">{resumenSincro(resultadoSincro, t)}</p>
                     {resultadoSincro.detalles?.length > 0 && (
                       <div className="text-surface-400 space-y-1">
                         {resultadoSincro.detalles.map((d, i) => (

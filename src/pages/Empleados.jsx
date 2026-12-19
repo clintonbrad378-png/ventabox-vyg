@@ -143,7 +143,7 @@ export default function Empleados() {
         invoke("resumen_salarios", { desde, hasta, negocioId: null }),
       ]);
       setEmpleados(emp || []);
-      setNegocios(neg || []);
+      setNegocios((neg || []).filter((n) => !n.bloqueado));
       setSalarios(sal || []);
       setResumen(res);
     } catch (e) {

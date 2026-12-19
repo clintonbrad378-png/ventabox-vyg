@@ -1,9 +1,11 @@
 mod applog;
+mod archivos;
 mod database;
 mod commands;
 mod fingerprint;
 mod license;
 mod pdf;
+mod plan;
 mod sync;
 mod util;
 
@@ -42,6 +44,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .plugin(puente_bt())
         .setup(|app| {
             let app_dir = app.path().app_data_dir()?;
@@ -110,10 +113,12 @@ pub fn run() {
             commands::license::obtener_estado_licencia,
             commands::license::activar_licencia,
             commands::license::generar_licencia_demo,
+            commands::license::estado_cajas,
             commands::error_log::registrar_error_app,
             commands::error_log::obtener_errores_recientes,
             commands::warehouses::listar_almacenes,
             commands::warehouses::crear_almacen,
+            commands::warehouses::activar_almacen_plan,
             commands::warehouses::eliminar_almacen,
             commands::warehouses::listar_inventario_almacen,
             commands::warehouses::transferir_desde_almacen,
@@ -194,6 +199,7 @@ pub fn run() {
             commands::expenses::toggle_incluir_en_calculo_merma,
             commands::cadena::listar_negocios,
             commands::cadena::crear_negocio,
+            commands::cadena::activar_negocio_plan,
             commands::cadena::editar_negocio,
             commands::cadena::eliminar_negocio,
             commands::cadena::listar_inventario_negocio,
@@ -260,6 +266,7 @@ pub fn run() {
             commands::lan::lan_dispositivos_conectados,
             commands::lan::lan_listar_puntos,
             commands::lan::lan_asignar_punto,
+            commands::lan::activar_wifi_punto_plan,
             commands::lan::lan_eliminar_punto,
             commands::lan::lan_obtener_auto,
             commands::lan::lan_guardar_auto,

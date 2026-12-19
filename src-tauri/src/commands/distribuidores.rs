@@ -6,6 +6,7 @@
 //! se alimenta de `compras` por monto total y número de compras.
 
 use chrono::Local;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -67,15 +68,20 @@ pub(crate) fn registrar_compra_interna(
         return Err("El distribuidor no existe o está inactivo".to_string());
     }
     if let Some(nid) = negocio_id {
-        let neg_existe: i64 = conn
+        let estado_neg: Option<i64> = conn
             .query_row(
-                "SELECT COUNT(*) FROM negocios WHERE id=?1 AND activo=1",
+                "SELECT COALESCE(bloqueado,0) FROM negocios WHERE id=?1 AND activo=1",
                 rusqlite::params![nid],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(|e| e.to_string())?;
-        if neg_existe == 0 {
-            return Err("El negocio seleccionado no existe".to_string());
+        match estado_neg {
+            None => return Err("El negocio seleccionado no existe".to_string()),
+            Some(b) if b != 0 => {
+                return Err(crate::plan::MSG_NEGOCIO_BLOQUEADO.to_string());
+            }
+            _ => {}
         }
     }
     let mut total = 0.0;

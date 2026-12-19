@@ -141,7 +141,7 @@ export default function WifiCajaCard() {
             {lan.dispositivos.slice(0, 6).map((d) => (
               <Badge
                 key={d.id}
-                variant={d.en_linea ? "success" : "secondary"}
+                variant={d.bloqueado ? "warning" : d.en_linea ? "success" : "secondary"}
                 size="sm"
                 dot
                 title={d.negocio_nombre || t("Tienda principal")}
@@ -150,6 +150,9 @@ export default function WifiCajaCard() {
                 {d.nombre || d.id.slice(0, 8)}
                 {d.negocio_id > 0 && d.negocio_nombre && (
                   <span className="text-primary-400">· {d.negocio_nombre}</span>
+                )}
+                {d.bloqueado && (
+                  <span className="font-medium">· {t("Bloqueado")}</span>
                 )}
                 {(d.ultima_conexion || "").length >= 16 && (
                   <span className="text-surface-500 font-mono">

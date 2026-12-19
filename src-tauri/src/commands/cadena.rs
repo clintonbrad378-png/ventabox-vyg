@@ -4,6 +4,7 @@
 // =============================================
 
 use chrono::Local;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use crate::database::Database;
@@ -17,6 +18,8 @@ pub struct Negocio {
     pub nombre: String,
     pub descripcion: String,
     pub activo: bool,
+    /// Bloqueado por el límite del Plan Básico (los datos se conservan).
+    pub bloqueado: bool,
     pub created_at: String,
 }
 
@@ -182,7 +185,7 @@ pub struct NegocioMermaInput {
 pub fn listar_negocios(db: State<Database>) -> Result<Vec<Negocio>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT id, nombre, descripcion, activo, created_at FROM negocios WHERE activo=1 ORDER BY nombre COLLATE NOCASE"
+        "SELECT id, nombre, descripcion, activo, COALESCE(bloqueado,0), created_at FROM negocios WHERE activo=1 ORDER BY nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map([], |row| {
         Ok(Negocio {
@@ -190,7 +193,8 @@ pub fn listar_negocios(db: State<Database>) -> Result<Vec<Negocio>, String> {
             nombre: row.get(1)?,
             descripcion: row.get(2)?,
             activo: row.get::<_, i64>(3)? != 0,
-            created_at: row.get(4)?,
+            bloqueado: row.get::<_, i64>(4)? != 0,
+            created_at: row.get(5)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -201,7 +205,7 @@ pub fn listar_negocios(db: State<Database>) -> Result<Vec<Negocio>, String> {
 /// Crea un nuevo negocio en la cadena.
 #[tauri::command]
 pub fn crear_negocio(db: State<Database>, input: NegocioInput) -> Result<Negocio, String> {
-    db.licencia.validar()?;
+    let es_pro = db.licencia.validar()?.es_pro();
     if input.nombre.trim().is_empty() {
         return Err("El nombre del negocio es obligatorio".to_string());
     }
@@ -209,8 +213,10 @@ pub fn crear_negocio(db: State<Database>, input: NegocioInput) -> Result<Negocio
     let desc = input.descripcion.unwrap_or_default();
 
     db.with_transaction(|conn| {
+        // Plan Básico: como máximo 1 negocio extra activo.
+        crate::plan::validar_limite_negocios(conn, es_pro)?;
         conn.execute(
-            "INSERT INTO negocios (nombre, descripcion, activo, created_at) VALUES (?1, ?2, 1, ?3)",
+            "INSERT INTO negocios (nombre, descripcion, activo, bloqueado, created_at) VALUES (?1, ?2, 1, 0, ?3)",
             rusqlite::params![input.nombre.trim(), desc.trim(), now],
         ).map_err(|e| {
             if e.to_string().contains("UNIQUE") {
@@ -222,9 +228,17 @@ pub fn crear_negocio(db: State<Database>, input: NegocioInput) -> Result<Negocio
         let id = conn.last_insert_rowid();
         Ok(Negocio {
             id, nombre: input.nombre.trim().to_string(),
-            descripcion: desc, activo: true, created_at: now,
+            descripcion: desc, activo: true, bloqueado: false, created_at: now,
         })
     })
+}
+
+/// Elige cuál negocio extra queda activo en Plan Básico; el resto se bloquea
+/// (sin borrar datos) hasta una nueva renovación Pro.
+#[tauri::command]
+pub fn activar_negocio_plan(db: State<Database>, id: i64) -> Result<(), String> {
+    let es_pro = db.licencia.validar()?.es_pro();
+    db.with_transaction(|conn| crate::plan::activar_negocio(conn, es_pro, id))
 }
 
 /// Edita nombre/descripcion de un negocio.
@@ -247,7 +261,9 @@ pub fn editar_negocio(db: State<Database>, id: i64, input: NegocioInput) -> Resu
 /// Elimina un negocio y en cascada su inventario, ventas y gastos.
 #[tauri::command]
 pub fn eliminar_negocio(db: State<Database>, id: i64) -> Result<(), String> {
-    db.licencia.validar()?;
+    let data = db.licencia.validar()?;
+    let es_pro = data.es_pro();
+    let cajas_extra = data.cajas_extra;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
         let (nombre,): (String,) = conn.query_row(
@@ -265,6 +281,11 @@ pub fn eliminar_negocio(db: State<Database>, id: i64) -> Result<(), String> {
             "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('delete', ?1, ?2)",
             rusqlite::params![format!("Se eliminó el negocio '{}' de la cadena", nombre), now],
         ).map_err(|e| e.to_string())?;
+
+        // Si se borra el único negocio extra activo, el Plan Básico debe
+        // habilitar otro de los bloqueados (sin perder datos) y recalcular
+        // qué puntos WiFi pueden operar.
+        crate::plan::sincronizar_bloqueos(conn, es_pro, cajas_extra)?;
         Ok(())
     })
 }
@@ -275,6 +296,7 @@ pub fn eliminar_negocio(db: State<Database>, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub fn listar_inventario_negocio(db: State<Database>, negocio_id: i64) -> Result<Vec<NegocioInventoryItem>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     let mut stmt = conn.prepare(
         "SELECT ni.id, ni.negocio_id, p.id, p.nombre, COALESCE(p.categoria,''),
                 ni.cantidad, ni.precio_venta, p.precio_unitario,
@@ -335,7 +357,8 @@ pub fn transferir_a_negocio(db: State<Database>, input: TransferirANegocioInput)
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
-        // Verificar negocio existe
+        // Verificar negocio existe y no está bloqueado
+        crate::plan::validar_negocio_operable(conn, input.negocio_id)?;
         let (nombre_negocio,): (String,) = conn.query_row(
             "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
             rusqlite::params![input.negocio_id],
@@ -439,12 +462,8 @@ pub fn registrar_venta_negocio(db: State<Database>, input: NegocioSaleInput) -> 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
-        // Verificar negocio
-        let _: (i64,) = conn.query_row(
-            "SELECT id FROM negocios WHERE id=?1 AND activo=1",
-            rusqlite::params![input.negocio_id],
-            |row| Ok((row.get(0)?,)),
-        ).map_err(|_| "Negocio no encontrado".to_string())?;
+        // Verificar negocio (existe, activo y no bloqueado por plan)
+        crate::plan::validar_negocio_operable(conn, input.negocio_id)?;
 
         let mut total = 0.0f64;
         let mut items_data: Vec<(i64, f64, f64, f64, f64, f64, String)> = Vec::new();
@@ -585,6 +604,7 @@ pub fn listar_ventas_negocio(
     hasta: Option<String>,
 ) -> Result<Vec<NegocioSale>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
 
     let filter = if desde.is_some() || hasta.is_some() {
         let mut parts = Vec::new();
@@ -683,6 +703,7 @@ pub fn entrar_a_negocio(db: State<Database>, input: NegocioEntryInput) -> Result
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
+        crate::plan::validar_negocio_operable(conn, input.negocio_id)?;
         let (nombre_negocio,): (String,) = conn.query_row(
             "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
             rusqlite::params![input.negocio_id],
@@ -776,6 +797,7 @@ pub fn eliminar_producto_de_negocio(
     db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
+        crate::plan::validar_negocio_operable(conn, negocio_id)?;
         let (nombre_negocio,): (String,) = conn.query_row(
             "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
             rusqlite::params![negocio_id],
@@ -832,6 +854,7 @@ pub fn descontinuar_sin_stock_negocio(db: State<Database>, negocio_id: i64) -> R
     db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
+        crate::plan::validar_negocio_operable(conn, negocio_id)?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM negocio_inventory WHERE negocio_id=?1 AND cantidad <= 0",
             rusqlite::params![negocio_id],
@@ -866,14 +889,12 @@ pub fn editar_venta_negocio(
 ) -> Result<String, String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
-        let n: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM negocio_sales WHERE id=?1",
+        let negocio_id: i64 = conn.query_row(
+            "SELECT negocio_id FROM negocio_sales WHERE id=?1",
             rusqlite::params![negocio_sale_id],
             |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("Venta de negocio no encontrada".to_string());
-        }
+        ).map_err(|_| "Venta de negocio no encontrada".to_string())?;
+        crate::plan::validar_negocio_operable(conn, negocio_id)?;
         conn.execute(
             "UPDATE negocio_sales SET dependiente=?1, notas=?2 WHERE id=?3",
             rusqlite::params![
@@ -897,6 +918,7 @@ pub fn deshacer_venta_negocio(db: State<Database>, negocio_sale_id: i64) -> Resu
             rusqlite::params![negocio_sale_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(|_| "Venta de negocio no encontrada".to_string())?;
+        crate::plan::validar_negocio_operable(conn, negocio_id)?;
 
         let items: Vec<(i64, f64)> = {
             let mut stmt = conn.prepare(
@@ -953,6 +975,7 @@ pub fn registrar_gasto_negocio(db: State<Database>, input: NegocioGastoInput) ->
     let desc = input.descripcion.unwrap_or_default();
 
     db.with_transaction(|conn| {
+        crate::plan::validar_negocio_operable(conn, input.negocio_id)?;
         conn.execute(
             "INSERT INTO negocio_gastos (negocio_id, categoria, descripcion, monto, fecha, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -974,6 +997,7 @@ pub fn listar_gastos_negocio(
     mes: Option<String>,
 ) -> Result<Vec<NegocioGasto>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     let filter = if let Some(m) = &mes {
         format!("AND strftime('%Y-%m', fecha) = '{}'", m.replace('\'', "''"))
     } else {
@@ -1002,6 +1026,17 @@ pub fn listar_gastos_negocio(
 pub fn eliminar_gasto_negocio(db: State<Database>, id: i64) -> Result<(), String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
+        let negocio_id: Option<i64> = conn
+            .query_row(
+                "SELECT negocio_id FROM negocio_gastos WHERE id=?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(nid) = negocio_id {
+            crate::plan::validar_negocio_operable(conn, nid)?;
+        }
         conn.execute("DELETE FROM negocio_gastos WHERE id=?1", rusqlite::params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1025,11 +1060,7 @@ pub fn registrar_merma_negocio(db: State<Database>, input: NegocioMermaInput) ->
     let destino = input.destino.unwrap_or_default();
 
     db.with_transaction(|conn| {
-        let _: (i64,) = conn.query_row(
-            "SELECT id FROM negocios WHERE id=?1 AND activo=1",
-            rusqlite::params![input.negocio_id],
-            |row| Ok((row.get(0)?,)),
-        ).map_err(|_| "Negocio no encontrado".to_string())?;
+        crate::plan::validar_negocio_operable(conn, input.negocio_id)?;
 
         let (nombre, precio_costo, precio_venta, stock, um): (String, f64, f64, f64, String) = conn.query_row(
             "SELECT p.nombre, p.precio_unitario, ni.precio_venta, ni.cantidad,
@@ -1108,6 +1139,7 @@ pub fn listar_mermas_negocio(
     mes: Option<String>,
 ) -> Result<Vec<NegocioMerma>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     let filter = if let Some(m) = &mes {
         format!("AND strftime('%Y-%m', nm.created_at) = '{}'", m.replace('\'', "''"))
     } else {
@@ -1153,6 +1185,7 @@ pub fn eliminar_merma_negocio(db: State<Database>, id: i64) -> Result<String, St
             rusqlite::params![id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         ).map_err(|_| "Merma no encontrada".to_string())?;
+        crate::plan::validar_negocio_operable(conn, negocio_id)?;
 
         let gasto_id: Option<i64> = conn.query_row(
             "SELECT gasto_id FROM negocio_mermas WHERE id=?1",
@@ -1198,6 +1231,7 @@ pub struct NegocioConfig {
 #[tauri::command]
 pub fn obtener_config_negocio(db: State<Database>, negocio_id: i64) -> Result<NegocioConfig, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     let limite: f64 = conn.query_row(
         "SELECT COALESCE(limite_transferencia, 0) FROM negocio_config WHERE negocio_id=?1",
         rusqlite::params![negocio_id],
@@ -1216,6 +1250,7 @@ pub fn guardar_config_negocio(db: State<Database>, negocio_id: i64, limite_trans
     }
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
+        crate::plan::validar_negocio_operable(conn, negocio_id)?;
         conn.execute(
             "INSERT INTO negocio_config (negocio_id, limite_transferencia, updated_at)
              VALUES (?1, ?2, ?3)
@@ -1248,6 +1283,7 @@ pub fn obtener_resumen_pagos_negocio(
     hasta: String,
 ) -> Result<NegocioResumenPagos, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     conn.query_row(
         "SELECT COUNT(*),
                 COALESCE(SUM(CASE WHEN COALESCE(modo_pago,'efectivo') = 'efectivo' THEN 1 ELSE 0 END), 0),
@@ -1296,6 +1332,7 @@ pub fn obtener_resumen_gastos_negocio(
     hasta: String,
 ) -> Result<NegocioResumenGastos, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     let mut stmt = conn.prepare(
         "SELECT categoria, COALESCE(SUM(monto), 0) as total
          FROM negocio_gastos
@@ -1350,6 +1387,7 @@ pub fn obtener_evolucion_mensual_negocio(
 ) -> Result<Vec<NegocioEvolucionMensual>, String> {
     use chrono::Datelike;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     let meses = meses.clamp(1, 36);
     let now = Local::now();
     let (mut y, mut m) = (now.year(), now.month());
@@ -1459,7 +1497,9 @@ pub fn obtener_analitica_cadena(
 
     let negocios: Vec<(i64, String)> = {
         let mut stmt = conn.prepare(
-            "SELECT id, nombre FROM negocios WHERE activo=1 ORDER BY nombre COLLATE NOCASE"
+            "SELECT id, nombre FROM negocios
+             WHERE activo=1 AND COALESCE(bloqueado,0)=0
+             ORDER BY nombre COLLATE NOCASE"
         ).map_err(|e| e.to_string())?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|e| e.to_string())?
@@ -1914,7 +1954,9 @@ pub fn obtener_dashboard_cadena(db: State<Database>) -> Result<CadenaDashboard, 
 
     let negocios_raw: Vec<(i64, String)> = {
         let mut stmt = conn.prepare(
-            "SELECT id, nombre FROM negocios WHERE activo=1 ORDER BY nombre COLLATE NOCASE"
+            "SELECT id, nombre FROM negocios
+             WHERE activo=1 AND COALESCE(bloqueado,0)=0
+             ORDER BY nombre COLLATE NOCASE"
         ).map_err(|e| e.to_string())?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(|e| e.to_string())?
@@ -2062,6 +2104,7 @@ pub fn obtener_top_productos_negocio(
     limite: Option<i64>,
 ) -> Result<Vec<NegocioTopProducto>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_negocio_operable(&conn, negocio_id)?;
     let limite = limite.unwrap_or(20).clamp(1, 100);
     let mut stmt = conn.prepare(
         "SELECT nsi.product_id, p.nombre,

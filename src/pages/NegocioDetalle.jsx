@@ -126,8 +126,12 @@ export default function NegocioDetalle() {
         invoke("obtener_dashboard_cadena"),
       ]);
       const found = negociosList.find((n) => n.id === nid);
-      if (!found) {
-        error(t("Negocio no encontrado"));
+      if (!found || found.bloqueado) {
+        error(
+          found?.bloqueado
+            ? t("Este negocio está bloqueado por el límite del Plan Básico")
+            : t("Negocio no encontrado")
+        );
         navigate("/cadena");
         return;
       }
@@ -244,7 +248,7 @@ export default function NegocioDetalle() {
         invoke("listar_inventario_tienda"),
         invoke("listar_almacenes").catch(() => []),
       ]);
-      const lista = almacenes || [];
+      const lista = (almacenes || []).filter((a) => !a.bloqueado);
       setAlmacenesReab(lista);
       // La lista se recarga en cada apertura: conservar la selección solo si
       // el almacén sigue existiendo; si no, usar el primero (o limpiar).

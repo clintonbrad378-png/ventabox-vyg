@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use tauri::AppHandle;
 use tauri::Manager;
 use tauri::State;
+use crate::archivos;
 use crate::database::Database;
 
 fn get_qr_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -13,21 +14,32 @@ fn get_qr_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(qr_dir)
 }
 
+/// Detecta el formato real de la imagen por su firma. En Android el URI
+/// `content://` elegido por el usuario normalmente no incluye la extensión.
+fn extension_imagen(datos: &[u8]) -> Option<&'static str> {
+    if datos.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if datos.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if datos.starts_with(b"GIF87a") || datos.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if datos.len() >= 12 && &datos[0..4] == b"RIFF" && &datos[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 pub fn save_qr_image(app: AppHandle, db: State<Database>, source_path: String) -> Result<String, String> {
     db.licencia.validar()?;
-    let source = PathBuf::from(&source_path);
-    if !source.exists() {
-        return Err("El archivo seleccionado no existe".to_string());
-    }
+    // El origen puede ser una ruta normal (escritorio) o un URI content://
+    // (Android): siempre se lee con el plugin fs.
+    let datos = archivos::leer_bytes(&app, &source_path)
+        .map_err(|e| format!("No se pudo leer la imagen seleccionada: {}", e))?;
 
-    let ext = source.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase())
-        .unwrap_or_default();
-    if !["png", "jpg", "jpeg", "gif", "webp"].contains(&ext.as_str()) {
-        return Err("El archivo debe ser una imagen (PNG, JPG, GIF o WEBP)".to_string());
-    }
+    let ext = extension_imagen(&datos)
+        .ok_or_else(|| "El archivo debe ser una imagen (PNG, JPG, GIF o WEBP)".to_string())?;
 
     let qr_dir = get_qr_dir(&app)?;
     let filename = format!("qr_image.{}", ext);
@@ -44,7 +56,7 @@ pub fn save_qr_image(app: AppHandle, db: State<Database>, source_path: String) -
         }
     }
 
-    fs::copy(&source, &dest)
+    fs::write(&dest, &datos)
         .map_err(|e| format!("No se pudo copiar la imagen: {}", e))?;
 
     let dest_str = dest.to_string_lossy().to_string();

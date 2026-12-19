@@ -2,12 +2,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::applog;
+use crate::archivos;
 use crate::database::Database;
 use crate::fingerprint::{get_fingerprint, get_fingerprint_candidatas};
 use crate::license::{
-    LicenseData, default_demo_path, default_licencia_path, demo_disponible, dias_restantes,
-    error_to_string, generar_demo, validar_licencia,
+    LicenseData, LicenseError, default_demo_path, default_licencia_path, demo_disponible,
+    dias_restantes, error_to_string, generar_demo, validar_licencia_bytes,
 };
+use crate::plan::EstadoCajas;
 use tauri::AppHandle;
 use tauri::Manager;
 use tauri::State;
@@ -20,6 +22,8 @@ pub struct LicenseState {
     pub expira: Option<String>,
     pub dias_restantes: Option<i64>,
     pub es_demo: bool,
+    /// Plan Pro activado por la licencia firmada (feature "pro").
+    pub es_pro: bool,
     pub demo_disponible: bool,
     pub error: Option<String>,
 }
@@ -32,6 +36,7 @@ fn estado_ok(data: &LicenseData, app_dir: &Path) -> LicenseState {
         expira: Some(data.expira.clone()),
         dias_restantes: dias_restantes(&data.expira),
         es_demo: data.fingerprint_method.as_deref() == Some("demo"),
+        es_pro: data.es_pro(),
         demo_disponible: demo_disponible(app_dir),
         error: None,
     }
@@ -45,6 +50,7 @@ fn estado_error(app_dir: &Path, error: String) -> LicenseState {
         expira: None,
         dias_restantes: None,
         es_demo: false,
+        es_pro: false,
         demo_disponible: demo_disponible(app_dir),
         error: Some(error),
     }
@@ -75,7 +81,23 @@ pub fn obtener_fingerprint(app: AppHandle) -> Result<String, String> {
 pub fn obtener_estado_licencia(app: AppHandle, db: State<Database>) -> LicenseState {
     let app_dir = dir_datos(&app).unwrap_or_else(|_| PathBuf::from("."));
     match db.licencia.validar() {
-        Ok(data) => estado_ok(&data, &app_dir),
+        Ok(data) => {
+            // Mantiene los bloqueos de plan y el cupo de cajas sincronizados
+            // con la licencia vigente (p. ej. al bajar de Pro a Básico o
+            // renovar con menos cajas extra).
+            let es_pro = data.es_pro();
+            let cajas_extra = data.cajas_extra;
+            if let Err(e) = db
+                .with_transaction(|conn| crate::plan::sincronizar_bloqueos(conn, es_pro, cajas_extra))
+            {
+                applog::registrar_error(
+                    &app_dir,
+                    "LICENCIA",
+                    &format!("no se pudieron sincronizar los bloqueos del plan: {}", e),
+                );
+            }
+            estado_ok(&data, &app_dir)
+        }
         Err(e) => estado_error(&app_dir, e),
     }
 }
@@ -104,7 +126,20 @@ pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Re
         );
     };
 
-    match validar_licencia(&ruta) {
+    // En Android el diálogo devuelve un URI content://; en escritorio una
+    // ruta normal. `archivos::leer_bytes` soporta ambos.
+    let contenido = match archivos::leer_bytes(&app, &ruta) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            registrar_rechazo("leer_archivo", e);
+            return Ok(estado_error(
+                &app_dir_log,
+                error_to_string(LicenseError::ArchivoNoEncontrado),
+            ));
+        }
+    };
+
+    match validar_licencia_bytes(&contenido) {
         Ok(data) => {
             let destino = get_licencia_path(&app).map_err(|e| {
                 registrar_rechazo("ruta_destino", e.clone());
@@ -124,14 +159,10 @@ pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Re
                 _ => false,
             };
             if !misma_ruta {
-                // Se lee primero y se escribe en un temporal para no destruir
+                // Se escribe el contenido ya leído en un temporal para no destruir
                 // la licencia vigente si la copia falla a mitad de camino.
-                let contenido = fs::read(&ruta).map_err(|e| {
-                    registrar_rechazo("leer_archivo", e.to_string());
-                    format!("No se pudo leer la licencia: {}", e)
-                })?;
                 let temporal = destino.with_extension("lic.tmp");
-                fs::write(&temporal, contenido).map_err(|e| {
+                fs::write(&temporal, &contenido).map_err(|e| {
                     registrar_rechazo("escribir_temporal", e.to_string());
                     format!("No se pudo escribir la licencia: {}", e)
                 })?;
@@ -154,6 +185,15 @@ pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Re
             // reinicia el anti-rollback (y la caché) para que una fecha
             // máxima antigua no vuelva a bloquear a los pocos minutos.
             db.licencia.reiniciar_reloj();
+            if let Err(e) = db.with_transaction(|conn| {
+                crate::plan::sincronizar_bloqueos(conn, data.es_pro(), data.cajas_extra)
+            }) {
+                applog::registrar_error(
+                    &app_dir_log,
+                    "LICENCIA",
+                    &format!("no se pudieron sincronizar los bloqueos del plan: {}", e),
+                );
+            }
             applog::registrar_info(
                 &app_dir_log,
                 "LICENCIA",
@@ -185,6 +225,15 @@ pub fn generar_licencia_demo(app: AppHandle, db: State<Database>) -> Result<Lice
             // si no, la fecha máxima de un reloj antes adelantado la
             // bloquearía en la siguiente comprobación.
             db.licencia.reiniciar_reloj();
+            if let Err(e) = db.with_transaction(|conn| {
+                crate::plan::sincronizar_bloqueos(conn, data.es_pro(), data.cajas_extra)
+            }) {
+                applog::registrar_error(
+                    &app_dir,
+                    "LICENCIA",
+                    &format!("no se pudieron sincronizar los bloqueos del plan: {}", e),
+                );
+            }
             applog::registrar_info(
                 &app_dir,
                 "LICENCIA",
@@ -201,6 +250,20 @@ pub fn generar_licencia_demo(app: AppHandle, db: State<Database>) -> Result<Lice
             Ok(estado_error(&app_dir, error_to_string(e)))
         }
     }
+}
+
+/// Estado del cupo de cajas de la licencia. Valida primero la licencia (si
+/// está vencida o es inválida devuelve error sin tocar bloqueos) y, dentro de
+/// una transacción, sincroniza bloqueos y calcula el estado para la UI.
+#[tauri::command]
+pub fn estado_cajas(db: State<Database>) -> Result<EstadoCajas, String> {
+    let data = db.licencia.validar()?;
+    let es_pro = data.es_pro();
+    let cajas_extra = data.cajas_extra;
+    db.with_transaction(|conn| {
+        crate::plan::sincronizar_bloqueos(conn, es_pro, cajas_extra)?;
+        crate::plan::estado_cajas(conn, cajas_extra)
+    })
 }
 
 fn get_licencia_path(app: &AppHandle) -> Result<PathBuf, String> {

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   Warehouse, Plus, Trash2, RefreshCw, Search, Store,
   Truck, PackagePlus, Send, Check, Pencil, Printer,
-  Download, List, X,
+  Download, List, X, Lock,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
@@ -30,6 +30,8 @@ export default function Almacenes() {
     return saved === null ? true : saved === "true";
   });
   const [negocios, setNegocios] = useState([]);
+  const [esPro, setEsPro] = useState(false);
+  const [activandoId, setActivandoId] = useState(null);
 
   // Crear almacén
   const [showCrear, setShowCrear] = useState(false);
@@ -66,23 +68,31 @@ export default function Almacenes() {
   const [distForm, setDistForm] = useState({ cantidad: "", precio_venta: "", stock_minimo: "" });
   const [distribuyendo, setDistribuyendo] = useState(false);
 
-  const almacenSel = almacenes.find((a) => a.id === selectedId) || null;
+  const almacenSel = almacenes.find((a) => a.id === selectedId && !a.bloqueado) || null;
 
   const cargar = useCallback(async () => {
     setLoading(true);
     try {
+      // La consulta de licencia sincroniza los bloqueos del plan antes de
+      // listar: así la UI ve el estado real aunque la licencia haya cambiado.
+      const estado = await invoke("obtener_estado_licencia").catch(() => null);
       const [lista, negs] = await Promise.all([
         invoke("listar_almacenes"),
         invoke("listar_negocios").catch(() => []),
       ]);
-      setAlmacenes(lista || []);
+      const almacenesLista = lista || [];
+      setEsPro(!!estado?.es_pro);
+      setAlmacenes(almacenesLista);
       setNegocios(negs || []);
-      if (lista?.length && !selectedId) setSelectedId(lista[0].id);
-      if (lista?.length && selectedId && !lista.some((a) => a.id === selectedId)) {
-        setSelectedId(lista[0].id);
-      }
-      if (!lista?.length) {
-        setSelectedId(null);
+      // Preferir siempre un almacén habilitado por el plan; si el
+      // seleccionado quedó bloqueado, pasar al primero disponible.
+      setSelectedId((prev) => {
+        const actual = almacenesLista.find((a) => a.id === prev);
+        if (actual && !actual.bloqueado) return prev;
+        const preferido = almacenesLista.find((a) => !a.bloqueado) || almacenesLista[0];
+        return preferido ? preferido.id : null;
+      });
+      if (!almacenesLista.length) {
         setInventario([]);
       }
     } catch (e) {
@@ -90,7 +100,7 @@ export default function Almacenes() {
     } finally {
       setLoading(false);
     }
-  }, [error, selectedId]);
+  }, [error]);
 
   const cargarInventario = useCallback(async () => {
     if (!selectedId) {
@@ -150,11 +160,24 @@ export default function Almacenes() {
       success(t("Almacén creado correctamente"));
       setShowCrear(false);
       setNuevoNombre("");
-      const lista = await invoke("listar_almacenes");
-      setAlmacenes(lista || []);
       setSelectedId(creado.id);
+      await cargar();
     } catch (e) {
       error(String(e));
+    }
+  }
+
+  async function activarAlmacenPlan(almacen) {
+    setActivandoId(almacen.id);
+    try {
+      await invoke("activar_almacen_plan", { id: almacen.id });
+      success(t("Almacén activado. Los demás quedan bloqueados hasta nueva renovación Pro."));
+      setSelectedId(almacen.id);
+      await cargar();
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setActivandoId(null);
     }
   }
 
@@ -163,12 +186,14 @@ export default function Almacenes() {
     try {
       await invoke("eliminar_almacen", { id });
       success(t("Almacén eliminado"));
-      setAlmacenes((prev) => prev.filter((a) => a.id !== id));
       if (selectedId === id) {
-        const resto = almacenes.filter((a) => a.id !== id);
-        setSelectedId(resto[0]?.id ?? null);
+        setSelectedId(null);
         setInventario([]);
       }
+      // Recarga con el estado de licencia actualizado: si se borró el único
+      // almacén extra activo, el backend habilita otro de los bloqueados.
+      await cargar();
+      cargarInventario();
     } catch (e) {
       error(String(e));
     }
@@ -294,7 +319,8 @@ export default function Almacenes() {
   function abrirDistribuir(item) {
     setShowDistribuir(item);
     setDestinoTipo("tienda");
-    setDestinoNegocioId(negocios[0]?.id ? String(negocios[0].id) : "");
+    const negocioDestino = negocios.find((n) => !n.bloqueado);
+    setDestinoNegocioId(negocioDestino ? String(negocioDestino.id) : "");
     setDistForm({ cantidad: "", precio_venta: "", stock_minimo: "" });
   }
 
@@ -419,8 +445,12 @@ export default function Almacenes() {
     }
   }
 
-  const destinoNegocioOptions = negocios.map((n) => ({ value: String(n.id), label: n.nombre }));
+  const destinoNegocioOptions = negocios
+    .filter((n) => !n.bloqueado)
+    .map((n) => ({ value: String(n.id), label: n.nombre }));
   const prodEntrarSel = catalogo.find((p) => String(p.id) === entrarForm.product_id);
+  const extrasActivos = almacenes.filter((a) => !a.bloqueado).length;
+  const limiteAlcanzado = !esPro && extrasActivos >= 1;
 
   return (
     <div className="space-y-6 h-[calc(100vh-120px)] flex flex-col">
@@ -438,10 +468,24 @@ export default function Almacenes() {
           <Button variant="outline" icon={RefreshCw} onClick={() => { cargar(); cargarInventario(); }} disabled={loading}>
             {t("Actualizar")}
           </Button>
-          <Button onClick={() => { setNuevoNombre(""); setShowCrear(true); }} icon={Plus}>
+          <Button
+            onClick={() => { setNuevoNombre(""); setShowCrear(true); }}
+            icon={Plus}
+            disabled={limiteAlcanzado}
+            title={limiteAlcanzado ? t("El Plan Básico solo permite 1 almacén extra activo. Activa el Plan Pro para crear más.") : undefined}
+          >
             {t("Nuevo Almacén")}
           </Button>
         </div>
+      </div>
+
+      <div className={`rounded-xl border px-4 py-3 text-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 shrink-0 ${esPro ? "border-primary-500/30 bg-primary-500/5 text-primary-300" : "border-warning-500/30 bg-warning-500/5 text-warning-500"}`}>
+        <span>
+          {esPro
+            ? t("Plan Pro activo: puedes crear y operar negocios y almacenes sin límite. Los puntos WiFi dependen del cupo de cajas de la licencia (cajas extra).")
+            : t("Plan Básico: solo puedes mantener 1 almacén extra activo. Los demás quedan bloqueados sin borrar sus datos; elige cuál mantener o activa el Plan Pro.")}
+        </span>
+        {!esPro && limiteAlcanzado && <Badge variant="warning" size="sm">{t("Límite del Plan Básico alcanzado")}</Badge>}
       </div>
 
       {/* Selector de almacenes */}
@@ -458,31 +502,57 @@ export default function Almacenes() {
           </div>
         ) : (
           almacenes.map((a) => {
-            const activo = a.id === selectedId;
+            const bloqueado = !!a.bloqueado;
+            const activo = !bloqueado && a.id === selectedId;
             return (
               <div
                 key={a.id}
-                onClick={() => { setSelectedId(a.id); setBusqueda(""); setFiltroCat(""); }}
-                className={`rounded-xl border p-5 flex items-center justify-between cursor-pointer transition-colors ${
-                  activo
-                    ? "border-primary-500/50 bg-primary-500/5"
-                    : "border-surface-700 bg-surface-800/50 hover:border-primary-500/30"
+                onClick={bloqueado ? undefined : () => { setSelectedId(a.id); setBusqueda(""); setFiltroCat(""); }}
+                className={`rounded-xl border p-5 flex flex-col gap-3 transition-colors ${
+                  bloqueado
+                    ? "border-warning-500/40 bg-warning-500/5"
+                    : activo
+                      ? "border-primary-500/50 bg-primary-500/5 cursor-pointer"
+                      : "border-surface-700 bg-surface-800/50 hover:border-primary-500/30 cursor-pointer"
                 }`}
               >
-                <div className="min-w-0">
-                  <h3 className="font-semibold text-surface-50 flex items-center gap-2">
-                    {a.nombre}
-                    {activo && <Badge variant="primary" size="xs">{t("Seleccionado")}</Badge>}
-                  </h3>
-                  <p className="text-xs text-surface-500 mt-1">{t("Creado: {fecha}", { fecha: a.created_at?.slice(0, 10) })}</p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="font-semibold text-surface-50 flex items-center gap-2 flex-wrap">
+                      {a.nombre}
+                      {bloqueado ? (
+                        <Badge variant="warning" size="xs" icon={Lock}>{t("Bloqueado")}</Badge>
+                      ) : activo ? (
+                        <Badge variant="primary" size="xs">{t("Seleccionado")}</Badge>
+                      ) : null}
+                    </h3>
+                    <p className="text-xs text-surface-500 mt-1">{t("Creado: {fecha}", { fecha: a.created_at?.slice(0, 10) })}</p>
+                  </div>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); eliminar(a.id); }}
+                    className="text-surface-500 hover:text-danger-500 p-2 rounded-lg hover:bg-danger-500/10 transition-colors shrink-0"
+                    aria-label={t("Eliminar almacén")}
+                  >
+                    <Trash2 size={16} strokeWidth={1.5} />
+                  </button>
                 </div>
-                <button
-                  onClick={(e) => { e.stopPropagation(); eliminar(a.id); }}
-                  className="text-surface-500 hover:text-danger-500 p-2 rounded-lg hover:bg-danger-500/10 transition-colors"
-                  aria-label={t("Eliminar almacén")}
-                >
-                  <Trash2 size={16} strokeWidth={1.5} />
-                </button>
+                {bloqueado && (
+                  <>
+                    <p className="text-xs text-warning-500 bg-warning-500/10 border border-warning-500/20 rounded-lg px-3 py-2">
+                      {t("Bloqueado por el límite del Plan Básico. Sus datos se conservan; elige «Mantener activo» para usarlo o activa el Plan Pro.")}
+                    </p>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={Check}
+                      className="w-full justify-center"
+                      disabled={activandoId === a.id}
+                      onClick={(e) => { e.stopPropagation(); activarAlmacenPlan(a); }}
+                    >
+                      {t("Mantener activo")}
+                    </Button>
+                  </>
+                )}
               </div>
             );
           })

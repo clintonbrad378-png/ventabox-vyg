@@ -38,6 +38,22 @@ pub struct LicenseData {
     pub features: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint_method: Option<String>,
+    /// Cupo firmado de cajas/móviles extra. `None` = licencia legacy sin
+    /// límite; `Some(n)` = límite de `n` móviles extra (siempre se serializa,
+    /// incluso `0`, para que la firma lo cubra).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cajas_extra: Option<u32>,
+}
+
+impl LicenseData {
+    /// Plan Pro: se activa únicamente cuando la licencia firmada incluye la
+    /// característica "pro". Las licencias básicas antiguas (o la demo, sin
+    /// features) siguen siendo válidas con el Plan Básico.
+    pub fn es_pro(&self) -> bool {
+        self.features
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case("pro"))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -82,12 +98,13 @@ pub fn error_to_string(e: LicenseError) -> String {
 }
 
 pub fn validar_licencia(ruta: &str) -> Result<LicenseData, LicenseError> {
-    let contenido = fs::read_to_string(ruta)
-        .map_err(|_| LicenseError::ArchivoNoEncontrado)?;
+    let contenido = fs::read(ruta).map_err(|_| LicenseError::ArchivoNoEncontrado)?;
+    validar_licencia_bytes(&contenido)
+}
 
-    let license_file: LicenseFile = serde_json::from_str(&contenido)
-        .map_err(|_| LicenseError::FormatoInvalido)?;
-
+/// Valida firma, formato y vigencia de un `.lic` ya leído (archivo de disco o
+/// contenido de un URI de Android).
+pub fn validar_licencia_bytes(contenido: &[u8]) -> Result<LicenseData, LicenseError> {
     let public_key_bytes = general_purpose::STANDARD
         .decode(PUBLIC_KEY_B64)
         .map_err(|_| LicenseError::ClavePublicaInvalida)?;
@@ -96,6 +113,19 @@ pub fn validar_licencia(ruta: &str) -> Result<LicenseData, LicenseError> {
         public_key_bytes.as_slice().try_into()
             .map_err(|_| LicenseError::ClavePublicaInvalida)?
     ).map_err(|_| LicenseError::ClavePublicaInvalida)?;
+
+    validar_licencia_con_clave(contenido, &verifying_key)
+}
+
+/// Valida un `.lic` con una clave pública explícita. La app usa la clave de
+/// producción vía `validar_licencia_bytes`; los tests usan una clave propia
+/// para poder firmar vectores sin la privada real.
+fn validar_licencia_con_clave(
+    contenido: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<LicenseData, LicenseError> {
+    let license_file: LicenseFile = serde_json::from_slice(contenido)
+        .map_err(|_| LicenseError::FormatoInvalido)?;
 
     let sig_bytes = general_purpose::STANDARD
         .decode(&license_file.signature)
@@ -249,6 +279,7 @@ pub fn generar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
         expira: fin,
         features: Vec::new(),
         fingerprint_method: Some("demo".to_string()),
+        cajas_extra: Some(0),
     })
 }
 
@@ -290,6 +321,7 @@ pub fn validar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
         expira: demo.fin,
         features: Vec::new(),
         fingerprint_method: Some("demo".to_string()),
+        cajas_extra: Some(0),
     })
 }
 
@@ -581,9 +613,13 @@ mod tests {
         assert_eq!(data.cliente, "DEMO");
         assert_eq!(data.fingerprint_method.as_deref(), Some("demo"));
         assert_eq!(dias_restantes(&data.expira), Some(7));
+        assert_eq!(data.cajas_extra, Some(0), "la demo es Básico con 0 cajas extra");
+        assert!(!data.es_pro(), "la demo nunca es Pro");
 
         let validada = validar_demo(&dir).expect("La demo debe validar");
         assert_eq!(validada.expira, data.expira);
+        assert_eq!(validada.cajas_extra, Some(0));
+        assert!(!validada.es_pro());
 
         // La demo también vale por la vía instalada (sin licencia real)
         let instalada = validar_licencia_instalada(&default_licencia_path(&dir), &dir)
@@ -683,5 +719,118 @@ mod tests {
         assert_eq!(veces, 1, "el mismo error se deduplica (1h):\n{log}");
         assert!(log.contains("No se encontró archivo de licencia"), "detalle: {log}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- Firma de licencias con cajas_extra -------------------------------
+
+    use ed25519_dalek::{Signer, SigningKey};
+
+    /// Clave de prueba: permite firmar vectores sin la clave privada real.
+    fn clave_test() -> SigningKey {
+        SigningKey::from_bytes(&[42u8; 32])
+    }
+
+    /// Datos válidos para este equipo (fingerprint real) con vencimiento
+    /// futuro, para que la validación solo dependa de la firma.
+    fn data_base() -> LicenseData {
+        LicenseData {
+            cliente: "Cliente Prueba".into(),
+            fingerprint: get_fingerprint().expect("El fingerprint debe obtenerse"),
+            emitida: "2026-01-01".into(),
+            expira: (Local::now().date_naive() + Days::new(365)).to_string(),
+            features: vec!["inventario".into(), "reportes".into()],
+            fingerprint_method: None,
+            cajas_extra: None,
+        }
+    }
+
+    fn archivo_firmado(data: &LicenseData, clave: &SigningKey) -> Vec<u8> {
+        let data_json = serde_json::to_string(data).unwrap();
+        let firma = clave.sign(data_json.as_bytes());
+        let archivo = LicenseFile {
+            data: data.clone(),
+            signature: general_purpose::STANDARD.encode(firma.to_bytes()),
+        };
+        serde_json::to_vec(&archivo).unwrap()
+    }
+
+    /// Modifica el JSON del archivo (no la firma) para simular manipulación.
+    fn manipular_archivo(archivo: &[u8], f: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let mut valor: serde_json::Value = serde_json::from_slice(archivo).unwrap();
+        f(&mut valor);
+        serde_json::to_vec(&valor).unwrap()
+    }
+
+    fn validar_con_clave(archivo: &[u8]) -> Result<LicenseData, LicenseError> {
+        validar_licencia_con_clave(archivo, &clave_test().verifying_key())
+    }
+
+    #[test]
+    fn licencia_nueva_con_cero_cajas_extra_serializa_al_final_y_valida() {
+        let mut data = data_base();
+        data.cajas_extra = Some(0);
+        let data_json = serde_json::to_string(&data).unwrap();
+        assert!(
+            data_json.ends_with(r#""cajas_extra":0}"#),
+            "cajas_extra:0 debe serializarse al final: {data_json}"
+        );
+
+        let archivo = archivo_firmado(&data, &clave_test());
+        let validada = validar_con_clave(&archivo).expect("La firma nueva debe validar");
+        assert_eq!(validada.cajas_extra, Some(0));
+    }
+
+    #[test]
+    fn licencia_con_cajas_extra_positivas_conserva_el_valor() {
+        let mut data = data_base();
+        data.cajas_extra = Some(5);
+        let archivo = archivo_firmado(&data, &clave_test());
+        let validada = validar_con_clave(&archivo).expect("La firma nueva debe validar");
+        assert_eq!(validada.cajas_extra, Some(5));
+    }
+
+    #[test]
+    fn licencia_legacy_sin_cajas_extra_sigue_validando() {
+        let data = data_base();
+        let data_json = serde_json::to_string(&data).unwrap();
+        assert!(
+            !data_json.contains("cajas_extra"),
+            "una legacy no debe serializar el campo: {data_json}"
+        );
+
+        let archivo = archivo_firmado(&data, &clave_test());
+        let validada = validar_con_clave(&archivo).expect("La legacy debe validar igual que antes");
+        assert_eq!(validada.cajas_extra, None);
+    }
+
+    #[test]
+    fn manipular_cajas_extra_invalida_la_firma() {
+        let clave = clave_test();
+
+        // Nueva (Some(0)) alterada a 1.
+        let mut nueva = data_base();
+        nueva.cajas_extra = Some(0);
+        let archivo_nueva = archivo_firmado(&nueva, &clave);
+        let alterada = manipular_archivo(&archivo_nueva, |v| {
+            v["data"]["cajas_extra"] = serde_json::json!(1);
+        });
+        assert!(matches!(validar_con_clave(&alterada), Err(LicenseError::FirmaInvalida)));
+
+        // Nueva (Some(0)) a la que se le quita el campo.
+        let sin_campo = manipular_archivo(&archivo_nueva, |v| {
+            v["data"].as_object_mut().unwrap().remove("cajas_extra");
+        });
+        assert!(matches!(validar_con_clave(&sin_campo), Err(LicenseError::FirmaInvalida)));
+
+        // Legacy (None) a la que se le agrega cajas_extra.
+        let archivo_legacy = archivo_firmado(&data_base(), &clave);
+        let con_campo = manipular_archivo(&archivo_legacy, |v| {
+            v["data"]["cajas_extra"] = serde_json::json!(0);
+        });
+        assert!(matches!(validar_con_clave(&con_campo), Err(LicenseError::FirmaInvalida)));
+
+        // La original sigue validando (la manipulación no tocó el archivo base).
+        assert!(validar_con_clave(&archivo_nueva).is_ok());
+        assert!(validar_con_clave(&archivo_legacy).is_ok());
     }
 }

@@ -141,7 +141,7 @@ export const Select = forwardRef(
         >
           {placeholder && <option value="" disabled>{placeholder}</option>}
           {options.map(opt => (
-            <option key={opt.value} value={opt.value}>
+            <option key={opt.value} value={opt.value} disabled={!!opt.disabled}>
               {opt.label}
             </option>
           ))}

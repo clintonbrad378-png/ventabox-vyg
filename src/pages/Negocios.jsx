@@ -1,20 +1,21 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus, Store, Wallet, Package, AlertTriangle, Trash2, Edit2 } from "lucide-react";
+import { Plus, Store, Wallet, Package, AlertTriangle, Trash2, Edit2, Lock, Check } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Modal, Badge, CollapsibleSection } from "../components/ui";
 import WifiPuntos from "./components/WifiPuntos";
 
-function NegocioCard({ negocio, onClick, onEdit, onDelete }) {
+function NegocioCard({ negocio, onClick, onEdit, onDelete, onActivate, activando }) {
   const { t } = useLang();
   const esPrincipal = negocio.negocio_id === 0;
+  const bloqueado = !!negocio.bloqueado && !esPrincipal;
   return (
     <div
-      onClick={onClick}
-      className={`rounded-2xl border bg-surface-800/50 p-6 flex flex-col hover:border-primary-500/30 transition-colors cursor-pointer min-w-0 overflow-hidden ${esPrincipal ? "border-primary-500/40" : "border-surface-700"}`}
+      onClick={bloqueado ? undefined : onClick}
+      className={`rounded-2xl border bg-surface-800/50 p-6 flex flex-col transition-colors min-w-0 overflow-hidden ${bloqueado ? "border-warning-500/40 opacity-90" : esPrincipal ? "border-primary-500/40" : "border-surface-700"} ${bloqueado ? "" : "hover:border-primary-500/30 cursor-pointer"}`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -29,9 +30,16 @@ function NegocioCard({ negocio, onClick, onEdit, onDelete }) {
         <div className="flex items-center gap-1 shrink-0">
           {esPrincipal
             ? <Badge variant="info" size="xs">{t("Principal")}</Badge>
-            : <Badge variant="success" size="xs">{t("Activo")}</Badge>}
+            : bloqueado
+              ? <Badge variant="warning" size="xs" icon={Lock}>{t("Bloqueado")}</Badge>
+              : <Badge variant="success" size="xs">{t("Activo")}</Badge>}
         </div>
       </div>
+      {bloqueado && (
+        <p className="mt-3 text-xs text-warning-500 bg-warning-500/10 border border-warning-500/20 rounded-lg px-3 py-2">
+          {t("Bloqueado por el límite del Plan Básico. Sus datos se conservan; elige «Mantener activo» para usarlo o activa el Plan Pro.")}
+        </p>
+      )}
       <div className="mt-5 grid grid-cols-2 gap-4 text-center">
         <div className="bg-surface-900/50 rounded-xl p-4 min-w-0 overflow-hidden">
           <p className="text-xs text-surface-500">{t("Ventas hoy")}</p>
@@ -73,9 +81,15 @@ function NegocioCard({ negocio, onClick, onEdit, onDelete }) {
         </div>
       </div>
       <div className="mt-4">
-        <Button variant="outline" size="sm" icon={Wallet} className="w-full justify-center" onClick={(e) => { e.stopPropagation(); onClick(); }}>
-          {t("Operar negocio")}
-        </Button>
+        {bloqueado ? (
+          <Button variant="primary" size="sm" icon={Check} className="w-full justify-center" disabled={activando} onClick={(e) => { e.stopPropagation(); onActivate(); }}>
+            {t("Mantener activo")}
+          </Button>
+        ) : (
+          <Button variant="outline" size="sm" icon={Wallet} className="w-full justify-center" onClick={(e) => { e.stopPropagation(); onClick(); }}>
+            {t("Operar negocio")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -91,19 +105,46 @@ export default function Negocios() {
   const [editingNegocio, setEditingNegocio] = useState(null);
   const [nuevoNombre, setNuevoNombre] = useState("");
   const [nuevaDescripcion, setNuevaDescripcion] = useState("");
+  const [esPro, setEsPro] = useState(false);
+  const [activandoId, setActivandoId] = useState(null);
 
   const cargar = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, lista] = await Promise.all([
+      const [res, lista, estado] = await Promise.all([
         invoke("obtener_dashboard_cadena"),
         invoke("listar_negocios"),
+        invoke("obtener_estado_licencia").catch(() => null),
       ]);
-      const desc = new Map((lista || []).map((n) => [n.id, n.descripcion || ""]));
-      setData({
-        ...res,
-        negocios: (res.negocios || []).map((n) => ({ ...n, descripcion: desc.get(n.negocio_id) || "" })),
-      });
+      setEsPro(!!estado?.es_pro);
+      const meta = new Map((lista || []).map((n) => [n.id, n]));
+      const dash = new Map((res.negocios || []).map((n) => [n.negocio_id, n]));
+      const vacio = {
+        ventas_hoy: 0, ganancia_hoy: 0, gastos_mes: 0, ganancia_neta_mes: 0,
+        valor_inventario: 0, productos_bajo_stock: 0,
+      };
+      // La tarjeta principal (id 0) viene del dashboard; los negocios activos
+      // y bloqueados salen de `listar_negocios` para poder elegir cuál queda
+      // activo sin perder de vista los bloqueados por el Plan Básico.
+      const negocios = [];
+      if (dash.has(0)) {
+        negocios.push({ ...vacio, ...dash.get(0), descripcion: "", bloqueado: false });
+      }
+      for (const n of lista || []) {
+        const kpi = dash.get(n.id) || { ...vacio, negocio_id: n.id, nombre: n.nombre };
+        negocios.push({
+          ...kpi,
+          negocio_id: n.id,
+          nombre: n.nombre || kpi.nombre,
+          descripcion: n.descripcion || "",
+          bloqueado: !!n.bloqueado,
+        });
+      }
+      for (const [id, kpi] of dash) {
+        if (id === 0 || negocios.some((n) => n.negocio_id === id)) continue;
+        negocios.push({ ...vacio, ...kpi, descripcion: "", bloqueado: false });
+      }
+      setData({ ...res, negocios });
     } catch (e) {
       error(String(e));
     } finally {
@@ -153,6 +194,20 @@ export default function Negocios() {
     }
   };
 
+  const handleActivar = async (negocio) => {
+    const id = negocio.negocio_id ?? negocio.id;
+    setActivandoId(id);
+    try {
+      await invoke("activar_negocio_plan", { id });
+      success(t("Negocio activado. Los demás quedan bloqueados hasta nueva renovación Pro."));
+      await cargar();
+    } catch (e) {
+      error(String(e));
+    } finally {
+      setActivandoId(null);
+    }
+  };
+
   const abrirEditar = (negocio) => {
     setEditingNegocio(negocio);
     setNuevoNombre(negocio.nombre);
@@ -177,6 +232,9 @@ export default function Negocios() {
     );
   }
 
+  const extrasActivos = (data?.negocios || []).filter((n) => n.negocio_id !== 0 && !n.bloqueado).length;
+  const limiteAlcanzado = !esPro && extrasActivos >= 1;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -184,12 +242,27 @@ export default function Negocios() {
           <h2 className="text-2xl font-bold text-surface-50 tracking-tight flex items-center gap-2">
             <Store size={22} strokeWidth={1.5} className="text-primary-500" />
             {t("Mis Negocios")}
+            <Badge variant={esPro ? "primary" : "secondary"} size="sm">{esPro ? t("Plan Pro") : t("Plan Básico")}</Badge>
           </h2>
           <p className="text-surface-500 text-sm mt-1">{t("Opera cada negocio por separado: inventario, ventas, gastos y más")}</p>
         </div>
-        <Button onClick={() => { setEditingNegocio(null); setNuevoNombre(""); setNuevaDescripcion(""); setShowCrear(true); }} icon={Plus}>
+        <Button
+          onClick={() => { setEditingNegocio(null); setNuevoNombre(""); setNuevaDescripcion(""); setShowCrear(true); }}
+          icon={Plus}
+          disabled={limiteAlcanzado}
+          title={limiteAlcanzado ? t("El Plan Básico solo permite 1 negocio extra activo. Activa el Plan Pro para crear más.") : undefined}
+        >
           {t("Nuevo Negocio")}
         </Button>
+      </div>
+
+      <div className={`rounded-xl border px-4 py-3 text-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${esPro ? "border-primary-500/30 bg-primary-500/5 text-primary-300" : "border-warning-500/30 bg-warning-500/5 text-warning-500"}`}>
+        <span>
+          {esPro
+            ? t("Plan Pro activo: puedes crear y operar negocios y almacenes sin límite. Los puntos WiFi dependen del cupo de cajas de la licencia (cajas extra).")
+            : t("Plan Básico: solo puedes mantener 1 negocio extra activo. Los demás quedan bloqueados sin borrar sus datos; elige cuál mantener o activa el Plan Pro.")}
+        </span>
+        {!esPro && limiteAlcanzado && <Badge variant="warning" size="sm">{t("Límite del Plan Básico alcanzado")}</Badge>}
       </div>
 
       {/* Negocio principal separado del resto */}
@@ -208,6 +281,8 @@ export default function Negocios() {
                 onClick={() => navigate("/ventas")}
                 onEdit={() => abrirEditar(negocio)}
                 onDelete={() => handleEliminar(negocio.negocio_id)}
+                onActivate={() => {}}
+                activando={false}
               />
             ))}
           </div>
@@ -230,9 +305,11 @@ export default function Negocios() {
               <NegocioCard
                 key={negocio.negocio_id}
                 negocio={negocio}
-                onClick={() => (negocio.negocio_id === 0 ? navigate("/ventas") : navigate(`/cadena/${negocio.negocio_id}`))}
+                onClick={() => navigate(`/cadena/${negocio.negocio_id}`)}
                 onEdit={() => abrirEditar(negocio)}
                 onDelete={() => handleEliminar(negocio.negocio_id)}
+                onActivate={() => handleActivar(negocio)}
+                activando={activandoId === negocio.negocio_id}
               />
             ))}
           </div>

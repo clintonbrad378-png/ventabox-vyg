@@ -17,23 +17,29 @@ function diasTexto(dias, t) {
 
 export default function LicenseSection() {
   const { t } = useLang();
-  const { success, error } = useToast();
+  const { success, error, warning, info } = useToast();
   const [estado, setEstado] = useState(null);
+  const [estadoCajas, setEstadoCajas] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [renovando, setRenovando] = useState(false);
   const [generandoDemo, setGenerandoDemo] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
   const [erroresRecientes, setErroresRecientes] = useState([]);
 
-  const cargar = useCallback(async () => {
+  // Cupo de cajas de la licencia. Solo tiene sentido con licencia activa: si
+  // está vencida o es inválida el comando falla y se deja en null sin avisar.
+  const consultarCajas = useCallback(async () => {
     try {
-      setEstado(await invoke("obtener_estado_licencia"));
-    } catch (e) {
-      registrarErrorApp("licencia-config", String(e));
-      error(String(e));
-    } finally {
-      setCargando(false);
+      const cajas = await invoke("estado_cajas");
+      setEstadoCajas(cajas);
+      return cajas;
+    } catch {
+      setEstadoCajas(null);
+      return null;
     }
+  }, []);
+
+  const cargarErrores = useCallback(async () => {
     // Registro persistente de errores (errores.log): se muestra para que
     // cualquier rechazo quede visible también desde la propia app.
     try {
@@ -41,7 +47,26 @@ export default function LicenseSection() {
     } catch {
       setErroresRecientes([]);
     }
-  }, [error]);
+  }, []);
+
+  const cargar = useCallback(async () => {
+    try {
+      const estadoActual = await invoke("obtener_estado_licencia");
+      setEstado(estadoActual);
+      if (estadoActual?.activa) {
+        await consultarCajas();
+      } else {
+        setEstadoCajas(null);
+      }
+    } catch (e) {
+      registrarErrorApp("licencia-config", String(e));
+      error(String(e));
+      setEstadoCajas(null);
+    } finally {
+      setCargando(false);
+    }
+    await cargarErrores();
+  }, [error, consultarCajas, cargarErrores]);
 
   useEffect(() => {
     cargar();
@@ -66,7 +91,19 @@ export default function LicenseSection() {
       if (resultado.activa) {
         success(t("Licencia renovada. Vence el {fecha}.", { fecha: resultado.expira }));
         setEstado(resultado);
-        cargar();
+        // Reconsulta el cupo: si la licencia nueva tiene menos cajas, avisar
+        // cuántas quedaron bloqueadas (sus datos no se borran).
+        const cajas = await consultarCajas();
+        if (cajas?.legacy) {
+          info(t("Licencia legacy activada: sin límite de cajas."));
+        } else if ((cajas?.bloqueadas_licencia || 0) > 0) {
+          warning(
+            t("Quedaron {n} caja(s) bloqueada(s) por el cupo de cajas de la licencia. Sus datos se conservan: elige «Mantener activa» en «Puntos de venta por WiFi» o solicita una licencia con más cajas extra.", { n: cajas.bloqueadas_licencia }),
+            8000
+          );
+        }
+        // El cupo ya se reconsultó arriba; solo faltan los errores recientes.
+        cargarErrores();
       } else {
         error(resultado.error || t("Error desconocido al activar la licencia"));
       }
@@ -85,7 +122,15 @@ export default function LicenseSection() {
       if (resultado.activa) {
         success(t("Prueba activada por 7 días. Vence el {fecha}.", { fecha: resultado.expira }));
         setEstado(resultado);
-        cargar();
+        const cajas = await consultarCajas();
+        if ((cajas?.bloqueadas_licencia || 0) > 0) {
+          warning(
+            t("La prueba es Plan Básico con 0 cajas extra: quedaron {n} caja(s) bloqueada(s) por cupo. Sus datos se conservan: elige «Mantener activa» en «Puntos de venta por WiFi» o solicita una licencia con más cajas extra.", { n: cajas.bloqueadas_licencia }),
+            8000
+          );
+        }
+        // El cupo ya se reconsultó arriba; solo faltan los errores recientes.
+        cargarErrores();
       } else {
         error(resultado.error || t("Error desconocido al generar la prueba"));
       }
@@ -146,6 +191,41 @@ export default function LicenseSection() {
                 {esDemo ? t("Prueba 7 días") : t("Completa")}
               </dd>
             </div>
+            <div className="bg-surface-800/50 rounded-lg p-3 col-span-2">
+              <dt className="text-xs text-surface-500">{t("Plan")}</dt>
+              <dd className="text-surface-100 font-medium mt-0.5">
+                {esDemo ? t("Prueba") : estado.es_pro ? t("Plan Pro") : t("Plan Básico")}
+                {estadoCajas && (
+                  <div className="mt-1 space-y-0.5 text-xs font-normal text-surface-400">
+                    {estadoCajas.legacy ? (
+                      <p>{t("Cajas: sin límite (licencia legacy)")}</p>
+                    ) : (
+                      <>
+                        <p>
+                          {t("Cajas extra: {n} · Total: {total} cajas (PC + {m} móvil(es))", {
+                            n: estadoCajas.cajas_extra ?? 0,
+                            total: estadoCajas.total_permitido ?? 0,
+                            m: estadoCajas.moviles_permitidos ?? 0,
+                          })}
+                        </p>
+                        <p>
+                          {t("Usadas: {u} · Disponibles: {d} · Bloqueadas por licencia: {b}", {
+                            u: estadoCajas.usadas,
+                            d: estadoCajas.disponibles ?? 0,
+                            b: estadoCajas.bloqueadas_licencia,
+                          })}
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+                <p className="mt-1 text-[11px] font-normal text-surface-500">
+                  {esDemo
+                    ? t("La prueba usa el Plan Básico con 0 cajas extra (PC + 1 móvil). Las cajas extra aplican al Plan Básico y al Plan Pro.")
+                    : t("Las cajas extra de la licencia aplican al Plan Básico y al Plan Pro.")}
+                </p>
+              </dd>
+            </div>
             <div className="bg-surface-800/50 rounded-lg p-3">
               <dt className="text-xs text-surface-500">{t("Emitida")}</dt>
               <dd className="text-surface-100 font-medium mt-0.5">{estado.emitida ?? "—"}</dd>
@@ -155,6 +235,15 @@ export default function LicenseSection() {
               <dd className="text-surface-100 font-medium mt-0.5">{estado.expira ?? "—"}</dd>
             </div>
           </dl>
+
+          {(estadoCajas?.bloqueadas_licencia || 0) > 0 && (
+            <div className="rounded-lg border border-warning-500/30 bg-warning-500/5 p-3 text-sm text-warning-500">
+              {t(
+                "Hay {n} caja(s) bloqueada(s) por el límite de cajas de la licencia. No se borraron sus datos ni su historial. Puedes elegir cuál mantener activa en «Puntos de venta por WiFi» o solicitar una licencia con mayor cajas_extra (o una nueva licencia) para reactivarlas.",
+                { n: estadoCajas.bloqueadas_licencia }
+              )}
+            </div>
+          )}
 
           {estado.error && !activa && (
             <p className="text-xs text-danger-400">{estado.error}</p>

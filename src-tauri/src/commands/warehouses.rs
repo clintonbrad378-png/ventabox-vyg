@@ -10,6 +10,8 @@ use crate::util::r2;
 pub struct Warehouse {
     pub id: i64,
     pub nombre: String,
+    /// Bloqueado por el límite del Plan Básico (los datos se conservan).
+    pub bloqueado: bool,
     pub created_at: String,
 }
 
@@ -33,13 +35,14 @@ pub struct WarehouseInventoryItem {
 pub fn listar_almacenes(db: State<Database>) -> Result<Vec<Warehouse>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare(
-        "SELECT id, nombre, created_at FROM warehouses ORDER BY nombre COLLATE NOCASE"
+        "SELECT id, nombre, COALESCE(bloqueado,0), created_at FROM warehouses ORDER BY nombre COLLATE NOCASE"
     ).map_err(|e| e.to_string())?;
     let items = stmt.query_map([], |row| {
         Ok(Warehouse {
             id: row.get(0)?,
             nombre: row.get(1)?,
-            created_at: row.get(2)?,
+            bloqueado: row.get::<_, i64>(2)? != 0,
+            created_at: row.get(3)?,
         })
     }).map_err(|e| e.to_string())?
     .filter_map(|r| r.ok())
@@ -49,15 +52,17 @@ pub fn listar_almacenes(db: State<Database>) -> Result<Vec<Warehouse>, String> {
 
 #[tauri::command]
 pub fn crear_almacen(db: State<Database>, nombre: String) -> Result<Warehouse, String> {
-    db.licencia.validar()?;
+    let es_pro = db.licencia.validar()?.es_pro();
     if nombre.trim().is_empty() {
         return Err("El nombre del almacén es obligatorio".to_string());
     }
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
+        // Plan Básico: como máximo 1 almacén extra activo.
+        crate::plan::validar_limite_almacenes(conn, es_pro)?;
         conn.execute(
-            "INSERT INTO warehouses (nombre, created_at) VALUES (?1, ?2)",
+            "INSERT INTO warehouses (nombre, created_at, bloqueado) VALUES (?1, ?2, 0)",
             rusqlite::params![nombre.trim(), now],
         ).map_err(|e| {
             let msg = e.to_string();
@@ -69,13 +74,23 @@ pub fn crear_almacen(db: State<Database>, nombre: String) -> Result<Warehouse, S
         })?;
 
         let id = conn.last_insert_rowid();
-        Ok(Warehouse { id, nombre: nombre.trim().to_string(), created_at: now })
+        Ok(Warehouse { id, nombre: nombre.trim().to_string(), bloqueado: false, created_at: now })
     })
+}
+
+/// Elige cuál almacén extra queda activo en Plan Básico; el resto se bloquea
+/// (sin borrar datos) hasta una nueva renovación Pro.
+#[tauri::command]
+pub fn activar_almacen_plan(db: State<Database>, id: i64) -> Result<(), String> {
+    let es_pro = db.licencia.validar()?.es_pro();
+    db.with_transaction(|conn| crate::plan::activar_almacen(conn, es_pro, id))
 }
 
 #[tauri::command]
 pub fn eliminar_almacen(db: State<Database>, id: i64) -> Result<(), String> {
-    db.licencia.validar()?;
+    let data = db.licencia.validar()?;
+    let es_pro = data.es_pro();
+    let cajas_extra = data.cajas_extra;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
         let (nombre_almacen,): (String,) = conn.query_row(
@@ -104,6 +119,10 @@ pub fn eliminar_almacen(db: State<Database>, id: i64) -> Result<(), String> {
             ],
         ).map_err(|e| e.to_string())?;
 
+        // Si se borra el único almacén extra activo, el Plan Básico debe
+        // habilitar otro de los bloqueados sin perder sus datos.
+        crate::plan::sincronizar_bloqueos(conn, es_pro, cajas_extra)?;
+
         Ok(())
     })
 }
@@ -111,6 +130,7 @@ pub fn eliminar_almacen(db: State<Database>, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub fn listar_inventario_almacen(db: State<Database>, warehouse_id: i64) -> Result<Vec<WarehouseInventoryItem>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_almacen_operable(&conn, warehouse_id)?;
     let mut stmt = conn.prepare(
         "SELECT wi.id, wi.warehouse_id, p.id, p.nombre, COALESCE(p.categoria,''),
                 COALESCE(p.descripcion,''), wi.cantidad, COALESCE(p.cantidad_general, 0),
@@ -167,6 +187,7 @@ pub fn transferir_desde_almacen(db: State<Database>, input: WarehouseTransferInp
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         crate::commands::history::capturar_inicio_dia(conn)?;
 
+        crate::plan::validar_almacen_operable(conn, input.warehouse_id)?;
         let (nombre_almacen,): (String,) = conn.query_row(
             "SELECT nombre FROM warehouses WHERE id=?1",
             rusqlite::params![input.warehouse_id],
@@ -266,12 +287,14 @@ pub fn transferir_desde_almacen_a_negocio(
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
+        crate::plan::validar_almacen_operable(conn, input.warehouse_id)?;
         let (nombre_almacen,): (String,) = conn.query_row(
             "SELECT nombre FROM warehouses WHERE id=?1",
             rusqlite::params![input.warehouse_id],
             |row| Ok((row.get(0)?,)),
         ).map_err(|_| "Almacén no encontrado".to_string())?;
 
+        crate::plan::validar_negocio_operable(conn, input.negocio_id)?;
         let (nombre_negocio,): (String,) = conn.query_row(
             "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
             rusqlite::params![input.negocio_id],
@@ -359,6 +382,7 @@ pub fn entrar_a_almacen(db: State<Database>, input: WarehouseEntryInput) -> Resu
     db.with_transaction(|conn| {
         let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
+        crate::plan::validar_almacen_operable(conn, input.warehouse_id)?;
         let (nombre_almacen,): (String,) = conn.query_row(
             "SELECT nombre FROM warehouses WHERE id=?1",
             rusqlite::params![input.warehouse_id],
@@ -441,6 +465,7 @@ pub struct ProductoAlmacenDisponible {
 #[tauri::command]
 pub fn listar_productos_para_almacen(db: State<Database>, warehouse_id: i64) -> Result<Vec<ProductoAlmacenDisponible>, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    crate::plan::validar_almacen_operable(&conn, warehouse_id)?;
     let mut stmt = conn.prepare(
         "SELECT p.id, p.nombre, COALESCE(p.categoria,''), COALESCE(p.descripcion,''),
                 p.cantidad_general, COALESCE(wi.cantidad, 0),
@@ -513,6 +538,7 @@ pub fn crear_producto_en_almacen(db: State<Database>, warehouse_id: i64, input: 
     };
 
     db.with_transaction(|conn| {
+        crate::plan::validar_almacen_operable(conn, warehouse_id)?;
         let (nombre_almacen,): (String,) = conn.query_row(
             "SELECT nombre FROM warehouses WHERE id=?1",
             rusqlite::params![warehouse_id],
@@ -567,6 +593,7 @@ pub fn eliminar_producto_de_almacen(db: State<Database>, product_id: i64, wareho
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
     db.with_transaction(|conn| {
+        crate::plan::validar_almacen_operable(conn, warehouse_id)?;
         let (nombre, costo, cantidad): (String, f64, f64) = conn.query_row(
             "SELECT p.nombre, p.precio_unitario, COALESCE(wi.cantidad, 0)
              FROM products p
@@ -624,6 +651,7 @@ pub fn descontinuar_sin_stock_almacen(db: State<Database>, warehouse_id: i64) ->
     db.licencia.validar()?;
     let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     db.with_transaction(|conn| {
+        crate::plan::validar_almacen_operable(conn, warehouse_id)?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM warehouse_inventory WHERE warehouse_id=?1 AND cantidad <= 0",
             rusqlite::params![warehouse_id],

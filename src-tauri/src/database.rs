@@ -354,6 +354,7 @@ impl Database {
                 nombre TEXT NOT NULL UNIQUE,
                 descripcion TEXT NOT NULL DEFAULT '',
                 activo INTEGER NOT NULL DEFAULT 1,
+                bloqueado INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )",
             "CREATE TABLE IF NOT EXISTS negocio_inventory (
@@ -780,6 +781,7 @@ impl Database {
             CREATE TABLE IF NOT EXISTS warehouses (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 nombre TEXT NOT NULL UNIQUE,
+                bloqueado INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
 
@@ -833,6 +835,7 @@ impl Database {
                 nombre TEXT NOT NULL UNIQUE,
                 descripcion TEXT NOT NULL DEFAULT '',
                 activo INTEGER NOT NULL DEFAULT 1,
+                bloqueado INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
 
@@ -1021,6 +1024,8 @@ impl Database {
                 ip TEXT NOT NULL DEFAULT '',
                 ultima_conexion TEXT NOT NULL DEFAULT '',
                 veces INTEGER NOT NULL DEFAULT 0,
+                bloqueado INTEGER NOT NULL DEFAULT 0,
+                bloqueado_licencia INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT ''
             );
 
@@ -1047,6 +1052,17 @@ impl Database {
         ")?;
         // Cola de envío por WiFi en móviles (0 = pendiente de enviar).
         asegurar_columna(&conn, "sales", "subida_lan", "subida_lan INTEGER NOT NULL DEFAULT 1");
+        // Bloqueo por límite de plan (bases anteriores a los planes).
+        asegurar_columna(&conn, "negocios", "bloqueado", "bloqueado INTEGER NOT NULL DEFAULT 0");
+        asegurar_columna(&conn, "warehouses", "bloqueado", "bloqueado INTEGER NOT NULL DEFAULT 0");
+        asegurar_columna(&conn, "wifi_puntos", "bloqueado", "bloqueado INTEGER NOT NULL DEFAULT 0");
+        // Bloqueo por cupo de cajas de la licencia (v37).
+        asegurar_columna(
+            &conn,
+            "wifi_puntos",
+            "bloqueado_licencia",
+            "bloqueado_licencia INTEGER NOT NULL DEFAULT 0",
+        );
         // Costo promedio móvil guardado en cada observación (bases antiguas).
         asegurar_columna(&conn, "price_history", "costo_promedio", "costo_promedio REAL");
         asegurar_columna(&conn, "price_history", "stock_antes", "stock_antes REAL");
@@ -1586,6 +1602,19 @@ impl Database {
             })?;
         }
 
+        // Cupo de cajas por licencia (v37). La columna `bloqueado_licencia`
+        // ya se asegura en `initialize` con DEFAULT 0 (no se tocan datos);
+        // aquí solo se crea su índice y se marca la versión.
+        if current_version < 37 {
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_wifi_puntos_bloqueado_licencia
+                        ON wifi_puntos(bloqueado_licencia);",
+                )?;
+                registrar_migracion(c, 37)
+            })?;
+        }
+
         Ok(())
     }
 
@@ -1630,8 +1659,8 @@ mod tests {
     }
 
     #[test]
-    fn esquema_v36_tiene_columnas_de_metodos_pago_y_moneda() {
-        let dir = temp_dir("v36");
+    fn esquema_v37_tiene_metodos_pago_moneda_y_bloqueo_licencia() {
+        let dir = temp_dir("v37");
         let db = Database::new(dir.clone()).unwrap();
         let conn = db.conn.lock().unwrap();
         for tabla in ["sales", "credit_payments"] {
@@ -1652,10 +1681,22 @@ mod tests {
                 assert!(cols.contains(&col.to_string()), "falta {tabla}.{col}");
             }
         }
+        // v37: wifi_puntos distingue bloqueo por plan/negocio (`bloqueado`)
+        // del bloqueo por cupo de la licencia (`bloqueado_licencia`).
+        let mut stmt = conn.prepare("PRAGMA table_info(wifi_puntos)").unwrap();
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        for col in ["bloqueado", "bloqueado_licencia"] {
+            assert!(cols.contains(&col.to_string()), "falta wifi_puntos.{col}");
+        }
         let version: i64 = conn
             .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 36);
+        assert_eq!(version, 37);
+        drop(stmt);
         drop(conn);
         fs::remove_dir_all(&dir).ok();
     }
@@ -1675,6 +1716,66 @@ mod tests {
                 .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
                 .unwrap();
             assert!(version >= 33);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reapertura_reinstala_v37_conservando_puntos_wifi() {
+        // Simula una base que ya tenía datos y a la que le falta el registro
+        // de v37 en schema_migrations: al reabrir se reaplica la migración sin
+        // perder filas ni valores.
+        let dir = temp_dir("reapertura_v37");
+        {
+            let db = Database::new(dir.clone()).unwrap();
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, created_at)
+                 VALUES ('p-1', 'Caja 1', '2026-01-01 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, bloqueado_licencia, created_at)
+                 VALUES ('p-2', 'Caja 2', 1, '2026-01-02 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM schema_migrations WHERE version = 37", [])
+                .unwrap();
+        }
+        {
+            let db2 = Database::new(dir.clone()).unwrap();
+            let conn = db2.conn.lock().unwrap();
+            let version: i64 = conn
+                .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 37, "v37 debe volver a registrarse");
+            let columnas: Vec<String> = {
+                let mut stmt = conn.prepare("PRAGMA table_info(wifi_puntos)").unwrap();
+                stmt.query_map([], |r| r.get::<_, String>(1))
+                    .unwrap()
+                    .filter_map(|r| r.ok())
+                    .collect()
+            };
+            assert!(columnas.contains(&"bloqueado_licencia".to_string()));
+            let filas: Vec<(String, i64)> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT dispositivo_id, bloqueado_licencia FROM wifi_puntos
+                         ORDER BY dispositivo_id",
+                    )
+                    .unwrap();
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .filter_map(|r| r.ok())
+                    .collect()
+            };
+            assert_eq!(
+                filas,
+                vec![("p-1".to_string(), 0), ("p-2".to_string(), 1)],
+                "las filas y sus valores deben quedar intactos"
+            );
         }
         fs::remove_dir_all(&dir).ok();
     }

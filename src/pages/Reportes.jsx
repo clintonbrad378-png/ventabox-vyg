@@ -65,7 +65,7 @@ export default function Reportes() {
 
   useEffect(() => {
     invoke("listar_categorias").then(setCategorias).catch(() => {});
-    invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
+    invoke("listar_almacenes").then((l) => setAlmacenes((l || []).filter((a) => !a.bloqueado))).catch(() => {});
   }, []);
 
   useEffect(() => { cargar(periodo, categoria, warehouseId, fechaDesde, fechaHasta); }, [cargar, periodo, categoria, warehouseId]);

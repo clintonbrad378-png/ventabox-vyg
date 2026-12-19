@@ -9,20 +9,54 @@ if (command === "generar-claves") {
 } else if (command === "generar") {
   const args = parsearArgumentos(process.argv.slice(3));
   const dias = Number.parseInt(args.dias || "365", 10);
-  if (!args.cliente || !args.fingerprint || !args.salida || !Number.isInteger(dias) || dias <= 0) {
+  const plan = normalizarPlan(args.plan || "basico");
+  const cajasExtra = parsearCajasExtra(args["cajas-extra"]);
+  if (
+    !args.cliente ||
+    !args.fingerprint ||
+    !args.salida ||
+    !Number.isInteger(dias) ||
+    dias <= 0 ||
+    !plan
+  ) {
+    if (args.plan && !plan) {
+      console.error("--plan debe ser 'basico' o 'pro'.");
+    }
     console.error("Faltan argumentos o --dias no es un entero positivo.");
     console.error(
-      '  node index.mjs generar --cliente <nombre> --fingerprint <fp> [--dias 365] --salida <archivo>'
+      '  node index.mjs generar --cliente <nombre> --fingerprint <fp> [--dias 365] [--plan basico|pro] [--cajas-extra 0] --salida <archivo>'
     );
     process.exit(1);
   }
-  generarLicencia(args.cliente, args.fingerprint, dias, args.salida);
+  generarLicencia(args.cliente, args.fingerprint, dias, args.salida, plan, cajasExtra);
 } else {
   console.log("Uso:");
   console.log("  node index.mjs generar-claves");
   console.log(
-    '  node index.mjs generar --cliente <nombre> --fingerprint <fp> [--dias 365] --salida <archivo>'
+    '  node index.mjs generar --cliente <nombre> --fingerprint <fp> [--dias 365] [--plan basico|pro] [--cajas-extra 0] --salida <archivo>'
   );
+}
+
+function normalizarPlan(valor) {
+  const plan = String(valor || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (plan === "basico" || plan === "basic") return "basico";
+  if (plan === "pro") return "pro";
+  return null;
+}
+
+// --cajas-extra es opcional (default 0) y debe ser un entero entre 0 y u32::MAX.
+function parsearCajasExtra(valor) {
+  const txt = String(valor ?? "0").trim();
+  const n = Number(txt);
+  if (!/^\d+$/.test(txt) || !Number.isInteger(n) || n < 0 || n > 4294967295) {
+    console.error("--cajas-extra debe ser un entero entre 0 y 4294967295.");
+    process.exit(1);
+  }
+  return n;
 }
 
 // Acepta "--clave valor" y "--clave=valor".
@@ -30,12 +64,12 @@ function parsearArgumentos(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
-    const conIgual = token.match(/^--(\w+)=(.*)$/);
+    const conIgual = token.match(/^--([\w-]+)=(.*)$/);
     if (conIgual) {
       args[conIgual[1]] = conIgual[2];
       continue;
     }
-    const m = token.match(/^--(\w+)$/);
+    const m = token.match(/^--([\w-]+)$/);
     if (m && i + 1 < argv.length) {
       args[m[1]] = argv[++i];
     }
@@ -81,7 +115,7 @@ function generarClaves() {
   );
 }
 
-function generarLicencia(cliente, fingerprint, dias, salida) {
+function generarLicencia(cliente, fingerprint, dias, salida, plan = "basico", cajasExtra = 0) {
   const privateB64 = fs.readFileSync("private_key.txt", "utf8").trim();
   const seed = Buffer.from(privateB64, "base64");
 
@@ -105,7 +139,16 @@ function generarLicencia(cliente, fingerprint, dias, salida) {
     fingerprint,
     emitida: fmtFechaLocal(hoy),
     expira: fmtFechaLocal(expira),
-    features: ["inventario", "reportes"],
+    // El Plan Pro se activa en la app solo si la licencia firmada incluye la
+    // característica "pro". El Plan Básico conserva exactamente las features
+    // históricas.
+    features:
+      plan === "pro"
+        ? ["inventario", "reportes", "pro"]
+        : ["inventario", "reportes"],
+    // Cupo firmado de cajas/móviles: 0 = PC + 1 móvil. Siempre presente,
+    // incluso 0, para que las licencias nuevas tengan límite explícito.
+    cajas_extra: cajasExtra,
   };
 
   // Guardia final: lo que queda escrito debe durar exactamente lo pedido.
@@ -125,6 +168,8 @@ function generarLicencia(cliente, fingerprint, dias, salida) {
   fs.writeFileSync(salida, JSON.stringify(licencia, null, 2));
   console.log("Licencia generada:", salida);
   console.log(`  cliente:   ${data.cliente}`);
+  console.log(`  plan:      ${plan === "pro" ? "Pro" : "Básico"}`);
+  console.log(`  cajas:     ${cajasExtra} extra (PC + ${cajasExtra + 1} móvil${cajasExtra === 0 ? "" : "es"})`);
   console.log(`  emitida:   ${data.emitida}`);
   console.log(`  expira:    ${data.expira} (${duracion} días)`);
 }

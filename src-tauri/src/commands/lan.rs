@@ -35,7 +35,7 @@
 //! corriendo en la computadora del gerente. La app solo necesita que ambos
 //! equipos compartan red.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveDateTime};
 use rand::Rng;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
@@ -95,6 +96,17 @@ pub struct DispositivoVisto {
     pub negocio_nombre: Option<String>,
     /// Segundos desde el último contacto (None si la fecha no se pudo leer).
     pub segundos_sin_contacto: Option<i64>,
+    /// Contacto dentro del umbral `EN_LINEA_SEGUNDOS` (2 minutos).
+    pub en_linea: bool,
+    /// Bloqueado por cualquier motivo: plan/negocio (`bloqueado_plan`) o
+    /// cupo de la licencia (`bloqueado_licencia`). Es el OR de ambos; usa los
+    /// campos específicos para conocer el motivo.
+    pub bloqueado: bool,
+    /// Bloqueado por el cupo de cajas de la licencia.
+    pub bloqueado_licencia: bool,
+    /// Bloqueado por plan/negocio (negocio asignado inexistente, inactivo o
+    /// bloqueado). Los puntos de tienda principal siempre quedan en `false`.
+    pub bloqueado_plan: bool,
 }
 
 impl EstadoServidor {
@@ -129,6 +141,8 @@ impl LanServerState {
             Some(d) => {
                 d.veces += 1;
                 d.ultima_conexion.clone_from(&ahora);
+                d.segundos_sin_contacto = Some(0);
+                d.en_linea = true;
                 if !nombre.trim().is_empty() {
                     d.nombre.clone_from(&nombre);
                 }
@@ -152,6 +166,10 @@ impl LanServerState {
                     negocio_id: None,
                     negocio_nombre: None,
                     segundos_sin_contacto: Some(0),
+                    en_linea: true,
+                    bloqueado: false,
+                    bloqueado_licencia: false,
+                    bloqueado_plan: false,
                 };
                 guard.insert(clave.clone(), d.clone());
                 d
@@ -182,23 +200,125 @@ fn segundos_desde(fecha: &str) -> Option<i64> {
 /// (el teléfono con envío automático hace ping cada 30 s).
 const EN_LINEA_SEGUNDOS: i64 = 120;
 
-/// Negocio de Mi Cadena asignado a un dispositivo WiFi.
-/// `0` = sin asignación (la venta va a la tienda principal).
-fn negocio_id_de_dispositivo(conn: &rusqlite::Connection, dispositivo_id: &str) -> i64 {
-    if dispositivo_id.trim().is_empty() {
-        return 0;
+/// ¿El contacto está dentro del umbral de "en línea"?
+fn esta_en_linea(segundos_sin_contacto: Option<i64>) -> bool {
+    segundos_sin_contacto
+        .map(|s| s <= EN_LINEA_SEGUNDOS)
+        .unwrap_or(false)
+}
+
+/// Estado de un punto WiFi persistido en `wifi_puntos`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PuntoInfo {
+    /// Negocio asignado (`0` = tienda principal o dispositivo sin fila). Se
+    /// conserva aunque el punto esté bloqueado para que la UI lo muestre.
+    negocio_id: i64,
+    /// Bloqueo por plan/negocio (negocio asignado inexistente, inactivo o
+    /// bloqueado). Los puntos de tienda principal siempre quedan sin este
+    /// bloqueo.
+    bloqueado_plan: bool,
+    /// Bloqueo por cupo de cajas de la licencia (puede afectar también a la
+    /// tienda principal).
+    bloqueado_licencia: bool,
+}
+
+impl PuntoInfo {
+    fn bloqueado(&self) -> bool {
+        self.bloqueado_plan || self.bloqueado_licencia
     }
-    conn.query_row(
-        "SELECT negocio_id FROM wifi_puntos WHERE dispositivo_id=?1",
-        rusqlite::params![dispositivo_id.trim()],
-        |row| row.get::<_, Option<i64>>(0),
-    )
-    .ok()
-    .flatten()
-    .unwrap_or(0)
+
+    /// Código de error para la API. Si ambos bloqueos aplican se prioriza el
+    /// de licencia: es el que el usuario puede resolver con «Mantener activa».
+    fn codigo(&self) -> Option<&'static str> {
+        if self.bloqueado_licencia {
+            Some(crate::plan::CODIGO_CAJA_BLOQUEADA_LICENCIA)
+        } else if self.bloqueado_plan {
+            Some(crate::plan::CODIGO_WIFI_BLOQUEADO)
+        } else {
+            None
+        }
+    }
+
+    /// Mensaje en español del bloqueo (misma prioridad que `codigo`).
+    fn mensaje(&self) -> Option<String> {
+        if self.bloqueado_licencia {
+            Some(crate::plan::MSG_CAJA_BLOQUEADA_LICENCIA.to_string())
+        } else if self.bloqueado_plan {
+            Some(crate::plan::MSG_WIFI_BLOQUEADO.to_string())
+        } else {
+            None
+        }
+    }
+}
+
+/// Resuelve el estado de un punto WiFi por `dispositivo_id`.
+///
+/// - `bloqueado_plan`: flag `wifi_puntos.bloqueado` o negocio asignado
+///   inexistente/inactivo/bloqueado (regla de siempre; la tienda principal
+///   siempre queda desbloqueada por plan).
+/// - `bloqueado_licencia`: flag `wifi_puntos.bloqueado_licencia` (cupo).
+fn info_punto(conn: &rusqlite::Connection, dispositivo_id: &str) -> PuntoInfo {
+    let device = dispositivo_id.trim();
+    if device.is_empty() {
+        return PuntoInfo::default();
+    }
+    let fila: Option<(Option<i64>, i64, i64)> = conn
+        .query_row(
+            "SELECT negocio_id, COALESCE(bloqueado,0), COALESCE(bloqueado_licencia,0)
+             FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![device],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some((negocio_id_opt, bloqueado_fila, bloqueado_licencia)) = fila else {
+        return PuntoInfo::default();
+    };
+    let negocio_id = negocio_id_opt.unwrap_or(0);
+    let bloqueado_plan = if negocio_id <= 0 {
+        // Tienda principal/sin asignar: nunca bloqueada por plan.
+        false
+    } else {
+        let estado_negocio: Option<i64> = conn
+            .query_row(
+                "SELECT COALESCE(bloqueado,0) FROM negocios WHERE id=?1 AND activo=1",
+                rusqlite::params![negocio_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        bloqueado_fila != 0 || estado_negocio != Some(0)
+    };
+    PuntoInfo {
+        negocio_id,
+        bloqueado_plan,
+        bloqueado_licencia: bloqueado_licencia != 0,
+    }
+}
+
+/// Resuelve el punto WiFi para operar (ventas/catálogo): devuelve el negocio
+/// efectivo (`0` = tienda principal) y el estado del punto.
+///
+/// Si el punto está bloqueado por cualquier motivo el negocio efectivo es
+/// `0`, pero el llamador DEBE consultar `info.bloqueado()` para rechazar la
+/// operación: un punto bloqueado nunca debe caer a la tienda principal.
+fn resolver_punto_operativo(conn: &rusqlite::Connection, dispositivo_id: &str) -> (i64, PuntoInfo) {
+    let info = info_punto(conn, dispositivo_id);
+    let efectivo = if info.bloqueado() { 0 } else { info.negocio_id };
+    (efectivo, info)
+}
+
+/// Negocio de Mi Cadena asignado a un dispositivo WiFi.
+/// `0` = sin asignación (la venta va a la tienda principal) o punto bloqueado.
+#[cfg(test)]
+fn negocio_id_de_dispositivo(conn: &rusqlite::Connection, dispositivo_id: &str) -> i64 {
+    resolver_punto_operativo(conn, dispositivo_id).0
 }
 
 /// Nombre visible de un negocio de Mi Cadena (id 0 = tienda principal).
+/// Conserva el nombre aunque esté bloqueado por plan (para mostrarlo en la UI).
 fn nombre_negocio(conn: &rusqlite::Connection, negocio_id: i64) -> Option<String> {
     if negocio_id == 0 {
         return None;
@@ -209,15 +329,6 @@ fn nombre_negocio(conn: &rusqlite::Connection, negocio_id: i64) -> Option<String
         |row| row.get(0),
     )
     .ok()
-}
-
-/// Resuelve (negocio_id, nombre del negocio) asignado a un dispositivo.
-fn negocio_y_nombre(
-    conn: &rusqlite::Connection,
-    dispositivo_id: &str,
-) -> (i64, Option<String>) {
-    let id = negocio_id_de_dispositivo(conn, dispositivo_id);
-    (id, nombre_negocio(conn, id))
 }
 
 /// Emite un evento a la webview (silencioso: la UI debe arreglárselas sin él).
@@ -433,28 +544,56 @@ fn negocio_de_db(app: &AppHandle) -> String {
     .unwrap_or_else(|| "VentaBox".to_string())
 }
 
-/// Guarda el contacto en `wifi_puntos` para que el registro (alias, IP,
-/// último contacto y datos del punto) sobreviva al reinicio de la app. La
-/// asignación (`negocio_id`) y el alias del gerente (`nombre`) NO se tocan
-/// aquí: la sobrescribe quien guarda la asignación, y el nombre reportado
-/// por el dispositivo vive en `nombre_equipo`.
-fn persistir_contacto_db(app: &AppHandle, id: &str, nombre_equipo: &str, ip: &str) {
-    let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let db = app.state::<Database>();
-    let _ = db.with_transaction(|conn| {
+/// Guarda el contacto en `wifi_puntos` dentro de una transacción ya abierta.
+///
+/// - Si el dispositivo NO existe: valida el cupo de cajas con
+///   `plan::validar_registro_punto` ANTES de insertar. Si no hay cupo
+///   devuelve `ErrorLan::Codificado` con `CAJAS_LIMITE` y no inserta nada.
+/// - Si ya existe: actualiza equipo/IP/último contacto/veces como siempre
+///   (un punto bloqueado puede seguir reportando contacto).
+/// - Al insertar, los flags de bloqueo quedan por defecto (0): el cupo ya fue
+///   validado y una sincronización posterior respeta la elección manual.
+///
+/// La asignación (`negocio_id`) y el alias del gerente (`nombre`) NO se tocan
+/// aquí: los sobrescribe quien guarda la asignación.
+fn persistir_contacto_db_tx(
+    conn: &rusqlite::Connection,
+    id: &str,
+    nombre_equipo: &str,
+    ip: &str,
+    ahora: &str,
+    cajas_extra: Option<u32>,
+) -> Result<(), ErrorLan> {
+    let existe: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )
+        .map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
+    if existe == 0 {
+        crate::plan::validar_registro_punto(conn, id, cajas_extra)
+            .map_err(|e| ErrorLan::codificado(crate::plan::CODIGO_CAJAS_LIMITE, e))?;
         conn.execute(
-            "INSERT INTO wifi_puntos (dispositivo_id, nombre, nombre_equipo, ip, ultima_conexion, veces, created_at)
-             VALUES (?1, '', ?2, ?3, ?4, 1, ?5)
-             ON CONFLICT(dispositivo_id) DO UPDATE SET
+            "INSERT INTO wifi_puntos
+                (dispositivo_id, nombre, nombre_equipo, ip, ultima_conexion, veces, created_at)
+             VALUES (?1, '', ?2, ?3, ?4, 1, ?4)",
+            rusqlite::params![id, nombre_equipo.trim(), ip.trim(), ahora],
+        )
+        .map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
+    } else {
+        conn.execute(
+            "UPDATE wifi_puntos SET
                 nombre_equipo = CASE WHEN ?2 != '' THEN ?2 ELSE nombre_equipo END,
                 ip = CASE WHEN ?3 != '' THEN ?3 ELSE ip END,
                 ultima_conexion = ?4,
-                veces = veces + 1",
-            rusqlite::params![id, nombre_equipo.trim(), ip.trim(), ahora, ahora],
+                veces = veces + 1
+             WHERE dispositivo_id = ?1",
+            rusqlite::params![id, nombre_equipo.trim(), ip.trim(), ahora],
         )
-        .map_err(|e| e.to_string())?;
-        Ok(())
-    });
+        .map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Transfiere los datos frescos de la sesión (memoria) sobre las filas
@@ -471,20 +610,68 @@ fn refrescar_contacto_db(app: &AppHandle, id: &str, ultima_conexion: &str) {
     });
 }
 
-fn registrar_visita(app: &AppHandle, id: Option<&str>, nombre: Option<&str>, ip: Option<String>) {
+/// Registra el contacto de un dispositivo (ping/ventas/catálogo).
+///
+/// Persiste primero en la BD y solo si eso funciona actualiza la memoria de
+/// sesión y emite el evento: una caja nueva sin cupo se rechaza sin crear fila,
+/// sin tocar la memoria y sin evento. Devuelve la clave usada para el registro
+/// (id del dispositivo o, si no vino, su IP) para resolver el punto después.
+fn registrar_visita(
+    app: &AppHandle,
+    id: Option<&str>,
+    nombre: Option<&str>,
+    ip: Option<String>,
+) -> Result<Option<String>, ErrorLan> {
     let id = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if id.is_none() && ip.is_none() {
-        return;
+    let ip = ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let Some(clave) = id.clone().or_else(|| ip.clone()) else {
+        return Ok(None);
+    };
+    let nombre = nombre.unwrap_or("").trim().to_string();
+    let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    // Si la licencia es inválida/vencida se conserva el comportamiento legacy
+    // (None = sin límite) y no se tocan los bloqueos.
+    let cajas_extra = match app.state::<Database>().licencia.validar() {
+        Ok(licencia) => licencia.cajas_extra,
+        Err(_) => None,
+    };
+
+    // 1) BD antes que memoria. Si la transacción falla (p. ej. sin cupo) se
+    //    fuerza el rollback y el error tipado se conserva en `error_registro`
+    //    para devolverlo con su código después: `with_transaction` solo acepta
+    //    `Result<_, String>`, así que el `ErrorLan` no puede viajar en el Err.
+    let mut error_registro: Option<ErrorLan> = None;
+    let transaccion = {
+        let db = app.state::<Database>();
+        db.with_transaction(|conn| {
+            persistir_contacto_db_tx(
+                conn,
+                &clave,
+                &nombre,
+                ip.as_deref().unwrap_or(""),
+                &ahora,
+                cajas_extra,
+            )
+            .map_err(|e| {
+                let mensaje = e.mensaje().to_string();
+                error_registro = Some(e);
+                mensaje
+            })
+        })
+    };
+    // El error tipado manda sobre el String que devolvió la transacción.
+    if let Some(e) = error_registro {
+        return Err(e);
     }
+    transaccion.map_err(ErrorLan::Mensaje)?;
+
+    // 2) Memoria de sesión + evento (nunca se retiene el lock de la BD aquí).
     let estado = app.state::<LanServerState>();
-    let visto = estado.registrar_contacto(id, nombre.unwrap_or("").to_string(), ip);
-    if let Some(v) = visto {
-        // Persistencia del registro + eventos en vivo: la laptop del gerente
-        // refresca el estado de conexión de los puntos con cada contacto.
-        persistir_contacto_db(app, &v.id, &v.nombre, &v.ip);
-        refrescar_contacto_db(app, &v.id, &v.ultima_conexion);
-        emitir(app, "lan-dispositivo-conectado", v);
+    if let Some(visto) = estado.registrar_contacto(id, nombre, ip) {
+        refrescar_contacto_db(app, &visto.id, &visto.ultima_conexion);
+        emitir(app, "lan-dispositivo-conectado", visto);
     }
+    Ok(Some(clave))
 }
 
 fn responder_descubrimiento(
@@ -658,10 +845,73 @@ fn responder(mut stream: &TcpStream, status: u16, cuerpo: &Value) {
     let _ = stream.flush();
 }
 
+/// Error de una petición LAN con código opcional para el cliente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ErrorLan {
+    /// Error con código de la API (`CAJAS_LIMITE`, `CAJA_BLOQUEADA_LICENCIA`,
+    /// `WIFI_BLOQUEADO`, …).
+    Codificado {
+        codigo: String,
+        mensaje: String,
+    },
+    /// Error sin código específico.
+    Mensaje(String),
+}
+
+impl ErrorLan {
+    fn codificado(codigo: &str, mensaje: impl Into<String>) -> Self {
+        Self::Codificado {
+            codigo: codigo.to_string(),
+            mensaje: mensaje.into(),
+        }
+    }
+
+    fn codigo(&self) -> Option<&str> {
+        match self {
+            Self::Codificado { codigo, .. } => Some(codigo),
+            Self::Mensaje(_) => None,
+        }
+    }
+
+    fn mensaje(&self) -> &str {
+        match self {
+            Self::Codificado { mensaje, .. } | Self::Mensaje(mensaje) => mensaje,
+        }
+    }
+}
+
+impl From<String> for ErrorLan {
+    fn from(mensaje: String) -> Self {
+        Self::Mensaje(mensaje)
+    }
+}
+
+impl std::fmt::Display for ErrorLan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Codificado { codigo, mensaje } => write!(f, "[{}] {}", codigo, mensaje),
+            Self::Mensaje(mensaje) => write!(f, "{}", mensaje),
+        }
+    }
+}
+
+/// Cuerpo JSON de una respuesta de error (con `codigo` si lo hay).
+fn cuerpo_error(error: &ErrorLan) -> Value {
+    let mut cuerpo = json!({ "ok": false, "error": error.mensaje() });
+    if let Some(codigo) = error.codigo() {
+        cuerpo["codigo"] = json!(codigo);
+    }
+    cuerpo
+}
+
+fn responder_error(stream: &TcpStream, status: u16, error: &ErrorLan) {
+    responder(stream, status, &cuerpo_error(error));
+}
+
 fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
     let peer_ip = stream.peer_addr().ok().map(|a| a.ip().to_string());
-    let resultado = (|| -> Result<(), String> {
-        let peticion = leer_peticion(&stream)?;
+    let resultado = (|| -> Result<(), ErrorLan> {
+        let peticion = leer_peticion(&stream).map_err(ErrorLan::Mensaje)?;
         if peticion.pin.as_deref().unwrap_or("") != pin {
             responder(
                 &stream,
@@ -672,15 +922,15 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
         }
         match (peticion.metodo.as_str(), peticion.ruta.as_str()) {
             ("POST", "/api/ping") => {
-                registrar_visita(
+                let clave = registrar_visita(
                     &app,
                     peticion.device.as_deref(),
                     peticion.nombre.as_deref(),
                     peer_ip.clone(),
-                );
-                let (negocio, punto, punto_id) = {
+                )?;
+                let (negocio, punto, punto_id, info) = {
                     let db = app.state::<Database>();
-                    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                    let conn = db.conn.lock().map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
                     let negocio: String = conn
                         .query_row(
                             "SELECT value FROM app_config WHERE key='business_name'",
@@ -688,45 +938,45 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
                             |row| row.get(0),
                         )
                         .unwrap_or_else(|_| "VentaBox Inventario".to_string());
-                    let (nid, nombre_punto) = negocio_y_nombre(
-                        &conn,
-                        peticion.device.as_deref().unwrap_or(""),
-                    );
-                    (negocio, nombre_punto, nid)
+                    let info = info_punto(&conn, clave.as_deref().unwrap_or(""));
+                    let nombre_punto = nombre_negocio(&conn, info.negocio_id);
+                    (negocio, nombre_punto, info.negocio_id, info)
                 };
-                responder(
-                    &stream,
-                    200,
-                    &json!({
-                        "ok": true,
-                        "negocio": negocio,
-                        "version": env!("CARGO_PKG_VERSION"),
-                        // Identidad de punto WiFi de este dispositivo: si el
-                        // gerente lo asignó a Mi Cadena, el teléfono lo sabe
-                        // inmediatamente tras el ping.
-                        "punto": punto,
-                        "negocio_id": punto_id,
-                    }),
-                );
+                let mut respuesta = json!({
+                    "ok": true,
+                    "negocio": negocio,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    // Identidad de punto WiFi de este dispositivo: si el
+                    // gerente lo asignó a Mi Cadena, el teléfono lo sabe
+                    // inmediatamente tras el ping. Los flags indican si el
+                    // punto está bloqueado (por cupo o por plan/negocio).
+                    "punto": punto,
+                    "negocio_id": punto_id,
+                    "bloqueado": info.bloqueado(),
+                    "bloqueado_licencia": info.bloqueado_licencia,
+                    "bloqueado_plan": info.bloqueado_plan,
+                });
+                if let Some(codigo) = info.codigo() {
+                    respuesta["codigo"] = json!(codigo);
+                    respuesta["mensaje"] = json!(info.mensaje());
+                }
+                responder(&stream, 200, &respuesta);
                 Ok(())
             }
             ("POST", "/api/ventas") => {
                 let lote: LoteWifi = serde_json::from_slice(&peticion.body)
-                    .map_err(|e| format!("JSON inválido: {}", e))?;
+                    .map_err(|e| ErrorLan::Mensaje(format!("JSON inválido: {}", e)))?;
                 // El cuerpo del lote trae la identidad más fiable del emisor.
                 let id_lote = lote.dispositivo_id.clone().unwrap_or_default();
                 let nombre_lote = lote.dispositivo.clone().unwrap_or_default();
-                registrar_visita(
+                let clave = registrar_visita(
                     &app,
-                    Some(if id_lote.trim().is_empty() {
-                        "sin-id"
-                    } else {
-                        id_lote.as_str()
-                    }),
+                    Some(id_lote.as_str()).filter(|s| !s.trim().is_empty()),
                     Some(nombre_lote.as_str()),
                     peer_ip.clone(),
-                );
-                let resultados = procesar_lote(&app, &lote);
+                )?;
+                let resultados =
+                    procesar_lote(&app, &lote, clave.as_deref().unwrap_or("sin-id"));
                 responder(
                     &stream,
                     200,
@@ -742,20 +992,24 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
             // Si el dispositivo es un punto de venta asignado, la foto es la
             // del inventario de SU negocio (stock, precios y límite propios).
             ("POST", "/api/catalogo") => {
-                registrar_visita(
+                let clave = registrar_visita(
                     &app,
                     peticion.device.as_deref(),
                     peticion.nombre.as_deref(),
                     peer_ip.clone(),
-                );
-                let (negocio_id, _) = {
-                    let db = app.state::<Database>();
-                    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-                    negocio_y_nombre(&conn, peticion.device.as_deref().unwrap_or(""))
-                };
+                )?;
                 let catalogo = {
                     let db = app.state::<Database>();
-                    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+                    let conn = db.conn.lock().map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
+                    let (negocio_id, info) =
+                        resolver_punto_operativo(&conn, clave.as_deref().unwrap_or(""));
+                    if info.bloqueado() {
+                        return Err(ErrorLan::codificado(
+                            info.codigo().unwrap_or(crate::plan::CODIGO_WIFI_BLOQUEADO),
+                            info.mensaje()
+                                .unwrap_or_else(|| "Punto bloqueado".to_string()),
+                        ));
+                    }
                     construir_catalogo_db(&conn, negocio_id)?
                 };
                 responder(&stream, 200, &catalogo);
@@ -773,7 +1027,7 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
     })();
 
     if let Err(e) = resultado {
-        responder(&stream, 400, &json!({"ok": false, "error": e}));
+        responder_error(&stream, 400, &e);
     }
 }
 
@@ -818,9 +1072,55 @@ struct ResultadoVenta {
     pub ya_importada: bool,
     pub aviso: Option<String>,
     pub error: Option<String>,
+    /// Código de la API cuando la venta falló (`CAJA_BLOQUEADA_LICENCIA`,
+    /// `WIFI_BLOQUEADO`, …); `None` en éxito o en errores sin código.
+    pub codigo: Option<String>,
 }
 
-fn procesar_lote(app: &AppHandle, lote: &LoteWifi) -> Vec<ResultadoVenta> {
+/// Venta importada con el negocio al que se enrutó (`0` = tienda principal).
+#[derive(Debug)]
+struct VentaImportada {
+    venta_id: i64,
+    ya_importada: bool,
+    aviso: Option<String>,
+    negocio_id: i64,
+}
+
+/// Resuelve el punto en la conexión de la transacción e importa la venta: al
+/// negocio asignado si lo hay, o a la tienda principal. Un punto bloqueado
+/// (por licencia o por plan/negocio) se rechaza con su código y NUNCA cae a
+/// la tienda principal.
+fn importar_venta_punto(
+    conn: &rusqlite::Connection,
+    origen: &str,
+    dispositivo: &str,
+    clave_punto: &str,
+    venta: &VentaWifi,
+) -> Result<VentaImportada, ErrorLan> {
+    let info = info_punto(conn, clave_punto);
+    if info.bloqueado() {
+        return Err(ErrorLan::codificado(
+            info.codigo().unwrap_or(crate::plan::CODIGO_WIFI_BLOQUEADO),
+            info.mensaje()
+                .unwrap_or_else(|| "Punto bloqueado".to_string()),
+        ));
+    }
+    let negocio_id = info.negocio_id.max(0);
+    let (venta_id, ya_importada, aviso) = if negocio_id > 0 {
+        importar_venta_negocio(conn, origen, dispositivo, negocio_id, venta)
+    } else {
+        importar_venta(conn, origen, dispositivo, venta)
+    }
+    .map_err(ErrorLan::Mensaje)?;
+    Ok(VentaImportada {
+        venta_id,
+        ya_importada,
+        aviso,
+        negocio_id,
+    })
+}
+
+fn procesar_lote(app: &AppHandle, lote: &LoteWifi, clave_punto: &str) -> Vec<ResultadoVenta> {
     let db = app.state::<Database>();
     let dispositivo_id = lote
         .dispositivo_id
@@ -833,41 +1133,53 @@ fn procesar_lote(app: &AppHandle, lote: &LoteWifi) -> Vec<ResultadoVenta> {
         .dispositivo
         .clone()
         .unwrap_or_else(|| dispositivo_id.clone());
-    // Punto WiFi: si el dispositivo fue asignado a un negocio de Mi
-    // Cadena, sus ventas se importan a ESE negocio (inventario y caja
-    // propios) y no a la tienda principal.
-    let negocio_id = {
-        match db.conn.lock() {
-            Ok(conn) => negocio_id_de_dispositivo(&conn, &dispositivo_id),
-            Err(_) => 0,
-        }
-    };
 
+    let mut negocio_id = 0i64;
     let mut resultados = Vec::with_capacity(lote.ventas.len());
     for venta in &lote.ventas {
-        let resultado = db.with_transaction(|conn| {
-            if negocio_id > 0 {
-                importar_venta_negocio(conn, &origen, &dispositivo, negocio_id, venta)
-            } else {
-                importar_venta(conn, &origen, &dispositivo, venta)
+        // Cada venta resuelve el punto dentro de SU transacción (con el conn
+        // de la tx): el estado pudo cambiar entre ventas y un punto bloqueado
+        // nunca debe importar a la tienda principal.
+        let salida = db.with_transaction(|conn| {
+            match importar_venta_punto(conn, &origen, &dispositivo, clave_punto, venta) {
+                Ok(v) => Ok(Ok(v)),
+                // Punto bloqueado: no hubo cambios en la BD; se conserva el
+                // código para el resultado por venta.
+                Err(e @ ErrorLan::Codificado { .. }) => Ok(Err(e)),
+                // Error durante la importación: rollback.
+                Err(ErrorLan::Mensaje(m)) => Err(m),
             }
         });
-        match resultado {
-            Ok((id, ya, aviso)) => resultados.push(ResultadoVenta {
-                folio: venta.folio.clone(),
-                ok: true,
-                venta_id: Some(id),
-                ya_importada: ya,
-                aviso,
-                error: None,
-            }),
-            Err(e) => resultados.push(ResultadoVenta {
+        match salida {
+            Ok(Ok(v)) => {
+                negocio_id = v.negocio_id;
+                resultados.push(ResultadoVenta {
+                    folio: venta.folio.clone(),
+                    ok: true,
+                    venta_id: Some(v.venta_id),
+                    ya_importada: v.ya_importada,
+                    aviso: v.aviso,
+                    error: None,
+                    codigo: None,
+                });
+            }
+            Ok(Err(e)) => resultados.push(ResultadoVenta {
                 folio: venta.folio.clone(),
                 ok: false,
                 venta_id: None,
                 ya_importada: false,
                 aviso: None,
-                error: Some(e),
+                error: Some(e.mensaje().to_string()),
+                codigo: e.codigo().map(str::to_string),
+            }),
+            Err(m) => resultados.push(ResultadoVenta {
+                folio: venta.folio.clone(),
+                ok: false,
+                venta_id: None,
+                ya_importada: false,
+                aviso: None,
+                error: Some(m),
+                codigo: None,
             }),
         }
     }
@@ -1207,13 +1519,16 @@ fn importar_venta_negocio(
     negocio_id: i64,
     venta: &VentaWifi,
 ) -> Result<(i64, bool, Option<String>), String> {
-    let nombre_neg: String = conn
+    let (nombre_neg, bloqueado_neg): (String, i64) = conn
         .query_row(
-            "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
+            "SELECT nombre, COALESCE(bloqueado,0) FROM negocios WHERE id=?1 AND activo=1",
             rusqlite::params![negocio_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|_| format!("El negocio {} no existe o está inactivo", negocio_id))?;
+    if bloqueado_neg != 0 {
+        return Err(crate::plan::MSG_NEGOCIO_BLOQUEADO.to_string());
+    }
     let punto = format!("punto '{}'", nombre_neg);
 
     if venta.items.is_empty() {
@@ -1553,13 +1868,16 @@ fn construir_catalogo_db(conn: &rusqlite::Connection, negocio_id: i64) -> Result
         } else {
             // Punto de venta: sólo los productos con fila en ese negocio y
             // productos eliminados de la central que el teléfono pudiese tener.
-            let nombre: String = conn
+            let (nombre, bloqueado): (String, i64) = conn
                 .query_row(
-                    "SELECT nombre FROM negocios WHERE id=?1 AND activo=1",
+                    "SELECT nombre, COALESCE(bloqueado,0) FROM negocios WHERE id=?1 AND activo=1",
                     rusqlite::params![negocio_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(|_| format!("El negocio {} no existe o está inactivo", negocio_id))?;
+            if bloqueado != 0 {
+                return Err(crate::plan::MSG_NEGOCIO_BLOQUEADO.to_string());
+            }
             let limite: f64 = conn
                 .query_row(
                     "SELECT COALESCE(limite_transferencia,0) FROM negocio_config WHERE negocio_id=?1",
@@ -1628,8 +1946,14 @@ fn construir_catalogo_db(conn: &rusqlite::Connection, negocio_id: i64) -> Result
         }));
     }
 
+    // Ámbito de la foto: el teléfono lo usa para saber si debe reemplazar su
+    // inventario local de forma autoritativa (negocio) o conservadora
+    // (tienda principal).
+    let ambito = if negocio_id > 0 { "negocio" } else { "principal" };
     Ok(json!({
         "ok": true,
+        "ambito": ambito,
+        "negocio_id": negocio_id,
         "negocio": nombre_punto,
         "version": env!("CARGO_PKG_VERSION"),
         "generado": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -1644,6 +1968,26 @@ fn construir_catalogo_db(conn: &rusqlite::Connection, negocio_id: i64) -> Result
 
 const TIMEOUT_CONEXION: Duration = Duration::from_secs(6);
 const TIMEOUT_ENVIO: Duration = Duration::from_secs(90);
+
+/// Mensaje de error HTTP del cliente LAN.
+///
+/// - `error` y `codigo` en el cuerpo: `El servidor respondió {code} [{codigo}]: {error}`.
+/// - solo `error`: `El servidor respondió {code}: {error}`.
+/// - sin datos: `El servidor respondió con error {code}`.
+fn mensaje_error_http(code: u16, cuerpo: Option<&Value>) -> String {
+    let codigo = cuerpo
+        .and_then(|v| v.get("codigo"))
+        .and_then(|c| c.as_str());
+    let error = cuerpo
+        .and_then(|v| v.get("error"))
+        .and_then(|e| e.as_str());
+    match (codigo, error) {
+        (Some(c), Some(m)) => format!("El servidor respondió {} [{}]: {}", code, c, m),
+        (Some(c), None) => format!("El servidor respondió {} [{}]", code, c),
+        (None, Some(m)) => format!("El servidor respondió {}: {}", code, m),
+        (None, None) => format!("El servidor respondió con error {}", code),
+    }
+}
 
 fn http_post_json(
     url: &str,
@@ -1662,20 +2006,38 @@ fn http_post_json(
     let response = peticion.send_json(body.clone()).map_err(|e| match e {
         ureq::Error::Status(code, resp) => {
             let cuerpo = resp.into_string().unwrap_or_default();
-            if let Ok(v) = serde_json::from_str::<Value>(&cuerpo) {
-                if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-                    return format!("El servidor respondió {} : {}", code, err);
-                }
-            }
-            format!("El servidor respondió con error {}", code)
+            let valor = serde_json::from_str::<Value>(&cuerpo).ok();
+            mensaje_error_http(code, valor.as_ref())
         }
         otro => format!("No se pudo conectar: {}", otro),
     })?;
     let texto = response
         .into_string()
         .map_err(|e| format!("Respuesta ilegible: {}", e))?;
-    serde_json::from_str::<Value>(&texto)
-        .map_err(|e| format!("La respuesta no es JSON válido: {}", e))
+    let valor = serde_json::from_str::<Value>(&texto)
+        .map_err(|e| format!("La respuesta no es JSON válido: {}", e))?;
+    // Un 200 con ok:false también es un fallo: conservar código y mensaje.
+    if let Some(error) = error_de_respuesta(&valor) {
+        return Err(error);
+    }
+    Ok(valor)
+}
+
+/// Convierte una respuesta JSON con `ok:false` en el error de la llamada,
+/// conservando código y mensaje del servidor. `None` si la respuesta es válida.
+fn error_de_respuesta(valor: &Value) -> Option<String> {
+    if valor.get("ok").and_then(|o| o.as_bool()) != Some(false) {
+        return None;
+    }
+    let codigo = valor.get("codigo").and_then(|c| c.as_str());
+    let error = valor
+        .get("error")
+        .and_then(|e| e.as_str())
+        .unwrap_or("error desconocido");
+    Some(match codigo {
+        Some(c) => format!("El servidor respondió [{}]: {}", c, error),
+        None => format!("El servidor respondió: {}", error),
+    })
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -2053,54 +2415,10 @@ fn enviar_ventas_interno(
         .cloned()
         .unwrap_or_default();
 
-    let mut enviadas = 0usize;
-    let mut fallidas = 0usize;
-    let mut ya_importadas = 0usize;
-    let mut detalles: Vec<String> = Vec::new();
-
-    {
+    let (enviadas, fallidas, ya_importadas, detalles) = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        for resultado in &resultados {
-            let folio = resultado
-                .get("folio")
-                .and_then(|f| f.as_str())
-                .and_then(|f| f.parse::<i64>().ok());
-            let Some(id) = folio else { continue };
-            let ok = resultado
-                .get("ok")
-                .and_then(|o| o.as_bool())
-                .unwrap_or(false);
-            if !ok {
-                fallidas += 1;
-                let error = resultado
-                    .get("error")
-                    .and_then(|e| e.as_str())
-                    .unwrap_or("desconocido");
-                detalles.push(format!("Venta #{} falló: {}", id, error));
-                continue;
-            }
-            if resultado
-                .get("ya_importada")
-                .and_then(|y| y.as_bool())
-                .unwrap_or(false)
-            {
-                ya_importadas += 1;
-                detalles.push(format!("Venta #{} ya estaba importada", id));
-            } else {
-                enviadas += 1;
-                if let Some(aviso) = resultado.get("aviso").and_then(|a| a.as_str()) {
-                    detalles.push(format!("Venta #{}: {}", id, aviso));
-                }
-            }
-            // Solo se marcan las confirmadas por la computadora (y ya_importadas
-            // también sale de la cola, su venta ya vive en la computadora).
-            conn.execute(
-                "UPDATE sales SET subida_lan = 1 WHERE id=?1 AND COALESCE(subida_lan,1) = 0",
-                rusqlite::params![id],
-            )
-            .map_err(|e| e.to_string())?;
-        }
-    }
+        aplicar_resultados_envio(&conn, &resultados)?
+    };
 
     Ok(EnvioResultado {
         enviadas,
@@ -2108,6 +2426,68 @@ fn enviar_ventas_interno(
         ya_importadas,
         detalles,
     })
+}
+
+/// Aplica a la cola local los resultados por venta devueltos por la
+/// computadora: solo las confirmadas (`ok`) salen de la cola
+/// (`subida_lan = 1`). Las fallidas quedan pendientes para reenviarse y sus
+/// detalles incluyen el código de la API cuando existe.
+fn aplicar_resultados_envio(
+    conn: &rusqlite::Connection,
+    resultados: &[Value],
+) -> Result<(usize, usize, usize, Vec<String>), String> {
+    let mut enviadas = 0usize;
+    let mut fallidas = 0usize;
+    let mut ya_importadas = 0usize;
+    let mut detalles: Vec<String> = Vec::new();
+
+    for resultado in resultados {
+        let folio = resultado
+            .get("folio")
+            .and_then(|f| f.as_str())
+            .and_then(|f| f.parse::<i64>().ok());
+        let Some(id) = folio else { continue };
+        let ok = resultado
+            .get("ok")
+            .and_then(|o| o.as_bool())
+            .unwrap_or(false);
+        if !ok {
+            fallidas += 1;
+            let error = resultado
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("desconocido");
+            match resultado.get("codigo").and_then(|c| c.as_str()) {
+                Some(codigo) => {
+                    detalles.push(format!("Venta #{} falló [{}]: {}", id, codigo, error))
+                }
+                None => detalles.push(format!("Venta #{} falló: {}", id, error)),
+            }
+            continue;
+        }
+        if resultado
+            .get("ya_importada")
+            .and_then(|y| y.as_bool())
+            .unwrap_or(false)
+        {
+            ya_importadas += 1;
+            detalles.push(format!("Venta #{} ya estaba importada", id));
+        } else {
+            enviadas += 1;
+            if let Some(aviso) = resultado.get("aviso").and_then(|a| a.as_str()) {
+                detalles.push(format!("Venta #{}: {}", id, aviso));
+            }
+        }
+        // Solo se marcan las confirmadas por la computadora (y ya_importadas
+        // también sale de la cola, su venta ya vive en la computadora).
+        conn.execute(
+            "UPDATE sales SET subida_lan = 1 WHERE id=?1 AND COALESCE(subida_lan,1) = 0",
+            rusqlite::params![id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    Ok((enviadas, fallidas, ya_importadas, detalles))
 }
 
 // ---------------------------------------------------------------------------
@@ -2151,10 +2531,35 @@ struct CatalogoConfig {
 
 #[derive(Debug, Deserialize)]
 struct CatalogoRespuesta {
+    /// "negocio" o "principal". Los servidores viejos no lo envían.
+    #[serde(default)]
+    ambito: Option<String>,
+    /// Negocio de Mi Cadena de la foto (0/None = tienda principal).
+    #[serde(default)]
+    negocio_id: Option<i64>,
+    /// Nombre del negocio o de la tienda principal.
+    #[serde(default)]
+    negocio: Option<String>,
     #[serde(default)]
     config: Option<CatalogoConfig>,
     #[serde(default)]
     productos: Vec<CatalogoProducto>,
+}
+
+impl CatalogoRespuesta {
+    /// `true` si la foto es de un negocio asignado y por lo tanto su
+    /// inventario reemplaza de forma autoritativa al local.
+    ///
+    /// Regla: si el servidor envía `ambito`, ese valor manda
+    /// (`"negocio"` = negocio; cualquier otro, `"principal"`). El respaldo por
+    /// `negocio_id > 0` se usa SOLO cuando `ambito` falta, para servidores
+    /// viejos que aún no lo envían.
+    fn es_negocio(&self) -> bool {
+        match self.ambito.as_deref() {
+            Some(ambito) => ambito == "negocio",
+            None => self.negocio_id.unwrap_or(0) > 0,
+        }
+    }
 }
 
 /// Resumen de una sincronización PC → teléfono.
@@ -2162,6 +2567,12 @@ struct CatalogoRespuesta {
 pub struct SincroResultado {
     pub ventas_enviadas: usize,
     pub ventas_fallidas: usize,
+    /// Ámbito del catálogo aplicado: "negocio" o "principal".
+    pub ambito: Option<String>,
+    /// Negocio de origen de la foto (0 = tienda principal).
+    pub negocio_id: Option<i64>,
+    /// Nombre del negocio o de la tienda principal.
+    pub negocio: Option<String>,
     pub productos_creados: usize,
     pub productos_actualizados: usize,
     pub productos_reactivados: usize,
@@ -2192,13 +2603,28 @@ fn agregar_detalle(detalles: &mut Vec<String>, texto: String) {
 /// después de sincronizar, el teléfono termina con el mismo catálogo que ella
 /// (los productos que solo existían en el teléfono se desactivan, no se
 /// borran, para conservar el historial de ventas local).
+///
+/// En ámbito `negocio` la foto del negocio es la única autoridad sobre el
+/// inventario de tienda local: se desactivan los productos ausentes y el stock
+/// local se reemplaza aunque el negocio no tenga filas (cantidad 0), sin
+/// borrar filas ni historial. En ámbito `principal` se conserva el
+/// comportamiento histórico (un catálogo vacío no vacía la base local).
 fn aplicar_catalogo(
     conn: &rusqlite::Connection,
     catalogo: &CatalogoRespuesta,
     ahora: &str,
 ) -> Result<SincroResultado, String> {
     crate::commands::history::capturar_inicio_dia(conn)?;
-    let mut res = SincroResultado::default();
+    let ambito_negocio = catalogo.es_negocio();
+    // Metadatos del ámbito incluso con catálogo vacío: la UI muestra de qué
+    // punto es la foto aplicada. Servidores viejos = principal/0.
+    let ambito = if ambito_negocio { "negocio" } else { "principal" };
+    let mut res = SincroResultado {
+        ambito: Some(ambito.to_string()),
+        negocio_id: Some(catalogo.negocio_id.unwrap_or(0)),
+        negocio: catalogo.negocio.clone(),
+        ..Default::default()
+    };
     if let Some(config) = &catalogo.config {
         if let Some(limite) = config.limite_transferencia {
             conn.execute(
@@ -2209,6 +2635,11 @@ fn aplicar_catalogo(
             res.limite_transferencia = Some(limite);
         }
     }
+
+    // Ids de productos locales realmente alcanzados por el catálogo: el
+    // barrido autoritativo de stock usa este conjunto (no el nombre) para no
+    // dejar stock viejo en homónimos que el catálogo no procesó.
+    let mut procesados: HashSet<i64> = HashSet::new();
 
     for producto in &catalogo.productos {
         let nombre_normalizado = capitalizar(&producto.nombre);
@@ -2234,6 +2665,7 @@ fn aplicar_catalogo(
             }
             None => {
                 let id = crear_producto_sincro(conn, producto, &nombre_normalizado, ahora)?;
+                procesados.insert(id);
                 res.productos_creados += 1;
                 agregar_detalle(
                     &mut res.detalles,
@@ -2248,13 +2680,28 @@ fn aplicar_catalogo(
                         id,
                         &nombre_normalizado,
                         producto,
-                        tienda,
+                        Some(tienda),
                         ahora,
+                        ambito_negocio,
+                        &mut res,
+                    )?;
+                } else if ambito_negocio {
+                    // Defensivo: producto del catálogo del negocio sin fila de
+                    // tienda; no se conserva stock local viejo.
+                    aplicar_stock_catalogo(
+                        conn,
+                        id,
+                        &nombre_normalizado,
+                        producto,
+                        None,
+                        ahora,
+                        true,
                         &mut res,
                     )?;
                 }
             }
             Some((id, activo_local, costo_local)) => {
+                procesados.insert(id);
                 if producto.activo {
                     if activo_local == 0 {
                         conn.execute(
@@ -2286,8 +2733,20 @@ fn aplicar_catalogo(
                             id,
                             &nombre_normalizado,
                             producto,
-                            tienda,
+                            Some(tienda),
                             ahora,
+                            ambito_negocio,
+                            &mut res,
+                        )?;
+                    } else if ambito_negocio {
+                        aplicar_stock_catalogo(
+                            conn,
+                            id,
+                            &nombre_normalizado,
+                            producto,
+                            None,
+                            ahora,
+                            true,
                             &mut res,
                         )?;
                     }
@@ -2321,6 +2780,21 @@ fn aplicar_catalogo(
                             ),
                         );
                     }
+                    // En ámbito negocio la respuesta puede incluir productos
+                    // inactivos con fila de inventario del punto: su stock
+                    // también se alinea con el del negocio.
+                    if ambito_negocio {
+                        aplicar_stock_catalogo(
+                            conn,
+                            id,
+                            &nombre_normalizado,
+                            producto,
+                            producto.tienda.as_ref(),
+                            ahora,
+                            true,
+                            &mut res,
+                        )?;
+                    }
                 }
             }
         }
@@ -2332,7 +2806,11 @@ fn aplicar_catalogo(
     // en la computadora. No se borran para conservar ventas/movimientos.
     // La coincidencia usa la misma regla LOWER() del nucleo para no desactivar
     // por accidente un producto que sí aparece bajo otra capitalización.
-    if !catalogo.productos.is_empty() {
+    // En ámbito negocio esto corre incluso con el catálogo vacío: la foto del
+    // punto es autoritativa y no debe quedar nada activo que no esté en ella.
+    if ambito_negocio || !catalogo.productos.is_empty() {
+        // La tabla es TEMP y puede haber quedado de una corrida fallida.
+        let _ = conn.execute("DROP TABLE IF EXISTS vb_catalogo_nombres", []);
         conn.execute(
             "CREATE TEMP TABLE vb_catalogo_nombres (nombre TEXT PRIMARY KEY)",
             [],
@@ -2400,6 +2878,65 @@ fn aplicar_catalogo(
                     nombre
                 ),
             );
+        }
+    }
+
+    // En ámbito negocio el stock de tienda local debe reflejar exactamente el
+    // del punto. Se excluye por product_id REALMENTE procesado (no por
+    // nombre): dos productos locales homónimos comparten nombre normalizado,
+    // pero solo uno es alcanzado por el catálogo, y el otro no debe conservar
+    // stock viejo. La fila se conserva y el cambio queda auditado.
+    if ambito_negocio {
+        let filas_a_vaciar: Vec<(i64, i64, String, f64, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT si.id, si.product_id, p.nombre, si.cantidad,
+                            COALESCE(si.unidad_medida, 'Unidades')
+                     FROM store_inventory si
+                     JOIN products p ON p.id = si.product_id
+                     WHERE si.cantidad != 0
+                     ORDER BY si.id",
+                )
+                .map_err(|e| e.to_string())?;
+            let filas = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            filas
+                .filter_map(|r| r.ok())
+                .filter(|(_, product_id, _, _, _)| !procesados.contains(product_id))
+                .collect()
+        };
+
+        for (si_id, product_id, nombre, cantidad_antes, unidad) in filas_a_vaciar {
+            conn.execute(
+                "UPDATE store_inventory SET cantidad = 0, updated_at = ?2 WHERE id = ?1",
+                rusqlite::params![si_id, ahora],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+                 VALUES ('stock_adjust', ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    format!(
+                        "Sincronización WiFi: stock de '{}' ajustado {} → 0 (no está en el catálogo del negocio)",
+                        nombre, cantidad_antes
+                    ),
+                    product_id,
+                    -cantidad_antes,
+                    unidad,
+                    ahora
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            res.stock_actualizado += 1;
         }
     }
 
@@ -2514,28 +3051,27 @@ fn actualizar_producto_sincro(
 
 /// Alinea la fila de tienda de un producto con la fotografía de la computadora.
 ///
-/// Solo aplica cuando la computadora tiene fila de tienda para el producto;
-/// si no, se respeta el stock local (la computadora no maneja ese producto en
-/// tienda y no es autoridad sobre él).
+/// Modo principal (`autoritativo = false`): solo aplica cuando la computadora
+/// tiene fila de tienda para el producto; si no, se respeta el stock local (la
+/// computadora no maneja ese producto en tienda y no es autoridad sobre él).
+///
+/// Modo autoritativo (ámbito negocio): la foto del negocio manda. La fila se
+/// ajusta siempre (aunque la cantidad quede en 0, conservándola), se crea
+/// aunque la cantidad sea 0, y si el producto viene sin fila de tienda
+/// (`tienda: None`) su stock local queda en 0. El precio de venta cae al costo
+/// y luego a 0 cuando el negocio no trae precio confiable.
+#[allow(clippy::too_many_arguments)]
 fn aplicar_stock_catalogo(
     conn: &rusqlite::Connection,
     product_id: i64,
     nombre_normalizado: &str,
     producto: &CatalogoProducto,
-    tienda: &CatalogoTienda,
+    tienda: Option<&CatalogoTienda>,
     ahora: &str,
+    autoritativo: bool,
     res: &mut SincroResultado,
 ) -> Result<(), String> {
-    let cantidad = r2(tienda.cantidad.max(0.0));
-    let stock_minimo = r2(tienda.stock_minimo.max(0.0));
     let costo = r2(producto.precio_costo.max(0.0));
-    let precio_venta = if tienda.precio_venta > 0.0 {
-        r2(tienda.precio_venta)
-    } else if costo > 0.0 {
-        costo
-    } else {
-        return Ok(()); // sin precio ni costo confiables: nada que aplicar
-    };
 
     let existente: Option<(i64, f64, f64, f64)> = conn
         .query_row(
@@ -2545,6 +3081,52 @@ fn aplicar_stock_catalogo(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .ok();
+
+    let Some(tienda) = tienda else {
+        if !autoritativo {
+            return Ok(());
+        }
+        // Defensivo: producto del catálogo del negocio sin fila de tienda.
+        // No se conserva stock local viejo: queda en 0.
+        if let Some((si_id, cantidad_antes, _precio_antes, _minimo_antes)) = existente {
+            if cantidad_antes.abs() > f64::EPSILON {
+                conn.execute(
+                    "UPDATE store_inventory SET cantidad=0, updated_at=?2 WHERE id=?1",
+                    rusqlite::params![si_id, ahora],
+                )
+                .map_err(|e| e.to_string())?;
+                conn.execute(
+                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+                     VALUES ('stock_adjust', ?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        format!(
+                            "Sincronización WiFi: stock de '{}' ajustado {} → 0 (sin fila de tienda en el negocio)",
+                            nombre_normalizado, cantidad_antes
+                        ),
+                        product_id,
+                        -cantidad_antes,
+                        producto.unidad_medida,
+                        ahora
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                res.stock_actualizado += 1;
+            }
+        }
+        return Ok(());
+    };
+
+    let cantidad = r2(tienda.cantidad.max(0.0));
+    let stock_minimo = r2(tienda.stock_minimo.max(0.0));
+    let precio_venta = if tienda.precio_venta > 0.0 {
+        r2(tienda.precio_venta)
+    } else if costo > 0.0 {
+        costo
+    } else if autoritativo {
+        0.0 // el negocio es la autoridad: precio 0 también se aplica
+    } else {
+        return Ok(()); // sin precio ni costo confiables: nada que aplicar
+    };
 
     match existente {
         Some((si_id, cantidad_antes, precio_antes, minimo_antes)) => {
@@ -2583,7 +3165,7 @@ fn aplicar_stock_catalogo(
             }
         }
         None => {
-            if cantidad <= 0.0 {
+            if cantidad <= 0.0 && !autoritativo {
                 return Ok(()); // sin fila local ni stock en la computadora
             }
             conn.execute(
@@ -2595,18 +3177,20 @@ fn aplicar_stock_catalogo(
                 ],
             )
             .map_err(|e| e.to_string())?;
-            conn.execute(
-                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
-                 VALUES ('stock_adjust', ?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    format!(
-                        "Sincronización WiFi: entró {} {} de '{}' desde la computadora",
-                        cantidad, producto.unidad_medida, nombre_normalizado
-                    ),
-                    product_id, cantidad, producto.unidad_medida, ahora
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+            if cantidad.abs() > f64::EPSILON {
+                conn.execute(
+                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, created_at)
+                     VALUES ('stock_adjust', ?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        format!(
+                            "Sincronización WiFi: entró {} {} de '{}' desde la computadora",
+                            cantidad, producto.unidad_medida, nombre_normalizado
+                        ),
+                        product_id, cantidad, producto.unidad_medida, ahora
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
     }
     res.stock_actualizado += 1;
@@ -2643,12 +3227,18 @@ fn sincronizar_catalogo_interno(
     );
     let extras = encabezados_dispositivo(db);
     let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), &extras)?;
-    if !respuesta
-        .get("ok")
-        .and_then(|o| o.as_bool())
-        .unwrap_or(false)
-    {
-        return Err("La computadora no respondió con su catálogo".to_string());
+    // `http_post_json` ya convierte un 200 con ok:false en error, pero un
+    // catálogo puede llegar con ok:false y código (bloqueo, cupo): se informa
+    // el código/mensaje del servidor y no se aplica nada.
+    if respuesta.get("ok").and_then(|o| o.as_bool()) != Some(true) {
+        let codigo = respuesta.get("codigo").and_then(|c| c.as_str());
+        let error = respuesta.get("error").and_then(|e| e.as_str());
+        return Err(match (codigo, error) {
+            (Some(c), Some(m)) => format!("El servidor respondió [{}]: {}", c, m),
+            (Some(c), None) => format!("El servidor respondió [{}]", c),
+            (None, Some(m)) => format!("El servidor respondió: {}", m),
+            (None, None) => "La computadora no respondió con su catálogo".to_string(),
+        });
     }
     let catalogo: CatalogoRespuesta = serde_json::from_value(respuesta)
         .map_err(|e| format!("Catálogo recibido inválido: {}", e))?;
@@ -2702,6 +3292,9 @@ fn sincronizar_catalogo_interno(
                 ap,
                 "lan-catalogo-aplicado",
                 json!({
+                    "ambito": res.ambito.as_deref(),
+                    "negocio_id": res.negocio_id,
+                    "negocio": res.negocio.as_deref(),
                     "productos_creados": res.productos_creados,
                     "productos_actualizados": res.productos_actualizados,
                     "productos_reactivados": res.productos_reactivados,
@@ -2863,6 +3456,10 @@ fn listar_puntos_interno(
                 negocio_id: row.get::<_, Option<i64>>(6)?,
                 negocio_nombre: nombre_neg.filter(|n| !n.trim().is_empty()),
                 segundos_sin_contacto: None,
+                en_linea: false,
+                bloqueado: false,
+                bloqueado_licencia: false,
+                bloqueado_plan: false,
             })
         }) {
             for d in rows.filter_map(|r| r.ok()) {
@@ -2885,6 +3482,10 @@ fn listar_puntos_interno(
                 negocio_id: None,
                 negocio_nombre: None,
                 segundos_sin_contacto: None,
+                en_linea: false,
+                bloqueado: false,
+                bloqueado_licencia: false,
+                bloqueado_plan: false,
             });
         if d.ultima_conexion >= entrada.ultima_conexion {
             entrada.ultima_conexion = d.ultima_conexion.clone();
@@ -2906,26 +3507,24 @@ fn listar_puntos_interno(
     //    cálculo de la frescura del contacto.
     let mut lista: Vec<DispositivoVisto> = por_id.into_values().collect();
     for d in &mut lista {
-        let (nid, nn) = negocio_y_nombre(conn, &d.id);
-        d.negocio_id = if nid > 0 { Some(nid) } else { None };
-        d.negocio_nombre = nn;
+        let info = info_punto(conn, &d.id);
+        d.negocio_id = if info.negocio_id > 0 {
+            Some(info.negocio_id)
+        } else {
+            None
+        };
+        d.negocio_nombre = nombre_negocio(conn, info.negocio_id);
+        d.bloqueado_plan = info.bloqueado_plan;
+        d.bloqueado_licencia = info.bloqueado_licencia;
+        d.bloqueado = info.bloqueado();
         d.segundos_sin_contacto = segundos_desde(&d.ultima_conexion);
+        d.en_linea = esta_en_linea(d.segundos_sin_contacto);
     }
 
-    lista.sort_by(|a, b| {
-        let en_a = a
-            .segundos_sin_contacto
-            .map(|s| s <= EN_LINEA_SEGUNDOS)
-            .unwrap_or(false);
-        let en_b = b
-            .segundos_sin_contacto
-            .map(|s| s <= EN_LINEA_SEGUNDOS)
-            .unwrap_or(false);
-        match (en_b, en_a) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => b.ultima_conexion.cmp(&a.ultima_conexion),
-        }
+    lista.sort_by(|a, b| match (a.en_linea, b.en_linea) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => b.ultima_conexion.cmp(&a.ultima_conexion),
     });
     // La marca `primera` es efímera de la sesión; la UI ya la consumió al
     // recibirse el evento y aquí no debe repetir toasts.
@@ -2964,53 +3563,115 @@ pub fn lan_asignar_punto(
     negocio_id: Option<i64>,
     alias: Option<String>,
 ) -> Result<(), String> {
+    let licencia = db.licencia.validar()?;
+    let es_pro = licencia.es_pro();
+    let cajas_extra = licencia.cajas_extra;
     let device = dispositivo_id.trim().to_string();
     if device.is_empty() || device == "sin-id" {
         return Err("El dispositivo no envió su identificador".to_string());
     }
-    // Sanitizar negocio: 0/None = tienda principal; un negocio inexistente o
-    // inactivo se rechaza (evita asignaciones muertas).
+    // Sanitizar negocio: 0/None = tienda principal; un negocio inexistente,
+    // inactivo o bloqueado por plan se rechaza (evita asignaciones muertas).
     let nid = negocio_id.filter(|n| *n > 0);
-    if let Some(n) = nid {
+    let alias_limpio = alias.map(|a| a.trim().to_string()).unwrap_or_default();
+
+    db.with_transaction(|conn| {
+        asignar_punto_tx(conn, &device, nid, &alias_limpio, es_pro, cajas_extra)
+    })?;
+
+    let negocio_final: Option<i64> = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        let existe: Option<i64> = conn
+        conn.query_row(
+            "SELECT negocio_id FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![device],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()
+        .filter(|n| *n > 0)
+    };
+    emitir(
+        &app,
+        "lan-punto-asignado",
+        json!({ "dispositivo_id": device, "negocio_id": negocio_final }),
+    );
+    Ok(())
+}
+
+/// Núcleo transaccional de la asignación de un punto (testeable sin AppHandle).
+///
+/// - Valida el negocio destino como siempre (existe, activo, no bloqueado).
+/// - Si el dispositivo es NUEVO exige cupo de cajas con
+///   `plan::validar_registro_punto`: sin cupo se rechaza con `CAJAS_LIMITE` y
+///   no se inserta nada.
+/// - Asigna negocio/alias y resincroniza bloqueos (plan y licencia).
+fn asignar_punto_tx(
+    conn: &rusqlite::Connection,
+    device: &str,
+    nid: Option<i64>,
+    alias: &str,
+    es_pro: bool,
+    cajas_extra: Option<u32>,
+) -> Result<(), String> {
+    if let Some(n) = nid {
+        let estado: Option<i64> = conn
             .query_row(
-                "SELECT id FROM negocios WHERE id=?1 AND activo=1",
+                "SELECT COALESCE(bloqueado,0) FROM negocios WHERE id=?1 AND activo=1",
                 rusqlite::params![n],
                 |row| row.get(0),
             )
-            .ok();
-        if existe.is_none() {
-            return Err(format!("El negocio {} no existe o está inactivo", n));
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match estado {
+            None => return Err(format!("El negocio {} no existe o está inactivo", n)),
+            Some(b) if b != 0 => return Err(crate::plan::MSG_NEGOCIO_BLOQUEADO.to_string()),
+            _ => {}
         }
     }
-
-    let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let alias_limpio = alias.map(|a| a.trim().to_string()).unwrap_or_default();
-    let bandera_negocio = if nid.is_some() { "si" } else { "no" };
-
-    {
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO wifi_puntos
-                (dispositivo_id, negocio_id, nombre, created_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(dispositivo_id) DO UPDATE SET
-                negocio_id = CASE WHEN ?5 = 'si' THEN ?6 ELSE NULL END,
-                nombre = CASE WHEN ?7 != '' THEN ?7 ELSE nombre END",
-            rusqlite::params![
-                device,
-                nid,
-                alias_limpio,
-                ahora,
-                bandera_negocio,
-                nid,
-                alias_limpio,
-            ],
+    let existe: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![device],
+            |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
+    if existe == 0 {
+        crate::plan::validar_registro_punto(conn, device, cajas_extra)
+            .map_err(|e| format!("[{}] {}", crate::plan::CODIGO_CAJAS_LIMITE, e))?;
     }
+    let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let bandera_negocio = if nid.is_some() { "si" } else { "no" };
+    conn.execute(
+        "INSERT INTO wifi_puntos
+            (dispositivo_id, negocio_id, nombre, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(dispositivo_id) DO UPDATE SET
+            negocio_id = CASE WHEN ?5 = 'si' THEN ?6 ELSE NULL END,
+            nombre = CASE WHEN ?7 != '' THEN ?7 ELSE nombre END",
+        rusqlite::params![device, nid, alias, ahora, bandera_negocio, nid, alias],
+    )
+    .map_err(|e| e.to_string())?;
+    // La asignación a negocio o a tienda principal no altera el cupo por sí
+    // misma: se resincronizan ambos bloqueos sin decisiones manuales.
+    crate::plan::sincronizar_bloqueos(conn, es_pro, cajas_extra)?;
+    Ok(())
+}
 
+/// «Mantener activa»: elige el punto WiFi que queda activo por licencia; si el
+/// cupo está lleno intercambia con la caja activa más antigua (sin tocar el
+/// bloqueo por plan/negocio).
+#[tauri::command]
+pub fn activar_wifi_punto_plan(
+    app: AppHandle,
+    db: State<Database>,
+    dispositivo_id: String,
+) -> Result<(), String> {
+    let cajas_extra = db.licencia.validar()?.cajas_extra;
+    let device = dispositivo_id.trim().to_string();
+    if device.is_empty() {
+        return Err("Falta el identificador del dispositivo".to_string());
+    }
+    db.with_transaction(|conn| crate::plan::activar_punto_wifi(conn, &device, cajas_extra))?;
     let negocio_final: Option<i64> = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -3042,20 +3703,40 @@ pub fn lan_eliminar_punto(
     if device.is_empty() {
         return Err("Falta el identificador del dispositivo".to_string());
     }
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let n = conn
-        .execute(
-            "DELETE FROM wifi_puntos WHERE dispositivo_id=?1",
-            rusqlite::params![device],
-        )
-        .map_err(|e| e.to_string())?;
-    drop(conn);
+    // Con licencia válida se resincroniza el cupo para liberar la caja
+    // bloqueada por licencia más antigua; si es inválida no se tocan flags.
+    let licencia = db
+        .licencia
+        .validar()
+        .ok()
+        .map(|l| (l.es_pro(), l.cajas_extra));
+    let borrado = db.with_transaction(|conn| eliminar_punto_tx(conn, &device, licencia))?;
     state.quitar_dispositivo(&device);
     emitir(
         &app,
         "lan-punto-asignado",
         json!({ "dispositivo_id": device, "negocio_id": null }),
     );
+    Ok(borrado)
+}
+
+/// Núcleo transaccional del olvido de un punto: borra la fila y, si la
+/// licencia es válida, resincroniza bloqueos (el cupo libre desbloquea la caja
+/// bloqueada por licencia más antigua). Con licencia inválida no toca flags.
+fn eliminar_punto_tx(
+    conn: &rusqlite::Connection,
+    device: &str,
+    licencia: Option<(bool, Option<u32>)>,
+) -> Result<bool, String> {
+    let n = conn
+        .execute(
+            "DELETE FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![device],
+        )
+        .map_err(|e| e.to_string())?;
+    if let Some((es_pro, cajas_extra)) = licencia {
+        crate::plan::sincronizar_bloqueos(conn, es_pro, cajas_extra)?;
+    }
     Ok(n > 0)
 }
 
@@ -3476,6 +4157,9 @@ mod tests {
         }
 
         let catalogo = CatalogoRespuesta {
+            ambito: None,
+            negocio_id: None,
+            negocio: None,
             config: Some(CatalogoConfig {
                 limite_transferencia: Some(2000),
             }),
@@ -3858,6 +4542,15 @@ mod tests {
         };
         assert_eq!(catalogo.get("negocio").and_then(|n| n.as_str()), Some("Punto Bandera"));
         assert_eq!(
+            catalogo.get("ambito").and_then(|a| a.as_str()),
+            Some("negocio"),
+            "la foto del punto se identifica como negocio"
+        );
+        assert_eq!(
+            catalogo.get("negocio_id").and_then(|n| n.as_i64()),
+            Some(negocio_id)
+        );
+        assert_eq!(
             catalogo
                 .get("config")
                 .and_then(|c| c.get("limite_transferencia"))
@@ -3883,6 +4576,11 @@ mod tests {
             central.get("negocio").and_then(|n| n.as_str()),
             Some("VentaBox")
         );
+        assert_eq!(
+            central.get("ambito").and_then(|a| a.as_str()),
+            Some("principal")
+        );
+        assert_eq!(central.get("negocio_id").and_then(|n| n.as_i64()), Some(0));
 
         fs::remove_dir_all(&dir).ok();
     }
@@ -3926,6 +4624,10 @@ mod tests {
                     negocio_id: None,
                     negocio_nombre: None,
                     segundos_sin_contacto: None,
+                    en_linea: false,
+                    bloqueado: false,
+                    bloqueado_licencia: false,
+                    bloqueado_plan: false,
                 },
             );
             memoria.insert(
@@ -3940,6 +4642,10 @@ mod tests {
                     negocio_id: None,
                     negocio_nombre: None,
                     segundos_sin_contacto: None,
+                    en_linea: false,
+                    bloqueado: false,
+                    bloqueado_licencia: false,
+                    bloqueado_plan: false,
                 },
             );
 
@@ -4001,6 +4707,9 @@ mod tests {
         // El catálogo de la computadora trae 'Harina 1kg' (misma base, otra
         // capitalización) pero no 'Solo Del Telefono'.
         let catalogo = CatalogoRespuesta {
+            ambito: None,
+            negocio_id: None,
+            negocio: None,
             config: None,
             productos: vec![CatalogoProducto {
                 nombre: "Harina 1kg".to_string(),
@@ -4068,6 +4777,9 @@ mod tests {
             let res_vacio = aplicar_catalogo(
                 &conn,
                 &CatalogoRespuesta {
+                    ambito: None,
+                    negocio_id: None,
+                    negocio: None,
                     config: None,
                     productos: vec![],
                 },
@@ -4084,6 +4796,1258 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(activos, 1);
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- Tarea 03: cupo de cajas, bloqueos, códigos y en_linea ----
+
+    fn db_temp(nombre: &str) -> (Database, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "vb_lan_t03_{}_{}",
+            nombre,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+        (db, dir)
+    }
+
+    fn bloqueado_licencia_de(conn: &rusqlite::Connection, device: &str) -> i64 {
+        conn.query_row(
+            "SELECT COALESCE(bloqueado_licencia,0) FROM wifi_puntos WHERE dispositivo_id=?1",
+            rusqlite::params![device],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn total_puntos(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM wifi_puntos", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn registro_nuevo_sin_cupo_no_inserta_y_existente_si_actualiza() {
+        let (db, dir) = db_temp("registro");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, created_at)
+                 VALUES ('p-1', '', '2026-01-01 10:00:00')",
+                [],
+            )
+            .unwrap();
+
+            // Cupo lleno (1 móvil): la caja nueva se rechaza con CAJAS_LIMITE.
+            let err = persistir_contacto_db_tx(
+                &conn,
+                "nueva",
+                "Tel",
+                "10.0.0.2",
+                "2026-01-02 10:00:00",
+                Some(0),
+            )
+            .unwrap_err();
+            assert_eq!(err.codigo(), Some(crate::plan::CODIGO_CAJAS_LIMITE));
+            assert_eq!(total_puntos(&conn), 1, "no se crea fila sin cupo");
+
+            // Un punto existente (aunque esté bloqueado) sí actualiza contacto.
+            conn.execute(
+                "UPDATE wifi_puntos SET bloqueado_licencia=1 WHERE dispositivo_id='p-1'",
+                [],
+            )
+            .unwrap();
+            persistir_contacto_db_tx(
+                &conn,
+                "p-1",
+                "Tel 1",
+                "10.0.0.3",
+                "2026-01-02 11:00:00",
+                Some(0),
+            )
+            .unwrap();
+            let (veces, ip, bloqueado_licencia): (i64, String, i64) = conn
+                .query_row(
+                    "SELECT veces, ip, COALESCE(bloqueado_licencia,0)
+                     FROM wifi_puntos WHERE dispositivo_id='p-1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(veces, 1, "el contacto existente incrementa veces");
+            assert_eq!(ip, "10.0.0.3");
+            assert_eq!(
+                bloqueado_licencia, 1,
+                "actualizar contacto no toca los flags"
+            );
+            assert_eq!(total_puntos(&conn), 1, "no se duplica la fila existente");
+
+            // Con cupo libre se inserta con flags por defecto.
+            persistir_contacto_db_tx(
+                &conn,
+                "nueva",
+                "Tel",
+                "10.0.0.2",
+                "2026-01-03 10:00:00",
+                Some(1),
+            )
+            .unwrap();
+            let (bloqueado, bloqueado_licencia): (i64, i64) = conn
+                .query_row(
+                    "SELECT COALESCE(bloqueado,0), COALESCE(bloqueado_licencia,0)
+                     FROM wifi_puntos WHERE dispositivo_id='nueva'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((bloqueado, bloqueado_licencia), (0, 0));
+
+            // Legacy (None) no limita.
+            persistir_contacto_db_tx(&conn, "legacy", "", "", "2026-01-04 10:00:00", None)
+                .unwrap();
+            assert_eq!(total_puntos(&conn), 3);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn venta_de_punto_bloqueado_por_licencia_no_toca_principal() {
+        let (db, dir) = db_temp("bloqueo_licencia");
+        {
+            let conn = db.conn.lock().unwrap();
+            let negocio_id = negocio_hijo(&conn, "Punto Bloqueado");
+            let pid = producto_negocio(&conn, negocio_id, "Refresco 600ml", 10.0, 5.0, 15.0);
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                 VALUES (?1, 4, 0, 15.0, 'Unidades', '2026-10-20 10:00:00', '')",
+                rusqlite::params![pid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos
+                    (dispositivo_id, negocio_id, nombre, created_at, bloqueado_licencia)
+                 VALUES ('p-1', ?1, '', '2026-01-01 10:00:00', 1)",
+                rusqlite::params![negocio_id],
+            )
+            .unwrap();
+
+            let venta = venta_wifi("21", vec![("Refresco 600ml", 1.0, 15.0, 10.0)]);
+            let err =
+                importar_venta_punto(&conn, "d:p1", "Tel Punto", "p-1", &venta).unwrap_err();
+            assert_eq!(
+                err.codigo(),
+                Some(crate::plan::CODIGO_CAJA_BLOQUEADA_LICENCIA)
+            );
+
+            let ventas_central: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+                .unwrap();
+            let ventas_negocio: i64 = conn
+                .query_row("SELECT COUNT(*) FROM negocio_sales", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ventas_central, 0, "no importa a la tienda principal");
+            assert_eq!(ventas_negocio, 0);
+            let stock_central: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM store_inventory WHERE product_id=?1",
+                    rusqlite::params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let stock_negocio: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM negocio_inventory
+                     WHERE negocio_id=?1 AND product_id=?2",
+                    rusqlite::params![negocio_id, pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!((stock_central - 4.0).abs() < 0.01);
+            assert!((stock_negocio - 5.0).abs() < 0.01);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn venta_de_punto_bloqueado_por_negocio_no_cae_a_principal() {
+        let (db, dir) = db_temp("bloqueo_plan");
+        {
+            let conn = db.conn.lock().unwrap();
+            let negocio_id = negocio_hijo(&conn, "Punto Inactivo");
+            conn.execute(
+                "UPDATE negocios SET activo=0 WHERE id=?1",
+                rusqlite::params![negocio_id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, negocio_id, nombre, created_at, bloqueado)
+                 VALUES ('p-2', ?1, '', '2026-01-01 10:00:00', 0)",
+                rusqlite::params![negocio_id],
+            )
+            .unwrap();
+
+            let (efectivo, info) = resolver_punto_operativo(&conn, "p-2");
+            assert_eq!(
+                efectivo, 0,
+                "un punto bloqueado nunca resuelve a la tienda principal"
+            );
+            assert!(info.bloqueado_plan);
+            assert!(!info.bloqueado_licencia);
+            assert_eq!(
+                info.negocio_id, negocio_id,
+                "conserva el negocio asignado para la UI"
+            );
+
+            let venta = venta_wifi("22", vec![("Cualquiera", 1.0, 10.0, 5.0)]);
+            let err =
+                importar_venta_punto(&conn, "d:p2", "Tel Punto", "p-2", &venta).unwrap_err();
+            assert_eq!(err.codigo(), Some(crate::plan::CODIGO_WIFI_BLOQUEADO));
+            let ventas: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ventas, 0);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn venta_de_punto_activo_se_importa_al_negocio() {
+        let (db, dir) = db_temp("punto_activo");
+        {
+            let conn = db.conn.lock().unwrap();
+            let negocio_id = negocio_hijo(&conn, "Punto Activo");
+            let pid = producto_negocio(&conn, negocio_id, "Sopa 250g", 4.0, 8.0, 7.0);
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                 VALUES (?1, 3, 0, 7.0, 'Unidades', '2026-10-20 10:00:00', '')",
+                rusqlite::params![pid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, negocio_id, nombre, created_at)
+                 VALUES ('p-3', ?1, '', '2026-01-01 10:00:00')",
+                rusqlite::params![negocio_id],
+            )
+            .unwrap();
+
+            let venta = venta_wifi("23", vec![("Sopa 250g", 2.0, 7.0, 4.0)]);
+            let v = importar_venta_punto(&conn, "d:p3", "Tel Punto", "p-3", &venta).unwrap();
+            assert_eq!(v.negocio_id, negocio_id);
+            assert!(!v.ya_importada);
+
+            let ventas_central: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+                .unwrap();
+            let ventas_negocio: i64 = conn
+                .query_row("SELECT COUNT(*) FROM negocio_sales", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ventas_central, 0, "la venta va al negocio, no a la central");
+            assert_eq!(ventas_negocio, 1);
+            let stock_central: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM store_inventory WHERE product_id=?1",
+                    rusqlite::params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let stock_negocio: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM negocio_inventory
+                     WHERE negocio_id=?1 AND product_id=?2",
+                    rusqlite::params![negocio_id, pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!((stock_central - 3.0).abs() < 0.01, "central intacta");
+            assert!((stock_negocio - 6.0).abs() < 0.01, "negocio descontado");
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resultado_venta_serializa_codigo() {
+        let fallo = ResultadoVenta {
+            folio: "7".into(),
+            ok: false,
+            venta_id: None,
+            ya_importada: false,
+            aviso: None,
+            error: Some("sin cupo".into()),
+            codigo: Some(crate::plan::CODIGO_CAJAS_LIMITE.into()),
+        };
+        let v = serde_json::to_value(&fallo).unwrap();
+        assert_eq!(v["codigo"], crate::plan::CODIGO_CAJAS_LIMITE);
+        assert_eq!(v["error"], "sin cupo");
+        assert_eq!(v["folio"], "7");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["ya_importada"], false);
+
+        let exito = ResultadoVenta {
+            folio: "8".into(),
+            ok: true,
+            venta_id: Some(3),
+            ya_importada: false,
+            aviso: None,
+            error: None,
+            codigo: None,
+        };
+        let v = serde_json::to_value(&exito).unwrap();
+        assert!(v["codigo"].is_null(), "éxito sin código");
+        assert_eq!(v["venta_id"], 3);
+    }
+
+    #[test]
+    fn en_linea_usa_umbral_de_120_segundos() {
+        assert!(esta_en_linea(Some(0)));
+        assert!(esta_en_linea(Some(120)));
+        assert!(!esta_en_linea(Some(121)));
+        assert!(!esta_en_linea(None));
+    }
+
+    #[test]
+    fn listar_puntos_rellena_en_linea_y_flags_de_bloqueo() {
+        let (db, dir) = db_temp("listar_flags");
+        {
+            let conn = db.conn.lock().unwrap();
+            let negocio_id = negocio_hijo(&conn, "Punto Listado");
+            let ahora = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let viejo = (Local::now() - chrono::Duration::minutes(10))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string();
+            conn.execute(
+                "INSERT INTO wifi_puntos
+                    (dispositivo_id, negocio_id, nombre, ultima_conexion, created_at, bloqueado_licencia)
+                 VALUES ('dev-lic', NULL, '', ?1, ?1, 1)",
+                rusqlite::params![ahora],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos
+                    (dispositivo_id, negocio_id, nombre, ultima_conexion, created_at)
+                 VALUES ('dev-viejo', ?1, '', ?2, ?2)",
+                rusqlite::params![negocio_id, viejo],
+            )
+            .unwrap();
+
+            let lista = listar_puntos_interno(&conn, &MemoriaDispositivos::new());
+            let lic = lista.iter().find(|d| d.id == "dev-lic").unwrap();
+            assert!(lic.en_linea);
+            assert!(lic.bloqueado_licencia);
+            assert!(!lic.bloqueado_plan);
+            assert!(lic.bloqueado);
+            let viejo = lista.iter().find(|d| d.id == "dev-viejo").unwrap();
+            assert!(!viejo.en_linea);
+            assert!(!viejo.bloqueado_licencia);
+            assert!(!viejo.bloqueado_plan);
+            assert!(!viejo.bloqueado);
+            assert_eq!(lista[0].id, "dev-lic", "los en línea van primero");
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bloqueo_combinado_prioriza_licencia_y_principal_no_bloquea_por_plan() {
+        let ambos = PuntoInfo {
+            negocio_id: 5,
+            bloqueado_plan: true,
+            bloqueado_licencia: true,
+        };
+        assert_eq!(
+            ambos.codigo(),
+            Some(crate::plan::CODIGO_CAJA_BLOQUEADA_LICENCIA),
+            "con ambos bloqueos se informa primero el de licencia"
+        );
+        assert!(ambos.bloqueado());
+        let plan = PuntoInfo {
+            negocio_id: 5,
+            bloqueado_plan: true,
+            bloqueado_licencia: false,
+        };
+        assert_eq!(plan.codigo(), Some(crate::plan::CODIGO_WIFI_BLOQUEADO));
+        let libre = PuntoInfo {
+            negocio_id: 5,
+            ..Default::default()
+        };
+        assert_eq!(libre.codigo(), None);
+        assert!(!libre.bloqueado());
+
+        let (db, dir) = db_temp("principal_flags");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos
+                    (dispositivo_id, negocio_id, nombre, created_at, bloqueado, bloqueado_licencia)
+                 VALUES ('pc', NULL, '', '2026-01-01 10:00:00', 1, 1)",
+                [],
+            )
+            .unwrap();
+            let info = info_punto(&conn, "pc");
+            assert!(
+                !info.bloqueado_plan,
+                "la tienda principal nunca se bloquea por plan"
+            );
+            assert!(info.bloqueado_licencia);
+            assert!(info.bloqueado());
+            assert_eq!(resolver_punto_operativo(&conn, "pc").0, 0);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn asignacion_rechaza_caja_nueva_sin_cupo_y_permite_reasignar() {
+        let (db, dir) = db_temp("asignar");
+        {
+            let conn = db.conn.lock().unwrap();
+            let negocio_id = negocio_hijo(&conn, "Punto Asignado");
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, negocio_id, nombre, created_at)
+                 VALUES ('p-1', ?1, '', '2026-01-01 10:00:00')",
+                rusqlite::params![negocio_id],
+            )
+            .unwrap();
+
+            // Caja nueva sin cupo: rechazo con CAJAS_LIMITE y sin fila.
+            let err = asignar_punto_tx(&conn, "nueva", Some(negocio_id), "Alias", false, Some(0))
+                .unwrap_err();
+            assert!(
+                err.contains(crate::plan::CODIGO_CAJAS_LIMITE),
+                "mensaje: {}",
+                err
+            );
+            assert_eq!(total_puntos(&conn), 1);
+
+            // Aunque es_pro=true, el cupo WiFi depende de la licencia.
+            let err = asignar_punto_tx(&conn, "nueva", Some(negocio_id), "", true, Some(0))
+                .unwrap_err();
+            assert!(err.contains(crate::plan::CODIGO_CAJAS_LIMITE));
+
+            // Reasignar un dispositivo existente sí se permite.
+            asignar_punto_tx(&conn, "p-1", Some(negocio_id), "Nuevo Alias", false, Some(0))
+                .unwrap();
+            let alias: String = conn
+                .query_row(
+                    "SELECT nombre FROM wifi_puntos WHERE dispositivo_id='p-1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(alias, "Nuevo Alias");
+
+            // La asignación a tienda principal no consume cupo ni borra la fila.
+            asignar_punto_tx(&conn, "p-1", None, "", false, Some(0)).unwrap();
+            let nid: Option<i64> = conn
+                .query_row(
+                    "SELECT negocio_id FROM wifi_puntos WHERE dispositivo_id='p-1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(nid, None);
+
+            // Con cupo libre se registra la nueva.
+            asignar_punto_tx(&conn, "nueva", Some(negocio_id), "", false, Some(1)).unwrap();
+            assert_eq!(total_puntos(&conn), 2);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn mantener_activa_intercambia_cupo_sin_tocar_bloqueo_plan() {
+        let (db, dir) = db_temp("mantener");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, created_at)
+                 VALUES ('p-vieja', '', '2026-01-01 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, created_at)
+                 VALUES ('p-nueva', '', '2026-01-02 10:00:00')",
+                [],
+            )
+            .unwrap();
+            crate::plan::sincronizar_bloqueos(&conn, false, Some(0)).unwrap();
+            assert_eq!(bloqueado_licencia_de(&conn, "p-vieja"), 0);
+            assert_eq!(bloqueado_licencia_de(&conn, "p-nueva"), 1);
+            // Marca de plan/negocio que «Mantener activa» NO debe tocar.
+            conn.execute(
+                "UPDATE wifi_puntos SET bloqueado=1 WHERE dispositivo_id='p-nueva'",
+                [],
+            )
+            .unwrap();
+        }
+
+        db.with_transaction(|conn| crate::plan::activar_punto_wifi(conn, "p-nueva", Some(0)))
+            .unwrap();
+
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(
+                bloqueado_licencia_de(&conn, "p-vieja"),
+                1,
+                "el intercambio bloquea a la activa más antigua"
+            );
+            assert_eq!(bloqueado_licencia_de(&conn, "p-nueva"), 0);
+            let plan_nueva: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(bloqueado,0) FROM wifi_puntos WHERE dispositivo_id='p-nueva'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(plan_nueva, 1, "«Mantener activa» no toca el bloqueo por plan");
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn eliminar_punto_libera_cupo_y_desbloquea_el_mas_antiguo() {
+        let (db, dir) = db_temp("eliminar");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, created_at)
+                 VALUES ('p-0', '', '2026-01-01 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, created_at)
+                 VALUES ('p-1', '', '2026-01-02 10:00:00')",
+                [],
+            )
+            .unwrap();
+            crate::plan::sincronizar_bloqueos(&conn, false, Some(0)).unwrap();
+            assert_eq!(bloqueado_licencia_de(&conn, "p-0"), 0);
+            assert_eq!(bloqueado_licencia_de(&conn, "p-1"), 1);
+        }
+
+        let borrado = db
+            .with_transaction(|conn| eliminar_punto_tx(conn, "p-0", Some((false, Some(0)))))
+            .unwrap();
+        assert!(borrado);
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(
+                bloqueado_licencia_de(&conn, "p-1"),
+                0,
+                "el cupo libre desbloquea la caja bloqueada más antigua"
+            );
+        }
+
+        // Sin licencia válida no se tocan los flags de licencia.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO wifi_puntos (dispositivo_id, nombre, created_at)
+                 VALUES ('p-2', '', '2026-01-03 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE wifi_puntos SET bloqueado_licencia=1 WHERE dispositivo_id='p-2'",
+                [],
+            )
+            .unwrap();
+        }
+        db.with_transaction(|conn| eliminar_punto_tx(conn, "p-1", None))
+            .unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(
+                bloqueado_licencia_de(&conn, "p-2"),
+                1,
+                "sin licencia válida no se tocan flags de licencia"
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn respuesta_de_error_incluye_codigo_solo_si_existe() {
+        let cupo = ErrorLan::codificado(
+            crate::plan::CODIGO_CAJAS_LIMITE,
+            "No hay cupo disponible",
+        );
+        let cuerpo = cuerpo_error(&cupo);
+        assert_eq!(cuerpo["ok"], false);
+        assert_eq!(cuerpo["codigo"], crate::plan::CODIGO_CAJAS_LIMITE);
+        assert_eq!(cuerpo["error"], "No hay cupo disponible");
+
+        let simple = cuerpo_error(&ErrorLan::Mensaje("falló".to_string()));
+        assert_eq!(simple["ok"], false);
+        assert!(simple.get("codigo").is_none());
+        assert_eq!(simple["error"], "falló");
+    }
+
+    #[test]
+    fn mensaje_error_http_incluye_codigo_y_error() {
+        let con_codigo = json!({"ok": false, "codigo": "CAJAS_LIMITE", "error": "No hay cupo"});
+        assert_eq!(
+            mensaje_error_http(400, Some(&con_codigo)),
+            "El servidor respondió 400 [CAJAS_LIMITE]: No hay cupo"
+        );
+
+        let solo_error = json!({"ok": false, "error": "PIN incorrecto"});
+        assert_eq!(
+            mensaje_error_http(401, Some(&solo_error)),
+            "El servidor respondió 401: PIN incorrecto"
+        );
+
+        assert_eq!(
+            mensaje_error_http(500, None),
+            "El servidor respondió con error 500"
+        );
+        let sin_datos = json!({"ok": false});
+        assert_eq!(
+            mensaje_error_http(404, Some(&sin_datos)),
+            "El servidor respondió con error 404"
+        );
+    }
+
+    #[test]
+    fn respuesta_ok_false_se_convierte_en_error_con_codigo() {
+        let con_codigo = json!({"ok": false, "codigo": "CAJAS_LIMITE", "error": "No hay cupo"});
+        assert_eq!(
+            error_de_respuesta(&con_codigo).unwrap(),
+            "El servidor respondió [CAJAS_LIMITE]: No hay cupo"
+        );
+
+        let sin_codigo = json!({"ok": false, "error": "PIN incorrecto"});
+        assert_eq!(
+            error_de_respuesta(&sin_codigo).unwrap(),
+            "El servidor respondió: PIN incorrecto"
+        );
+
+        let sin_mensaje = json!({"ok": false});
+        assert_eq!(
+            error_de_respuesta(&sin_mensaje).unwrap(),
+            "El servidor respondió: error desconocido"
+        );
+
+        assert!(error_de_respuesta(&json!({"ok": true})).is_none());
+        assert!(error_de_respuesta(&json!({"resultados": []})).is_none());
+    }
+
+    #[test]
+    fn resultados_fallidos_no_marcan_subida_lan_y_conservan_el_codigo() {
+        let (db, dir) = db_temp("resultados_envio");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sales (id, total, created_at, subida_lan)
+                 VALUES (1, 10.0, '2026-01-01 10:00:00', 0),
+                        (2, 20.0, '2026-01-02 10:00:00', 0),
+                        (3, 30.0, '2026-01-03 10:00:00', 0)",
+                [],
+            )
+            .unwrap();
+
+            let resultados = vec![
+                json!({"folio": "1", "ok": true, "ya_importada": false}),
+                json!({"folio": "2", "ok": false, "codigo": "CAJA_BLOQUEADA_LICENCIA", "error": "bloqueada"}),
+                json!({"folio": "3", "ok": true, "ya_importada": true}),
+                json!({"folio": "99", "ok": false, "error": "sin fila local"}),
+            ];
+            let (enviadas, fallidas, ya_importadas, detalles) =
+                aplicar_resultados_envio(&conn, &resultados).unwrap();
+
+            assert_eq!((enviadas, fallidas, ya_importadas), (1, 2, 1));
+            assert!(
+                detalles
+                    .iter()
+                    .any(|d| d == "Venta #2 falló [CAJA_BLOQUEADA_LICENCIA]: bloqueada"),
+                "detalles: {:?}",
+                detalles
+            );
+            assert!(
+                detalles.iter().any(|d| d == "Venta #3 ya estaba importada"),
+                "detalles: {:?}",
+                detalles
+            );
+
+            let pendiente: i64 = conn
+                .query_row("SELECT subida_lan FROM sales WHERE id=2", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(pendiente, 0, "la venta fallida queda pendiente para reenviar");
+            let marcadas: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sales WHERE subida_lan=1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(marcadas, 2, "solo las confirmadas salen de la cola");
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recoger_pendientes_trae_solo_ventas_con_subida_lan_pendiente() {
+        let (db, dir) = db_temp("pendientes");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sales (id, total, created_at, subida_lan)
+                 VALUES (1, 10.0, '2026-01-01 10:00:00', 0),
+                        (2, 20.0, '2026-01-02 10:00:00', 1),
+                        (3, 30.0, '2026-01-03 10:00:00', 0)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let pendientes = recoger_pendientes(&db).unwrap();
+        assert_eq!(pendientes.cantidad, 2, "solo subida_lan=0 está pendiente");
+        assert_eq!(
+            pendientes.ventas.iter().map(|v| v.id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert!((pendientes.total - 40.0).abs() < 0.01);
+        assert!(!pendientes.dispositivo_id.is_empty());
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dispositivo_id_es_estable_y_respeta_el_guardado() {
+        let (db, dir) = db_temp("dispositivo_id");
+        let primero = dispositivo_id(&db).unwrap();
+        assert!(!primero.trim().is_empty());
+        assert_eq!(
+            dispositivo_id(&db).unwrap(),
+            primero,
+            "el id del dispositivo no debe regenerarse en cada envío"
+        );
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO app_config (key, value)
+                 VALUES ('lan_dispositivo_id', 'dev-fijo')",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(dispositivo_id(&db).unwrap(), "dev-fijo");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- Tarea 04: catálogo por ámbito y reemplazo autoritativo ----
+
+    /// Inserta un producto activo con fila de tienda y devuelve (producto, fila).
+    fn producto_con_stock(
+        conn: &rusqlite::Connection,
+        nombre: &str,
+        cantidad: f64,
+        precio_venta: f64,
+    ) -> (i64, i64) {
+        conn.execute(
+            "INSERT INTO products (nombre, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+             VALUES (?1, 4.0, 0, 'Unidades', 1, '2026-10-01 09:00:00', '2026-10-01 09:00:00')",
+            rusqlite::params![nombre],
+        )
+        .unwrap();
+        let pid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+             VALUES (?1, ?2, 0, ?3, 'Unidades', '2026-10-01 09:00:00', '')",
+            rusqlite::params![pid, cantidad, precio_venta],
+        )
+        .unwrap();
+        let sid = conn.last_insert_rowid();
+        (pid, sid)
+    }
+
+    fn contar(conn: &rusqlite::Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn negocio_vacio_reemplaza_inventario_local_sin_borrar() {
+        let (db, dir) = db_temp("negocio_vacio");
+        let ahora = "2026-11-01 09:00:00";
+        {
+            let conn = db.conn.lock().unwrap();
+            // Inventario local simulando la tienda principal.
+            let (pid, _) = producto_con_stock(&conn, "Arroz 1kg", 5.0, 12.0);
+            producto_con_stock(&conn, "Aceite 1L", 2.0, 20.0);
+            // Historial que no debe borrarse.
+            conn.execute(
+                "INSERT INTO sales (total, created_at) VALUES (10.0, '2026-10-02 10:00:00')",
+                [],
+            )
+            .unwrap();
+            let sale_id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal)
+                 VALUES (?1, ?2, 1, 10, 10)",
+                rusqlite::params![sale_id, pid],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO movements (tipo, descripcion, created_at)
+                 VALUES ('venta', 'previa', '2026-10-02 10:00:00')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let catalogo = CatalogoRespuesta {
+            ambito: Some("negocio".to_string()),
+            negocio_id: Some(7),
+            negocio: Some("Punto Bandera".to_string()),
+            config: None,
+            productos: vec![],
+        };
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            aplicar_catalogo(&conn, &catalogo, ahora).unwrap()
+        };
+
+        assert_eq!(res.ambito.as_deref(), Some("negocio"));
+        assert_eq!(res.negocio_id, Some(7));
+        assert_eq!(res.negocio.as_deref(), Some("Punto Bandera"));
+        assert_eq!(res.productos_desactivados, 2, "todos los activos quedan inactivos");
+        assert_eq!(res.stock_actualizado, 2, "las dos filas de tienda quedan en 0");
+
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(contar(&conn, "SELECT COUNT(*) FROM products"), 2);
+            assert_eq!(contar(&conn, "SELECT COUNT(*) FROM products WHERE activo=1"), 0);
+            assert_eq!(
+                contar(&conn, "SELECT COUNT(*) FROM store_inventory"),
+                2,
+                "las filas de stock se conservan"
+            );
+            assert_eq!(
+                contar(&conn, "SELECT COUNT(*) FROM store_inventory WHERE cantidad != 0"),
+                0
+            );
+            assert_eq!(contar(&conn, "SELECT COUNT(*) FROM sales"), 1);
+            assert_eq!(contar(&conn, "SELECT COUNT(*) FROM sale_items"), 1);
+            assert_eq!(
+                contar(&conn, "SELECT COUNT(*) FROM movements WHERE tipo='delete'"),
+                2,
+                "una desactivación auditada por producto"
+            );
+            assert_eq!(
+                contar(&conn, "SELECT COUNT(*) FROM movements WHERE tipo='stock_adjust'"),
+                2,
+                "un ajuste auditado por fila vaciada"
+            );
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn negocio_con_stock_no_conserva_inventario_de_la_principal() {
+        let (db, dir) = db_temp("negocio_stock");
+        let ahora = "2026-11-01 09:00:00";
+        {
+            let conn = db.conn.lock().unwrap();
+            producto_con_stock(&conn, "Jabón 1kg", 10.0, 12.5);
+            producto_con_stock(&conn, "Aceite 1L", 5.0, 9.0);
+            // Producto ya inactivo local con stock viejo: el catálogo del punto
+            // también manda sobre él.
+            conn.execute(
+                "INSERT INTO products (nombre, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+                 VALUES ('Viejo Inactivo', 1.0, 0, 'Unidades', 0, '2026-10-01 09:00:00', '2026-10-01 09:00:00')",
+                [],
+            )
+            .unwrap();
+            let pid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at, origen_almacen)
+                 VALUES (?1, 4, 0, 2.0, 'Unidades', '2026-10-01 09:00:00', '')",
+                rusqlite::params![pid],
+            )
+            .unwrap();
+        }
+
+        let catalogo = CatalogoRespuesta {
+            ambito: Some("negocio".to_string()),
+            negocio_id: Some(3),
+            negocio: Some("Punto Centro".to_string()),
+            config: None,
+            productos: vec![
+                CatalogoProducto {
+                    nombre: "Jabón 1kg".to_string(),
+                    descripcion: String::new(),
+                    categoria: String::new(),
+                    unidad_medida: "Unidades".to_string(),
+                    precio_costo: 2.0,
+                    stock_minimo: 0.0,
+                    activo: true,
+                    tienda: Some(CatalogoTienda {
+                        cantidad: 0.0,
+                        precio_venta: 0.0,
+                        stock_minimo: 0.0,
+                    }),
+                },
+                CatalogoProducto {
+                    nombre: "Nuevo Del Punto".to_string(),
+                    descripcion: String::new(),
+                    categoria: String::new(),
+                    unidad_medida: "Unidades".to_string(),
+                    precio_costo: 0.0,
+                    stock_minimo: 0.0,
+                    activo: true,
+                    tienda: Some(CatalogoTienda {
+                        cantidad: 0.0,
+                        precio_venta: 0.0,
+                        stock_minimo: 0.0,
+                    }),
+                },
+                CatalogoProducto {
+                    nombre: "Viejo Inactivo".to_string(),
+                    descripcion: String::new(),
+                    categoria: String::new(),
+                    unidad_medida: "Unidades".to_string(),
+                    precio_costo: 1.0,
+                    stock_minimo: 0.0,
+                    activo: false,
+                    tienda: Some(CatalogoTienda {
+                        cantidad: 7.0,
+                        precio_venta: 3.0,
+                        stock_minimo: 0.0,
+                    }),
+                },
+            ],
+        };
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            aplicar_catalogo(&conn, &catalogo, ahora).unwrap()
+        };
+
+        assert_eq!(res.productos_creados, 1, "solo Nuevo Del Punto");
+        assert_eq!(res.productos_desactivados, 1, "solo Aceite 1L");
+        assert_eq!(
+            res.stock_actualizado, 4,
+            "Jabón (0), Nuevo (fila en 0), Viejo Inactivo (7) y Aceite (vaciado)"
+        );
+
+        {
+            let conn = db.conn.lock().unwrap();
+            // Coincidente: cantidad 0 del negocio, precio cae al costo.
+            let (cantidad, precio): (f64, f64) = conn
+                .query_row(
+                    "SELECT si.cantidad, si.precio_venta FROM store_inventory si
+                     JOIN products p ON p.id = si.product_id WHERE p.nombre='Jabón 1kg'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(cantidad, 0.0);
+            assert!((precio - 2.0).abs() < 0.01, "precio: {}", precio);
+
+            // Nuevo: se inserta la fila aunque la cantidad sea 0.
+            let (cantidad, precio): (f64, f64) = conn
+                .query_row(
+                    "SELECT si.cantidad, si.precio_venta FROM store_inventory si
+                     JOIN products p ON p.id = si.product_id WHERE p.nombre='Nuevo Del Punto'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(cantidad, 0.0);
+            assert_eq!(precio, 0.0);
+
+            // Inactivo en el catálogo: también se aplica su stock del negocio.
+            let (activo, cantidad, precio): (i64, f64, f64) = conn
+                .query_row(
+                    "SELECT p.activo, si.cantidad, si.precio_venta FROM store_inventory si
+                     JOIN products p ON p.id = si.product_id WHERE p.nombre='Viejo Inactivo'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(activo, 0);
+            assert!((cantidad - 7.0).abs() < 0.01);
+            assert!((precio - 3.0).abs() < 0.01);
+
+            // Ausente de la foto: inactivo y stock en 0, sin borrar la fila.
+            let (activo, cantidad): (i64, f64) = conn
+                .query_row(
+                    "SELECT p.activo, si.cantidad FROM store_inventory si
+                     JOIN products p ON p.id = si.product_id WHERE p.nombre='Aceite 1L'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(activo, 0);
+            assert_eq!(cantidad, 0.0);
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn catalogo_sin_ambito_se_infiere_por_negocio_id() {
+        // Servidores viejos: sin ambito/negocio_id = principal.
+        let principal: CatalogoRespuesta =
+            serde_json::from_value(json!({"ok": true, "productos": []})).unwrap();
+        assert!(!principal.es_negocio());
+        // Compatibilidad: negocio_id > 0 ya indica negocio aunque falte ambito.
+        let negocio: CatalogoRespuesta =
+            serde_json::from_value(json!({"ok": true, "negocio_id": 4, "productos": []})).unwrap();
+        assert!(negocio.es_negocio());
+        // ambito explícito.
+        let explicito: CatalogoRespuesta =
+            serde_json::from_value(json!({"ok": true, "ambito": "negocio", "productos": []})).unwrap();
+        assert!(explicito.es_negocio());
+        // Si ambito viene informado, manda aunque negocio_id > 0.
+        let principal_explicito: CatalogoRespuesta = serde_json::from_value(
+            json!({"ok": true, "ambito": "principal", "negocio_id": 4, "productos": []}),
+        )
+        .unwrap();
+        assert!(
+            !principal_explicito.es_negocio(),
+            "ambito informado manda sobre negocio_id"
+        );
+
+        // Aplicado a una base con inventario: sin ámbito se comporta como
+        // principal y no desactiva ni vacía nada.
+        let (db, dir) = db_temp("compat_principal");
+        let ahora = "2026-11-01 09:00:00";
+        {
+            let conn = db.conn.lock().unwrap();
+            producto_con_stock(&conn, "Harina 1kg", 3.0, 7.0);
+        }
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            aplicar_catalogo(&conn, &principal, ahora).unwrap()
+        };
+        assert_eq!(res.ambito.as_deref(), Some("principal"));
+        assert_eq!(res.negocio_id, Some(0));
+        assert_eq!(res.negocio, None);
+        assert_eq!(res.productos_desactivados, 0);
+        assert_eq!(res.stock_actualizado, 0);
+        {
+            let conn = db.conn.lock().unwrap();
+            assert_eq!(contar(&conn, "SELECT COUNT(*) FROM products WHERE activo=1"), 1);
+            let cantidad: f64 = conn
+                .query_row("SELECT cantidad FROM store_inventory", [], |r| r.get(0))
+                .unwrap();
+            assert!((cantidad - 3.0).abs() < 0.01, "stock intacto: {}", cantidad);
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sincro_resultado_serializa_ambito_y_negocio() {
+        let res = SincroResultado {
+            ambito: Some("negocio".to_string()),
+            negocio_id: Some(3),
+            negocio: Some("Punto Bandera".to_string()),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&res).unwrap();
+        assert_eq!(v["ambito"], "negocio");
+        assert_eq!(v["negocio_id"], 3);
+        assert_eq!(v["negocio"], "Punto Bandera");
+        // Los campos previos siguen presentes para la UI.
+        assert_eq!(v["productos_creados"], 0);
+        assert_eq!(v["stock_actualizado"], 0);
+        assert_eq!(v["detalles"], json!([]));
+
+        // Servidor viejo: los metadatos ausentes no rompen la serialización.
+        let v2 = serde_json::to_value(SincroResultado::default()).unwrap();
+        assert!(v2["ambito"].is_null());
+        assert!(v2["negocio_id"].is_null());
+        assert!(v2["negocio"].is_null());
+    }
+
+    #[test]
+    fn tienda_none_en_negocio_deja_stock_local_en_cero() {
+        let (db, dir) = db_temp("tienda_none");
+        let ahora = "2026-11-02 09:00:00";
+        {
+            let conn = db.conn.lock().unwrap();
+            producto_con_stock(&conn, "Sin Tienda", 6.0, 8.0);
+        }
+
+        let catalogo = CatalogoRespuesta {
+            ambito: Some("negocio".to_string()),
+            negocio_id: Some(2),
+            negocio: None,
+            config: None,
+            productos: vec![CatalogoProducto {
+                nombre: "Sin Tienda".to_string(),
+                descripcion: String::new(),
+                categoria: String::new(),
+                unidad_medida: "Unidades".to_string(),
+                precio_costo: 2.0,
+                stock_minimo: 0.0,
+                activo: true,
+                tienda: None,
+            }],
+        };
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            aplicar_catalogo(&conn, &catalogo, ahora).unwrap()
+        };
+
+        assert_eq!(res.stock_actualizado, 1);
+        {
+            let conn = db.conn.lock().unwrap();
+            let (cantidad, precio): (f64, f64) = conn
+                .query_row(
+                    "SELECT si.cantidad, si.precio_venta FROM store_inventory si
+                     JOIN products p ON p.id = si.product_id WHERE p.nombre='Sin Tienda'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                cantidad, 0.0,
+                "sin fila de tienda en el negocio no se conserva stock viejo"
+            );
+            assert!(
+                (precio - 8.0).abs() < 0.01,
+                "sin datos del negocio no se toca el precio local: {}",
+                precio
+            );
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn negocio_inactivo_ausente_del_catalogo_queda_en_cero_conservando_fila() {
+        let (db, dir) = db_temp("inactivo_ausente");
+        let ahora = "2026-11-02 09:00:00";
+        let pid;
+        {
+            let conn = db.conn.lock().unwrap();
+            (pid, _) = producto_con_stock(&conn, "Inactivo Viejo", 4.0, 5.0);
+            conn.execute(
+                "UPDATE products SET activo=0 WHERE id=?1",
+                rusqlite::params![pid],
+            )
+            .unwrap();
+        }
+
+        let catalogo = CatalogoRespuesta {
+            ambito: Some("negocio".to_string()),
+            negocio_id: Some(1),
+            negocio: None,
+            config: None,
+            productos: vec![],
+        };
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            aplicar_catalogo(&conn, &catalogo, ahora).unwrap()
+        };
+
+        assert_eq!(res.productos_desactivados, 0, "ya estaba inactivo");
+        assert_eq!(res.stock_actualizado, 1, "su stock se vacía igual");
+        {
+            let conn = db.conn.lock().unwrap();
+            let filas: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM store_inventory WHERE product_id=?1",
+                    rusqlite::params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(filas, 1, "la fila se conserva");
+            let cantidad: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM store_inventory WHERE product_id=?1",
+                    rusqlite::params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cantidad, 0.0);
+            let ajustes: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM movements WHERE tipo='stock_adjust' AND product_id=?1",
+                    rusqlite::params![pid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(ajustes, 1, "queda el movimiento de auditoría");
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn homonimos_no_conservan_stock_viejo() {
+        let (db, dir) = db_temp("homonimos");
+        let ahora = "2026-11-02 09:00:00";
+        let primero;
+        let segundo;
+        {
+            let conn = db.conn.lock().unwrap();
+            (primero, _) = producto_con_stock(&conn, "Harina 1kg", 5.0, 7.0);
+            // Segundo producto local con el mismo nombre normalizado.
+            (segundo, _) = producto_con_stock(&conn, "harina 1kg", 9.0, 6.0);
+        }
+
+        let catalogo = CatalogoRespuesta {
+            ambito: Some("negocio".to_string()),
+            negocio_id: Some(1),
+            negocio: None,
+            config: None,
+            productos: vec![CatalogoProducto {
+                nombre: "Harina 1kg".to_string(),
+                descripcion: String::new(),
+                categoria: String::new(),
+                unidad_medida: "Unidades".to_string(),
+                precio_costo: 1.0,
+                stock_minimo: 0.0,
+                activo: true,
+                tienda: Some(CatalogoTienda {
+                    cantidad: 2.0,
+                    precio_venta: 3.0,
+                    stock_minimo: 0.0,
+                }),
+            }],
+        };
+        let res = {
+            let conn = db.conn.lock().unwrap();
+            aplicar_catalogo(&conn, &catalogo, ahora).unwrap()
+        };
+
+        // El catálogo solo alcanza al primer homónimo; el segundo se vacía.
+        assert_eq!(res.stock_actualizado, 2);
+        {
+            let conn = db.conn.lock().unwrap();
+            let cantidad_primero: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM store_inventory WHERE product_id=?1",
+                    rusqlite::params![primero],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!((cantidad_primero - 2.0).abs() < 0.01);
+            let cantidad_segundo: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM store_inventory WHERE product_id=?1",
+                    rusqlite::params![segundo],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                cantidad_segundo, 0.0,
+                "el homónimo no procesado no conserva stock viejo"
+            );
+            let filas: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM store_inventory WHERE product_id IN (?1, ?2)",
+                    rusqlite::params![primero, segundo],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(filas, 2, "ambas filas se conservan");
         }
 
         fs::remove_dir_all(&dir).ok();

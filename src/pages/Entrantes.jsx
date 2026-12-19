@@ -122,8 +122,8 @@ export default function Entrantes() {
   }, [error, destino, esTienda]);
 
   useEffect(() => {
-    invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
-    invoke("listar_negocios").then(setNegocios).catch(() => {});
+    invoke("listar_almacenes").then((l) => setAlmacenes((l || []).filter((a) => !a.bloqueado))).catch(() => {});
+    invoke("listar_negocios").then((l) => setNegocios((l || []).filter((n) => !n.bloqueado))).catch(() => {});
     invoke("listar_distribuidores", { soloActivos: true }).then((d) => setDistribuidores(d || [])).catch(() => {});
   }, []);
 

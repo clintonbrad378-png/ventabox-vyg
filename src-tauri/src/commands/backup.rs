@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 use crate::applog;
+use crate::archivos;
 use crate::database::Database;
 use crate::sync::SyncManager;
 
@@ -296,16 +297,43 @@ pub async fn crear_respaldo(app: tauri::AppHandle, db: State<'_, Database>) -> R
     let file_path = rx.await
         .map_err(|_| "Error al obtener la ruta".to_string())?
         .ok_or("Exportación cancelada".to_string())?;
-
-    let backup_path: PathBuf = file_path.as_path()
-        .ok_or("Ruta inválida".to_string())?
-        .to_path_buf();
+    let destino_texto = file_path.to_string();
+    let backup_path = file_path.as_path().map(|p| p.to_path_buf());
+    let es_ruta_local = backup_path.is_some();
 
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    respaldar_conexion(&conn, &backup_path)?;
+    match backup_path {
+        Some(path) => respaldar_conexion(&conn, &path)?,
+        None => {
+            // Android: el diálogo devuelve un URI content:// (SAF) en el que
+            // SQLite no puede hacer VACUUM INTO. Se genera el respaldo en un
+            // temporal y se copia al destino con el plugin fs.
+            let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+            let tmp_path = app_dir.join(format!(
+                ".respaldo_export_{}_{}.db",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let resultado = (|| -> Result<(), String> {
+                respaldar_conexion(&conn, &tmp_path)?;
+                let tamano = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+                if tamano == 0 {
+                    return Err("El respaldo generado está vacío".to_string());
+                }
+                archivos::copiar(&app, &tmp_path.to_string_lossy(), &destino_texto)
+            })();
+            let _ = fs::remove_file(&tmp_path);
+            resultado?;
+        }
+    }
     drop(conn);
 
-    Ok(backup_path.to_string_lossy().to_string())
+    // En Android el destino es un URI content:// (poco legible en el aviso);
+    // se devuelve el nombre del archivo, igual que en la exportación a PDF.
+    Ok(if es_ruta_local { destino_texto } else { filename })
 }
 
 async fn restaurar_desde_ruta(
@@ -313,6 +341,7 @@ async fn restaurar_desde_ruta(
     db: &Database,
     manager: &SyncManager,
     backup_path: &Path,
+    etiqueta: &str,
 ) -> Result<String, String> {
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let live_path = app_dir.join("ventaboxinventory.db");
@@ -393,7 +422,7 @@ async fn restaurar_desde_ruta(
         conn.execute(
             "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('restore', ?1, ?2)",
             rusqlite::params![
-                format!("Base de datos restaurada desde: {}", backup_path.to_string_lossy()),
+                format!("Base de datos restaurada desde: {}", etiqueta),
                 now,
             ],
         ).map_err(|e| e.to_string())?;
@@ -414,7 +443,7 @@ async fn restaurar_desde_ruta(
         });
     }
 
-    Ok(format!("Base de datos restaurada correctamente desde: {}", backup_path.to_string_lossy()))
+    Ok(format!("Base de datos restaurada correctamente desde: {}", etiqueta))
 }
 
 #[tauri::command]
@@ -437,12 +466,38 @@ pub async fn restaurar_respaldo(
     let file_path = rx.await
         .map_err(|_| "Error al obtener la ruta".to_string())?
         .ok_or("Restauración cancelada".to_string())?;
+    let origen = file_path.to_string();
 
-    let backup_path: PathBuf = file_path.as_path()
-        .ok_or("Ruta inválida".to_string())?
-        .to_path_buf();
-
-    restaurar_desde_ruta(&app, &db, &manager, &backup_path).await
+    match file_path.as_path().map(|p| p.to_path_buf()) {
+        Some(path) => {
+            restaurar_desde_ruta(&app, &db, &manager, &path, &origen).await
+        }
+        None => {
+            // Android: el archivo elegido es un URI content://. Se copia a un
+            // temporal local para poder abrirlo con SQLite y restaurar.
+            let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+            let tmp_path = app_dir.join(format!(
+                ".restaurar_{}_{}.db",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            if let Err(e) = archivos::copiar(&app, &origen, &tmp_path.to_string_lossy()) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("No se pudo leer el respaldo seleccionado: {}", e));
+            }
+            let tamano = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+            if tamano == 0 {
+                let _ = fs::remove_file(&tmp_path);
+                return Err("El archivo seleccionado está vacío".to_string());
+            }
+            let resultado = restaurar_desde_ruta(&app, &db, &manager, &tmp_path, &origen).await;
+            let _ = fs::remove_file(&tmp_path);
+            resultado
+        }
+    }
 }
 
 #[tauri::command]
@@ -460,7 +515,8 @@ pub async fn restaurar_respaldo_auto(
     if !ruta.exists() {
         return Err("El respaldo no existe".to_string());
     }
-    restaurar_desde_ruta(&app, &db, &manager, &ruta).await
+    let etiqueta = ruta.to_string_lossy().to_string();
+    restaurar_desde_ruta(&app, &db, &manager, &ruta, &etiqueta).await
 }
 
 /// Hilo que revisa cada minuto si toca crear un respaldo automático.

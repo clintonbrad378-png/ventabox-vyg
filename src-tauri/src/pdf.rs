@@ -432,3 +432,60 @@ pub fn generate_pdf(
 
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn columnas() -> Vec<PdfColumn> {
+        vec![
+            PdfColumn { header: "Producto".into(), align: "left".into(), width: 0.55 },
+            PdfColumn { header: "Cantidad".into(), align: "right".into(), width: 0.2 },
+            PdfColumn { header: "Subtotal".into(), align: "right".into(), width: 0.25 },
+        ]
+    }
+
+    #[test]
+    fn genera_pdf_no_vacio_y_con_cabecera_pdf() {
+        let filas = vec![
+            vec!["Café con leche".into(), "2".into(), "$25.00".into()],
+            vec!["Pan dulce".into(), "1".into(), "$12.50".into()],
+        ];
+        let footer = vec!["Total".into(), "".into(), "$37.50".into()];
+        let bytes = generate_pdf(
+            "Reporte de ventas",
+            "18 de diciembre de 2026",
+            &columnas(),
+            &filas,
+            &footer,
+        )
+        .expect("generar_pdf no debe fallar");
+        assert!(bytes.len() > 1000, "PDF demasiado pequeño: {} bytes", bytes.len());
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(bytes.ends_with(b"%%EOF\n") || bytes.ends_with(b"%%EOF"));
+    }
+
+    #[test]
+    fn genera_pdf_con_muchas_filas_y_texto_largo() {
+        let filas: Vec<Vec<String>> = (1..=120)
+            .map(|i| {
+                vec![
+                    format!("Producto con un nombre bastante largo número {} que debe envolverse en varias líneas", i),
+                    i.to_string(),
+                    format!("${:.2}", i as f64 * 1.5),
+                ]
+            })
+            .collect();
+        let footer = vec!["Total".into(), "".into(), "$".to_string() + &(120.0 * 1.5).to_string()];
+        let bytes = generate_pdf(
+            "Reporte largo",
+            "Prueba de paginación",
+            &columnas(),
+            &filas,
+            &footer,
+        )
+        .expect("generar_pdf no debe fallar");
+        assert!(bytes.len() > 1000);
+        assert!(bytes.starts_with(b"%PDF-"));
+    }
+}

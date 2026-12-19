@@ -55,7 +55,7 @@ export default function InventarioTienda() {
   }, [error]);
 
   useEffect(() => {
-    invoke("listar_almacenes").then(setAlmacenes).catch(() => {});
+    invoke("listar_almacenes").then((l) => setAlmacenes((l || []).filter((a) => !a.bloqueado))).catch(() => {});
   }, []);
 
   useEffect(() => { cargar(); }, [cargar]);

@@ -6,6 +6,7 @@
 //! duplicados por (empleado, mes), por lo que regenerar es seguro.
 
 use chrono::{Datelike, Local, NaiveDate};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -41,15 +42,20 @@ fn validar_frecuencia(frecuencia: &Option<String>) -> Result<String, String> {
 
 fn validar_negocio(conn: &rusqlite::Connection, negocio_id: Option<i64>) -> Result<(), String> {
     if let Some(nid) = negocio_id {
-        let existe: i64 = conn
+        let estado: Option<i64> = conn
             .query_row(
-                "SELECT COUNT(*) FROM negocios WHERE id=?1 AND activo=1",
+                "SELECT COALESCE(bloqueado,0) FROM negocios WHERE id=?1 AND activo=1",
                 rusqlite::params![nid],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(|e| e.to_string())?;
-        if existe == 0 {
-            return Err("El negocio seleccionado no existe".to_string());
+        match estado {
+            None => return Err("El negocio seleccionado no existe".to_string()),
+            Some(b) if b != 0 => {
+                return Err(crate::plan::MSG_NEGOCIO_BLOQUEADO.to_string());
+            }
+            _ => {}
         }
     }
     Ok(())

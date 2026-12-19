@@ -1,8 +1,7 @@
-use std::fs::File;
-use std::io::Write;
+use crate::archivos;
+use crate::pdf::{self, PdfColumn};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
-use crate::pdf::{self, PdfColumn};
 
 #[derive(serde::Deserialize)]
 pub struct ExportPdfInput {
@@ -21,10 +20,12 @@ pub async fn exportar_pdf(
     let (tx, rx) = oneshot::channel();
 
     let save_title = sanitize_filename(&input.title);
+    let nombre_archivo = format!("{}.pdf", save_title);
+    let nombre_dialogo = nombre_archivo.clone();
     app.dialog()
         .file()
         .add_filter("PDF", &["pdf"])
-        .set_file_name(format!("{}.pdf", save_title))
+        .set_file_name(nombre_dialogo)
         .save_file(move |file_path| {
             let _ = tx.send(file_path);
         });
@@ -33,8 +34,6 @@ pub async fn exportar_pdf(
         .map_err(|_| "Dialog cancelled".to_string())?
         .ok_or("Export cancelled".to_string())?;
 
-    let path = file_path.as_path().ok_or("Invalid path".to_string())?;
-
     let bytes = pdf::generate_pdf(
         &input.title,
         &input.subtitle,
@@ -42,11 +41,18 @@ pub async fn exportar_pdf(
         &input.rows,
         &input.footer,
     )?;
+    if bytes.is_empty() || !bytes.starts_with(b"%PDF") {
+        return Err("No se pudo generar el PDF (contenido vacío o inválido)".to_string());
+    }
 
-    let mut file = File::create(path).map_err(|e| e.to_string())?;
-    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    // En escritorio `file_path` es una ruta normal; en Android es un URI
+    // content:// (SAF). El plugin fs escribe en ambos.
+    archivos::escribir_bytes(&app, &file_path.to_string(), &bytes)?;
 
-    Ok(path.to_string_lossy().to_string())
+    Ok(match file_path.as_path() {
+        Some(path) => path.to_string_lossy().to_string(),
+        None => nombre_archivo,
+    })
 }
 
 fn sanitize_filename(s: &str) -> String {

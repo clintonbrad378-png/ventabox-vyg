@@ -70,7 +70,9 @@ export default function Almanaque() {
     : (negocios.find((n) => String(n.id) === negocio)?.nombre || t("Negocio"));
 
   useEffect(() => {
-    invoke("listar_negocios").then(setNegocios).catch(() => setNegocios([]));
+    invoke("listar_negocios")
+      .then((lista) => setNegocios((lista || []).filter((n) => !n.bloqueado)))
+      .catch(() => setNegocios([]));
     invoke("get_business_name").then((v) => { if (v) setNombrePrincipal(v); }).catch(() => {});
   }, []);
 

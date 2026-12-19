@@ -1,8 +1,8 @@
 use chrono::Local;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::Path;
 use tauri::State;
+use crate::archivos;
 use crate::database::Database;
 use crate::commands::products::check_nombre_duplicado;
 use crate::util::r2;
@@ -37,24 +37,17 @@ fn normalize_column(name: &str) -> String {
 }
 
 #[tauri::command]
-pub fn importar_productos(db: State<Database>, ruta: String, destino: String) -> Result<ImportResult, String> {
+pub fn importar_productos(app: tauri::AppHandle, db: State<Database>, ruta: String, destino: String) -> Result<ImportResult, String> {
     db.licencia.validar()?;
     if destino != "general" && destino != "tienda" {
         return Err("El destino debe ser 'general' o 'tienda'".to_string());
     }
 
-    let path = Path::new(&ruta);
-    let ext = path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase())
-        .unwrap_or_default();
-
-    let rows: Vec<HashMap<String, String>> = match ext.as_str() {
-        "csv" => read_csv(&ruta)?,
-        "xlsx" | "xls" => read_excel(&ruta)?,
-        "ods" => read_ods(&ruta)?,
-        _ => return Err("Formato no soportado. Usa archivos .csv, .xlsx, .xls o .ods".to_string()),
-    };
+    // En Android la ruta recibida puede ser un URI content://: se lee con el
+    // plugin fs y el formato se detecta por contenido (la URI puede no tener
+    // extensión).
+    let datos = archivos::leer_bytes(&app, &ruta)?;
+    let rows: Vec<HashMap<String, String>> = leer_tabla(&datos)?;
 
     if rows.is_empty() {
         return Err("El archivo no contiene datos".to_string());
@@ -230,12 +223,28 @@ pub fn importar_productos(db: State<Database>, ruta: String, destino: String) ->
     })
 }
 
-fn read_csv(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {
+/// Detecta el formato por firma de contenido y extrae las filas como mapas
+/// encabezado -> valor. No depende de la extensión (en Android el URI
+/// seleccionado suele no tenerla).
+fn leer_tabla(datos: &[u8]) -> Result<Vec<HashMap<String, String>>, String> {
+    if es_libro_binario(datos) {
+        leer_libro_binario(datos)
+    } else {
+        leer_csv_bytes(datos)
+    }
+}
+
+/// XLSX y ODS son contenedores ZIP; XLS/XLSB son documentos OLE.
+fn es_libro_binario(datos: &[u8]) -> bool {
+    datos.starts_with(b"PK\x03\x04")
+        || datos.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+}
+
+fn leer_csv_bytes(datos: &[u8]) -> Result<Vec<HashMap<String, String>>, String> {
     let mut reader = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
         .flexible(true)
-        .from_path(ruta)
-        .map_err(|e| format!("Error al leer CSV: {}", e))?;
+        .from_reader(datos);
 
     let headers: Vec<String> = reader.headers()
         .map_err(|e| format!("Error al leer encabezados CSV: {}", e))?
@@ -263,21 +272,22 @@ fn read_csv(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {
     Ok(rows)
 }
 
-fn read_excel(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {
-    use calamine::{open_workbook, Reader, Xlsx};
+fn leer_libro_binario(datos: &[u8]) -> Result<Vec<HashMap<String, String>>, String> {
+    use calamine::{open_workbook_auto_from_rs, Reader};
 
-    let mut workbook: Xlsx<_> = open_workbook(ruta)
-        .map_err(|e| format!("Error al abrir Excel: {}", e))?;
+    let cursor = std::io::Cursor::new(datos);
+    let mut workbook = open_workbook_auto_from_rs(cursor)
+        .map_err(|e| format!("Error al abrir Excel/ODS: {}", e))?;
 
     let sheet_name = workbook.sheet_names().first()
-        .ok_or("El archivo Excel no tiene hojas".to_string())?
+        .ok_or("El archivo Excel/ODS no tiene hojas".to_string())?
         .clone();
 
     let range = workbook.worksheet_range(&sheet_name)
         .map_err(|e| format!("Error al leer hoja '{}': {}", sheet_name, e))?;
 
     let mut iter = range.rows();
-    let header_row = iter.next().ok_or("El archivo Excel está vacío".to_string())?;
+    let header_row = iter.next().ok_or("El archivo Excel/ODS está vacío".to_string())?;
 
     let headers: Vec<String> = header_row.iter()
         .map(|cell| match cell {
@@ -287,58 +297,7 @@ fn read_excel(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {
         .collect();
 
     if headers.is_empty() {
-        return Err("El archivo Excel no tiene encabezados".to_string());
-    }
-
-    let mut rows = vec![];
-    for row in iter {
-        let mut map = HashMap::new();
-        for (i, cell) in row.iter().enumerate() {
-            if i < headers.len() {
-                let val = match cell {
-                    calamine::Data::String(s) => s.to_string(),
-                    calamine::Data::Float(f) => f.to_string(),
-                    calamine::Data::Int(i) => i.to_string(),
-                    calamine::Data::DateTime(_) => cell.to_string(),
-                    calamine::Data::Bool(b) => b.to_string(),
-                    calamine::Data::Error(e) => format!("ERROR:{}", e),
-                    _ => String::new(),
-                };
-                map.insert(headers[i].clone(), val);
-            }
-        }
-        if !map.is_empty() {
-            rows.push(map);
-        }
-    }
-    Ok(rows)
-}
-
-fn read_ods(ruta: &str) -> Result<Vec<HashMap<String, String>>, String> {
-    use calamine::{open_workbook, Reader, Ods};
-
-    let mut workbook: Ods<_> = open_workbook(ruta)
-        .map_err(|e| format!("Error al abrir ODS: {}", e))?;
-
-    let sheet_name = workbook.sheet_names().first()
-        .ok_or("El archivo ODS no tiene hojas".to_string())?
-        .clone();
-
-    let range = workbook.worksheet_range(&sheet_name)
-        .map_err(|e| format!("Error al leer hoja '{}': {}", sheet_name, e))?;
-
-    let mut iter = range.rows();
-    let header_row = iter.next().ok_or("El archivo ODS está vacío".to_string())?;
-
-    let headers: Vec<String> = header_row.iter()
-        .map(|cell| match cell {
-            calamine::Data::String(s) => s.to_string(),
-            other => other.to_string(),
-        })
-        .collect();
-
-    if headers.is_empty() {
-        return Err("El archivo ODS no tiene encabezados".to_string());
+        return Err("El archivo Excel/ODS no tiene encabezados".to_string());
     }
 
     let mut rows = vec![];
