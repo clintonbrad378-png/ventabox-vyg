@@ -2,6 +2,7 @@ mod applog;
 mod archivos;
 mod database;
 mod commands;
+mod excel;
 mod fingerprint;
 mod license;
 mod pdf;
@@ -81,6 +82,15 @@ pub fn run() {
             commands::products::eliminar_producto,
             commands::products::descontinuar_sin_stock,
             commands::products::listar_categorias,
+            commands::unidades::listar_unidades_medida,
+            commands::unidades::crear_unidad_medida,
+            commands::medios::listar_medios,
+            commands::medios::crear_medio,
+            commands::medios::editar_medio,
+            commands::medios::eliminar_medio,
+            commands::medios::marcar_medio_comprado,
+            commands::medios::desmarcar_medio_comprado,
+            commands::medios::total_medios,
             commands::inventory::listar_inventario_general_disponible,
             commands::inventory::listar_inventario_tienda,
             commands::inventory::transferir_a_tienda,
@@ -121,6 +131,7 @@ pub fn run() {
             commands::warehouses::activar_almacen_plan,
             commands::warehouses::eliminar_almacen,
             commands::warehouses::listar_inventario_almacen,
+            commands::warehouses::resumen_diario_almacen,
             commands::warehouses::transferir_desde_almacen,
             commands::warehouses::transferir_desde_almacen_a_negocio,
             commands::warehouses::entrar_a_almacen,
@@ -148,6 +159,7 @@ pub fn run() {
             commands::settings::obtener_config_moneda,
             commands::settings::guardar_config_moneda,
             commands::pdf::exportar_pdf,
+            commands::excel::exportar_excel,
             commands::escpos::imprimir_ticket_escpos,
             commands::escpos::probar_impresora_escpos,
             commands::escpos::get_ticket_printer,

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus, Settings, Search, RefreshCw, Store, Warehouse, Printer, Download, Package, List, Check } from "lucide-react";
+import { Plus, Settings, Search, Store, Printer, Download, Package, List, Check, FileSpreadsheet } from "lucide-react";
 import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
@@ -10,8 +10,8 @@ import {
 } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import { applyDocumentPage } from "../utils/print";
-
-const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
+import UnidadMedidaSelect from "../components/UnidadMedidaSelect";
 
 export default function InventarioTienda() {
   const { success, error } = useToast();
@@ -33,7 +33,7 @@ export default function InventarioTienda() {
   const [loading, setLoading] = useState(true);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportando, setExportando] = useState(null); // "pdf" | "excel" | null
   const [showCats, setShowCats] = useState(false);
   const [categoriasExistentes, setCategoriasExistentes] = useState([]);
   const [formProducto, setFormProducto] = useState({
@@ -220,48 +220,52 @@ export default function InventarioTienda() {
     setShowPrintPreview(true);
   }
 
-  async function handleExportPdf() {
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadExport() {
+    return {
+      title: t("Inventario Tienda"),
+      subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
+      columns: [
+        { header: t("Nombre"), align: "left", width: 0.2 },
+        { header: t("Categoría"), align: "left", width: 0.12 },
+        { header: t("Stock"), align: "right", width: 0.1 },
+        { header: t("P. Venta"), align: "right", width: 0.14 },
+        { header: t("P. Costo"), align: "right", width: 0.12 },
+        { header: t("Ganancia"), align: "right", width: 0.12 },
+        { header: t("Origen"), align: "left", width: 0.2 },
+      ],
+      rows: filtrados.map(item => [
+        item.nombre,
+        item.categoria || "—",
+        `${fmt2(item.cantidad)} ${item.unidad_medida}`,
+        `$${item.precio_venta.toFixed(2)}`,
+        `$${item.precio_unitario.toFixed(2)}`,
+        `$${(item.precio_venta - item.precio_unitario).toFixed(2)}`,
+        item.origen_almacen || "—",
+      ]),
+      footer: [
+        t("Totales"),
+        "",
+        filtrados.reduce((s, i) => s + i.cantidad, 0).toFixed(2),
+        `$${filtrados.reduce((s, i) => s + i.precio_venta * i.cantidad, 0).toFixed(2)}`,
+        `$${filtrados.reduce((s, i) => s + i.precio_unitario * i.cantidad, 0).toFixed(2)}`,
+        `$${filtrados.reduce((s, i) => s + (i.precio_venta - i.precio_unitario) * i.cantidad, 0).toFixed(2)}`,
+        "",
+      ],
+    };
+  }
+
+  async function handleExport(formato) {
+    if (exportando) return;
+    setExportando(formato);
     try {
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Inventario Tienda"),
-          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
-          columns: [
-            { header: t("Nombre"), align: "left", width: 0.2 },
-            { header: t("Categoría"), align: "left", width: 0.12 },
-            { header: t("Stock"), align: "right", width: 0.1 },
-            { header: t("P. Venta"), align: "right", width: 0.14 },
-            { header: t("P. Costo"), align: "right", width: 0.12 },
-            { header: t("Ganancia"), align: "right", width: 0.12 },
-            { header: t("Origen"), align: "left", width: 0.2 },
-          ],
-          rows: filtrados.map(item => [
-            item.nombre,
-            item.categoria || "—",
-            `${fmt2(item.cantidad)} ${item.unidad_medida}`,
-            `$${item.precio_venta.toFixed(2)}`,
-            `$${item.precio_unitario.toFixed(2)}`,
-            `$${(item.precio_venta - item.precio_unitario).toFixed(2)}`,
-            item.origen_almacen || "—",
-          ]),
-          footer: [
-            t("Totales"),
-            "",
-            filtrados.reduce((s, i) => s + i.cantidad, 0).toFixed(2),
-            `$${filtrados.reduce((s, i) => s + i.precio_venta * i.cantidad, 0).toFixed(2)}`,
-            `$${filtrados.reduce((s, i) => s + i.precio_unitario * i.cantidad, 0).toFixed(2)}`,
-            `$${filtrados.reduce((s, i) => s + (i.precio_venta - i.precio_unitario) * i.cantidad, 0).toFixed(2)}`,
-            "",
-          ],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadExport());
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportando(null);
     }
   }
 
@@ -500,11 +504,9 @@ export default function InventarioTienda() {
             onChange={(e) => setFormProducto({ ...formProducto, stock_minimo: e.target.value })}
             placeholder={t("0 = sin alerta")}
           />
-          <Select
-            label={t("Unidad de Medida")}
+          <UnidadMedidaSelect
             value={formProducto.unidad_medida}
-            onChange={(e) => setFormProducto({ ...formProducto, unidad_medida: e.target.value })}
-            options={unidades.map(u => ({ value: u, label: u }))}
+            onChange={(u) => setFormProducto({ ...formProducto, unidad_medida: u })}
           />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
@@ -567,8 +569,11 @@ export default function InventarioTienda() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExport("pdf")} isLoading={exportando === "pdf"} disabled={exportando !== null}>
+            {exportando === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExport("excel")} isLoading={exportando === "excel"} disabled={exportando !== null}>
+            {exportando === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}

@@ -7,6 +7,7 @@ import { useToast } from "@hooks/useToast";
 import { useAuth } from "../context/AuthContext";
 import { useLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
+import { capitalGeneral } from "../utils/capital";
 import { Button, KpiCard, SectionCard, Modal, CollapsibleSection, PageHeader, EmptyState, Badge } from "../components/ui";
 
 const tipoLabels = {
@@ -141,21 +142,26 @@ export default function Dashboard() {
   const [closingDay, setClosingDay] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [kpiPrincipal, setKpiPrincipal] = useState(null);
+  const [negociosCadena, setNegociosCadena] = useState([]);
+  const [totalMedios, setTotalMedios] = useState(0);
   const [verMas, setVerMas] = useState(false);
 
   const cargarTodo = useCallback(async () => {
     setLoading(true);
     try {
-      const [dash, movs, ventasHoy, dashCadena] = await Promise.all([
+      const [dash, movs, ventasHoy, dashCadena, mediosTot] = await Promise.all([
         invoke("obtener_dashboard"),
         invoke("listar_movimientos"),
         invoke("listar_ventas_hoy"),
         invoke("obtener_dashboard_cadena"),
+        invoke("total_medios"),
       ]);
       setData(dash);
       setMovements((movs || []).slice(0, 10));
       setTodaySales(dash.dia_cerrado ? [] : (ventasHoy || []));
       setKpiPrincipal((dashCadena?.negocios || []).find((n) => n.negocio_id === 0) || null);
+      setNegociosCadena(dashCadena?.negocios || []);
+      setTotalMedios(Number(mediosTot) || 0);
     } catch (e) {
       error(String(e));
     } finally {
@@ -209,6 +215,13 @@ export default function Dashboard() {
   }
 
   const alertas = (data?.bajo_stock_general_lista?.length || 0) + (data?.bajo_stock_tienda_lista?.length || 0);
+
+  // Capital general a costo: todos los negocios de la cadena + almacenes + medios básicos.
+  const capital = capitalGeneral({
+    negocios: negociosCadena,
+    valorInventarioGeneral: data?.valor_inventario_general,
+    totalMedios,
+  });
 
   return (
     <div className="space-y-6">
@@ -267,6 +280,7 @@ export default function Dashboard() {
                 <KpiCard icon={Wallet} label={t("Ganancia neta del mes")} value={kpiPrincipal.ganancia_neta_mes || 0} variant={(kpiPrincipal.ganancia_neta_mes || 0) >= 0 ? "success" : "danger"} format="currency" />
                 <KpiCard icon={Package} label={t("Productos en tienda")} value={kpiPrincipal.num_productos ?? 0} variant="info" format="number" />
                 <KpiCard icon={Package} label={t("Valor de inventario")} value={kpiPrincipal.valor_inventario_venta ?? kpiPrincipal.valor_inventario ?? 0} variant="info" format="currency" />
+                <KpiCard icon={Wallet} label={t("Capital general")} value={capital} variant="info" format="currency" sub={t("Inventario a costo + medios básicos")} />
               </div>
             </CollapsibleSection>
           )}

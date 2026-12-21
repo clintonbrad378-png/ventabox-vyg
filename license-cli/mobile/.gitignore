@@ -1,0 +1,14 @@
+# Dependencias y build del frontend
+node_modules
+dist
+
+# Build de Rust / proyecto Android generado por `tauri android init`
+src-tauri/target
+src-tauri/gen
+
+# Nunca subir claves ni licencias
+*.keystore
+*.jks
+private_key.txt
+public_key.txt
+*.lic

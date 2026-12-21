@@ -45,6 +45,7 @@ export const GRUPOS_SECCIONES = [
     secciones: [
       { key: "empleados", label: "Empleados" },
       { key: "distribuidores", label: "Distribuidores" },
+      { key: "medios-basicos", label: "Medios Básicos" },
     ],
   },
 ];

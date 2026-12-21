@@ -5,7 +5,7 @@ import {
   ArrowLeft, Package, ShoppingCart, DollarSign, BarChart3, Wallet,
   Plus, Trash2, Search, Minus, X, TrendingUp, AlertTriangle, Store,
   RefreshCw, Calendar, Check, Settings, Banknote, Smartphone,
-  Printer, Download, Pencil, ChevronDown,
+  Printer, Download, Pencil, ChevronDown, FileSpreadsheet,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang } from "../i18n";
@@ -13,6 +13,7 @@ import { fmt2, parseNum, a2, redondear } from "../utils/numbers";
 import { fechaLocal, mesLocal } from "../utils/date";
 import { Button, Input, Textarea, Modal, KpiCard, SectionCard, Badge, Select } from "../components/ui";
 import { applyDocumentPage, applyTicketPage } from "../utils/print";
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import NegocioCharts from "./components/NegocioCharts";
 import NegocioTopProductos from "./components/NegocioTopProductos";
@@ -579,7 +580,9 @@ export default function NegocioDetalle() {
   const [showSalePrint, setShowSalePrint] = useState(null);
   const [showDayPrint, setShowDayPrint] = useState(null);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportandoResumen, setExportandoResumen] = useState(null); // "pdf" | "excel" | null
+  const [exportandoVenta, setExportandoVenta] = useState(null);
+  const [exportandoDia, setExportandoDia] = useState(null);
   const [editingVenta, setEditingVenta] = useState(null);
   const [editDependiente, setEditDependiente] = useState("");
   const [editNotas, setEditNotas] = useState("");
@@ -621,6 +624,8 @@ export default function NegocioDetalle() {
     }, 100);
   };
 
+  // Filas del export por día: mismas 4 columnas que el encabezado
+  // (Producto, Cant, P/Vta, Subtotal).
   function filasPdfNegocio(lista) {
     const rows = [];
     let total = 0;
@@ -630,8 +635,6 @@ export default function NegocioDetalle() {
           item.nombre,
           fmt2(item.cantidad),
           `$${Number(item.precio_unitario).toFixed(2)}`,
-          `$${Number(item.precio_costo).toFixed(2)}`,
-          `$${Number(item.ganancia || 0).toFixed(2)}`,
           `$${Number(item.subtotal).toFixed(2)}`,
         ]);
         total = a2(total + (item.subtotal || 0));
@@ -651,7 +654,7 @@ export default function NegocioDetalle() {
   ];
 
   function filasPdfNegocioConPago(lista) {
-    // Igual que filasPdfNegocio pero con columna de modo de pago por venta
+    // Resumen del período: producto, cantidad, precios, ganancia, subtotal y modo de pago
     const rows = [];
     let total = 0;
     for (const v of lista) {
@@ -673,83 +676,93 @@ export default function NegocioDetalle() {
     return { rows, total };
   }
 
-  async function handleExportResumenPdf() {
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadResumen() {
+    const { rows, total } = filasPdfNegocioConPago(ventas);
+    return {
+      title: t("Ventas de {negocio}", { negocio: negocio?.nombre || "" }),
+      subtitle: `${rangoVentas.desde} — ${rangoVentas.hasta}`,
+      columns: columnasPdfNegocio(),
+      rows,
+      footer: [t("Total General"), "", "", "", "", `$${total.toFixed(2)}`, ""],
+    };
+  }
+
+  async function handleExportResumen(formato) {
+    if (exportandoResumen) return;
+    setExportandoResumen(formato);
     try {
-      const { rows, total } = filasPdfNegocioConPago(ventas);
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Ventas de {negocio}", { negocio: negocio?.nombre || "" }),
-          subtitle: `${rangoVentas.desde} — ${rangoVentas.hasta}`,
-          columns: columnasPdfNegocio(),
-          rows,
-          footer: [t("Total General"), "", "", "", "", "", `$${total.toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadResumen());
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoResumen(null);
     }
   }
 
-  async function handleExportSalePdf(venta) {
-    setExportando(true);
+  function construirPayloadVenta(venta) {
+    return {
+      title: t("Venta #{id} — {negocio}", { id: venta.id, negocio: negocio?.nombre || "" }),
+      subtitle: `${venta.created_at}${venta.dependiente ? ` — ${t("Dependiente: {nombre}", { nombre: venta.dependiente })}` : ""}`,
+      columns: [
+        { header: t("Producto"), align: "left", width: 0.35 },
+        { header: t("Cant"), align: "right", width: 0.15 },
+        { header: t("P/Vta"), align: "right", width: 0.2 },
+        { header: t("Subtotal"), align: "right", width: 0.3 },
+      ],
+      rows: (venta.items || []).map((item) => [
+        item.nombre,
+        fmt2(item.cantidad),
+        `$${Number(item.precio_unitario).toFixed(2)}`,
+        `$${Number(item.subtotal).toFixed(2)}`,
+      ]),
+      footer: ["", "", t("Total"), `$${Number(venta.total).toFixed(2)}`],
+    };
+  }
+
+  async function handleExportVenta(formato, venta) {
+    if (!venta || exportandoVenta) return;
+    setExportandoVenta(formato);
     try {
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Venta #{id} — {negocio}", { id: venta.id, negocio: negocio?.nombre || "" }),
-          subtitle: `${venta.created_at}${venta.dependiente ? ` — ${t("Dependiente: {nombre}", { nombre: venta.dependiente })}` : ""}`,
-          columns: [
-            { header: t("Producto"), align: "left", width: 0.35 },
-            { header: t("Cant"), align: "right", width: 0.15 },
-            { header: t("P/Vta"), align: "right", width: 0.2 },
-            { header: t("Subtotal"), align: "right", width: 0.3 },
-          ],
-          rows: (venta.items || []).map((item) => [
-            item.nombre,
-            fmt2(item.cantidad),
-            `$${Number(item.precio_unitario).toFixed(2)}`,
-            `$${Number(item.subtotal).toFixed(2)}`,
-          ]),
-          footer: ["", "", t("Total"), `$${Number(venta.total).toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadVenta(venta));
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowSalePrint(null);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoVenta(null);
     }
   }
 
-  async function handleExportDayPdf(dia) {
-    setExportando(true);
+  function construirPayloadDia(dia) {
+    const { rows, total } = filasPdfNegocio(dia.ventas);
+    return {
+      title: t("Ventas de {negocio} — {fecha}", { negocio: negocio?.nombre || "", fecha: dia.fecha }),
+      subtitle: `${t("{n} venta(s)", { n: dia.cantidad })} — ${t("Total")}: $${total.toFixed(2)}`,
+      columns: [
+        { header: t("Producto"), align: "left", width: 0.35 },
+        { header: t("Cant"), align: "right", width: 0.15 },
+        { header: t("P/Vta"), align: "right", width: 0.2 },
+        { header: t("Subtotal"), align: "right", width: 0.3 },
+      ],
+      rows,
+      footer: ["", "", t("Total"), `$${total.toFixed(2)}`],
+    };
+  }
+
+  async function handleExportDia(formato, dia) {
+    if (!dia || exportandoDia) return;
+    setExportandoDia(formato);
     try {
-      const { rows, total } = filasPdfNegocio(dia.ventas);
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Ventas de {negocio} — {fecha}", { negocio: negocio?.nombre || "", fecha: dia.fecha }),
-          subtitle: `${t("{n} venta(s)", { n: dia.cantidad })} — ${t("Total")}: $${total.toFixed(2)}`,
-          columns: [
-            { header: t("Producto"), align: "left", width: 0.35 },
-            { header: t("Cant"), align: "right", width: 0.15 },
-            { header: t("P/Vta"), align: "right", width: 0.2 },
-            { header: t("Subtotal"), align: "right", width: 0.3 },
-          ],
-          rows,
-          footer: ["", "", t("Total"), `$${total.toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadDia(dia));
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowDayPrint(null);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoDia(null);
     }
   }
 
@@ -1197,8 +1210,11 @@ export default function NegocioDetalle() {
               <Button variant="outline" size="sm" icon={Printer} onClick={() => setShowPrintPreview(true)} disabled={loadingVentas || ventas.length === 0}>
                 {t("Imprimir / PDF")}
               </Button>
-              <Button variant="outline" size="sm" icon={Download} onClick={handleExportResumenPdf} disabled={ventas.length === 0} isLoading={exportando}>
-                {exportando ? t("Generando...") : t("Exportar PDF")}
+              <Button variant="outline" size="sm" icon={Download} onClick={() => handleExportResumen("pdf")} disabled={ventas.length === 0 || exportandoResumen !== null} isLoading={exportandoResumen === "pdf"}>
+                {exportandoResumen === "pdf" ? t("Generando...") : t("Exportar PDF")}
+              </Button>
+              <Button variant="outline" size="sm" icon={FileSpreadsheet} onClick={() => handleExportResumen("excel")} disabled={ventas.length === 0 || exportandoResumen !== null} isLoading={exportandoResumen === "excel"}>
+                {exportandoResumen === "excel" ? t("Generando...") : t("Exportar Excel")}
               </Button>
             </div>
 
@@ -1262,8 +1278,11 @@ export default function NegocioDetalle() {
                                 <Button variant="ghost" size="sm" icon={Printer} onClick={() => setShowSalePrint(v)} aria-label={t("Imprimir venta")}>
                                   {t("Imprimir")}
                                 </Button>
-                                <Button variant="ghost" size="sm" icon={Download} onClick={() => handleExportSalePdf(v)} aria-label={t("Exportar venta PDF")} isLoading={exportando}>
+                                <Button variant="ghost" size="sm" icon={Download} onClick={() => handleExportVenta("pdf", v)} aria-label={t("Exportar venta PDF")} isLoading={exportandoVenta === "pdf"} disabled={exportandoVenta !== null}>
                                   PDF
+                                </Button>
+                                <Button variant="ghost" size="sm" icon={FileSpreadsheet} onClick={() => handleExportVenta("excel", v)} aria-label={t("Exportar venta Excel")} isLoading={exportandoVenta === "excel"} disabled={exportandoVenta !== null}>
+                                  Excel
                                 </Button>
                                 <Button variant="ghost" size="sm" icon={Pencil} onClick={() => abrirEditarVenta(v)} aria-label={t("Editar venta")} className="text-surface-400">
                                   {t("Editar")}
@@ -1825,8 +1844,11 @@ export default function NegocioDetalle() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportResumenPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExportResumen("pdf")} isLoading={exportandoResumen === "pdf"} disabled={exportandoResumen !== null}>
+            {exportandoResumen === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExportResumen("excel")} isLoading={exportandoResumen === "excel"} disabled={exportandoResumen !== null}>
+            {exportandoResumen === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
@@ -1887,8 +1909,11 @@ export default function NegocioDetalle() {
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
           <Button variant="secondary" onClick={() => setShowSalePrint(null)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={() => handleExportSalePdf(showSalePrint)} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExportVenta("pdf", showSalePrint)} isLoading={exportandoVenta === "pdf"} disabled={exportandoVenta !== null}>
+            {exportandoVenta === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExportVenta("excel", showSalePrint)} isLoading={exportandoVenta === "excel"} disabled={exportandoVenta !== null}>
+            {exportandoVenta === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
@@ -1940,8 +1965,11 @@ export default function NegocioDetalle() {
             </table>
             <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
               <Button variant="secondary" onClick={() => setShowDayPrint(null)}>{t("Cerrar")}</Button>
-              <Button variant="secondary" icon={Download} onClick={() => handleExportDayPdf(showDayPrint)} isLoading={exportando}>
-                {exportando ? t("Generando...") : t("Exportar PDF")}
+              <Button variant="secondary" icon={Download} onClick={() => handleExportDia("pdf", showDayPrint)} isLoading={exportandoDia === "pdf"} disabled={exportandoDia !== null}>
+                {exportandoDia === "pdf" ? t("Generando...") : t("Exportar PDF")}
+              </Button>
+              <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExportDia("excel", showDayPrint)} isLoading={exportandoDia === "excel"} disabled={exportandoDia !== null}>
+                {exportandoDia === "excel" ? t("Generando...") : t("Exportar Excel")}
               </Button>
               <Button variant="primary" icon={Printer} onClick={handlePrintTicket} isLoading={printing}>
                 {printing ? t("Preparando...") : t("Imprimir")}

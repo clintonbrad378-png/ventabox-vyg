@@ -296,7 +296,17 @@ fn extract_uuid(text: &str) -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    // La app se compila como subsistema GUI: sin CREATE_NO_WINDOW cada
+    // subproceso de consola (wmic, powershell, cmd, hostname) abriría su
+    // propia ventana de consola parpadeando en pantalla.
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
     if output.status.success() {
         Some(String::from_utf8_lossy(&output.stdout).to_string())
     } else {

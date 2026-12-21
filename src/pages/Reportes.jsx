@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FileText, Calendar, Sun, CalendarDays, CalendarRange, Printer, Download, RefreshCw, Warehouse, Banknote, Smartphone, TrendingUp, PieChart as PieChartIcon } from "lucide-react";
+import { FileText, Calendar, Sun, CalendarDays, CalendarRange, Printer, Download, RefreshCw, Warehouse, Banknote, Smartphone, TrendingUp, PieChart as PieChartIcon, FileSpreadsheet } from "lucide-react";
 import {
   Bar, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   ComposedChart, Line, PieChart,
@@ -11,6 +11,7 @@ import { fmt2 } from "../utils/numbers";
 import { fechaLocal } from "../utils/date";
 import { Button, SectionCard, Badge, Modal, Select, Input, PageHeader, EmptyState } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import NegocioTopProductos from "./components/NegocioTopProductos";
 import { rellenarDias } from "./components/CadenaCharts";
@@ -34,7 +35,7 @@ export default function Reportes() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportando, setExportando] = useState(null); // "pdf" | "excel" | null
   const [showPreview, setShowPreview] = useState(false);
   const [fechaDesde, setFechaDesde] = useState("");
   const [fechaHasta, setFechaHasta] = useState("");
@@ -84,42 +85,45 @@ export default function Reportes() {
     setShowPreview(true);
   }
 
-  async function handleExportPdf() {
-    if (!data?.items) return;
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadExport() {
+    const rows = data.items.map(item => [
+      item.nombre,
+      item.unidad_medida || "—",
+      String(item.cantidad_vendida),
+      `$${item.total_recaudado.toFixed(2)}`,
+      `$${item.ganancia_neta.toFixed(2)}`,
+    ]);
+    rows.push(
+      [t("Gastos Operativos"), "", "", "", `-$${(data.gastos || 0).toFixed(2)}`],
+      [t("Mermas"), "", "", "", `-$${(data.mermas || 0).toFixed(2)}`],
+    );
+    return {
+      title: t("Reporte de Ventas"),
+      subtitle: `${etiquetaPeriodo} — ${new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}`,
+      columns: [
+        { header: t("Producto"), align: "left", width: 0.3 },
+        { header: t("Unidad"), align: "left", width: 0.15 },
+        { header: t("Cant."), align: "right", width: 0.15 },
+        { header: t("Total"), align: "right", width: 0.2 },
+        { header: t("Ganancia"), align: "right", width: 0.2 },
+      ],
+      rows,
+      footer: [t("Ganancia Neta Real"), "", "", "", `$${(data.ganancia_neta_real ?? data.total_ganancia).toFixed(2)}`],
+    };
+  }
+
+  async function handleExport(formato) {
+    if (!data?.items || exportando) return;
+    setExportando(formato);
     try {
-      const rows = data.items.map(item => [
-        item.nombre,
-        item.unidad_medida || "—",
-        String(item.cantidad_vendida),
-        `$${item.total_recaudado.toFixed(2)}`,
-        `$${item.ganancia_neta.toFixed(2)}`,
-      ]);
-      rows.push(
-        [t("Gastos Operativos"), "", "", "", `-$${(data.gastos || 0).toFixed(2)}`],
-        [t("Mermas"), "", "", "", `-$${(data.mermas || 0).toFixed(2)}`],
-      );
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Reporte de Ventas"),
-          subtitle: `${etiquetaPeriodo} — ${new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" })}`,
-          columns: [
-            { header: t("Producto"), align: "left", width: 0.3 },
-            { header: t("Unidad"), align: "left", width: 0.15 },
-            { header: t("Cant."), align: "right", width: 0.15 },
-            { header: t("Total"), align: "right", width: 0.2 },
-            { header: t("Ganancia"), align: "right", width: 0.2 },
-          ],
-          rows,
-          footer: [t("Ganancia Neta Real"), "", "", "", `$${(data.ganancia_neta_real ?? data.total_ganancia).toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadExport());
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportando(null);
     }
   }
 
@@ -490,8 +494,11 @@ export default function Reportes() {
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExport("pdf")} isLoading={exportando === "pdf"} disabled={exportando !== null}>
+            {exportando === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExport("excel")} isLoading={exportando === "excel"} disabled={exportando !== null}>
+            {exportando === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}

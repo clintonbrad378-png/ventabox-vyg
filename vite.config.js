@@ -9,6 +9,12 @@ export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
 
   clearScreen: false,
+  build: {
+    // WebView antiguos (Android 9, tablet Lenovo TB-X505F) no entienden la
+    // sintaxis moderna (??=, ?., ??, class fields…) y el módulo ni se ejecuta:
+    // pantalla en blanco. esbuild baja la sintaxis; no toca APIs (ver index.html).
+    target: "es2015",
+  },
   server: {
     port: 1420,
     strictPort: true,

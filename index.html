@@ -12,10 +12,145 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>VentaBox Inventary</title>
+    <!-- Polyfills mínimos para WebView antiguos (Android 9, Lenovo TB-X505F).
+         Script clásico: se ejecuta siempre antes que el módulo. Solo ES5
+         (function/var), idempotente y limitado a las APIs que el bundle usa
+         de verdad (verificado con grep sobre dist/assets/*.js). -->
+    <script>
+      (function () {
+        "use strict";
+
+        // globalThis (Chrome < 71). El bundle lo toca sin guarda a nivel de módulo.
+        if (typeof globalThis === "undefined") {
+          window.globalThis = window;
+        }
+
+        // Object.fromEntries (Chrome < 73).
+        if (!Object.fromEntries) {
+          Object.fromEntries = function (entries) {
+            var obj = {};
+            if (!entries) return obj;
+            var list = typeof Array.from === "function" ? Array.from(entries) : entries;
+            for (var i = 0; i < list.length; i++) {
+              obj[list[i][0]] = list[i][1];
+            }
+            return obj;
+          };
+        }
+
+        // Object.hasOwn (Chrome < 93).
+        if (!Object.hasOwn) {
+          Object.hasOwn = function (obj, prop) {
+            return Object.prototype.hasOwnProperty.call(obj, prop);
+          };
+        }
+
+        // Array.prototype.flatMap (Chrome < 69).
+        if (!Array.prototype.flatMap) {
+          Array.prototype.flatMap = function (callback, thisArg) {
+            if (typeof callback !== "function") {
+              throw new TypeError(callback + " is not a function");
+            }
+            var out = [];
+            for (var i = 0; i < this.length; i++) {
+              if (!(i in this)) continue;
+              var value = callback.call(thisArg, this[i], i, this);
+              if (Array.isArray(value)) {
+                for (var j = 0; j < value.length; j++) out.push(value[j]);
+              } else {
+                out.push(value);
+              }
+            }
+            return out;
+          };
+        }
+
+        // queueMicrotask (Chrome < 71). No estaba en la lista pedida, pero el
+        // bundle lo usa en un scheduler sin guarda de typeof.
+        if (typeof window.queueMicrotask !== "function") {
+          window.queueMicrotask = function (callback) {
+            if (typeof Promise === "function") {
+              Promise.resolve().then(callback);
+            } else {
+              setTimeout(callback, 0);
+            }
+          };
+        }
+
+        // structuredClone (Chrome < 98): copia profunda con ciclos y tipos
+        // comunes. El bundle lo usa al serializar errores.
+        if (typeof window.structuredClone !== "function") {
+          window.structuredClone = function (value) {
+            var vistos = [];
+            var copias = [];
+            function clonar(v) {
+              if (v === null || typeof v !== "object") return v;
+              var idx = vistos.indexOf(v);
+              if (idx !== -1) return copias[idx];
+              var copia;
+              if (typeof Date === "function" && v instanceof Date) {
+                copia = new Date(v.getTime());
+              } else if (typeof RegExp === "function" && v instanceof RegExp) {
+                copia = new RegExp(
+                  v.source,
+                  v.flags || (v.global ? "g" : "") + (v.ignoreCase ? "i" : "") + (v.multiline ? "m" : "")
+                );
+              } else if (v instanceof Error) {
+                copia = new Error(v.message);
+                copia.name = v.name;
+                copia.stack = v.stack;
+              } else if (Array.isArray(v)) {
+                copia = [];
+                vistos.push(v);
+                copias.push(copia);
+                for (var i = 0; i < v.length; i++) copia[i] = clonar(v[i]);
+                return copia;
+              } else if (typeof Map === "function" && v instanceof Map) {
+                copia = new Map();
+                vistos.push(v);
+                copias.push(copia);
+                v.forEach(function (val, key) {
+                  copia.set(clonar(key), clonar(val));
+                });
+                return copia;
+              } else if (typeof Set === "function" && v instanceof Set) {
+                copia = new Set();
+                vistos.push(v);
+                copias.push(copia);
+                v.forEach(function (val) {
+                  copia.add(clonar(val));
+                });
+                return copia;
+              } else if (typeof ArrayBuffer === "function" && v instanceof ArrayBuffer) {
+                copia = v.slice(0);
+              } else {
+                copia = {};
+                vistos.push(v);
+                copias.push(copia);
+                for (var k in v) {
+                  if (Object.prototype.hasOwnProperty.call(v, k)) copia[k] = clonar(v[k]);
+                }
+                return copia;
+              }
+              vistos.push(v);
+              copias.push(copia);
+              return copia;
+            }
+            return clonar(value);
+          };
+        }
+      })();
+    </script>
   </head>
 
   <body>
     <div id="root"></div>
+    <noscript>
+      <p style="padding: 16px; font-family: sans-serif; color: #fca5a5; background: #020617">
+        VentaBox necesita JavaScript para funcionar. Actívalo en el navegador o instala de nuevo la
+        aplicación.
+      </p>
+    </noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

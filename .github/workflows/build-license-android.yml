@@ -1,0 +1,161 @@
+name: Build Android APK (VentaBox Licencias)
+
+# Genera el APK Android de la app "VentaBox Licencias" (license-cli/mobile).
+# - Se ejecuta manualmente desde la pestaña "Actions" (workflow_dispatch).
+# - Firma los APK con un keystore de CI o con los secrets opcionales
+#   KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEYSTORE_ALIAS / KEY_ALIAS_PASSWORD.
+# - Sube los APK como artefactos del workflow y, opcionalmente, los adjunta
+#   a un release borrador.
+on:
+  workflow_dispatch:
+    inputs:
+      publicar_release:
+        description: 'Adjuntar APK a un release borrador'
+        type: boolean
+        default: true
+
+jobs:
+  build-license-android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout código
+        uses: actions/checkout@v4
+
+      - name: Instalar Java 17 (necesario para Gradle/Android)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Instalar Rust y targets Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache de cargo (Android)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'license-cli/mobile/src-tauri -> target'
+          key: license-android-arm64-armv7
+
+      - name: Preparar Android SDK y NDK (ya preinstalados en el runner)
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+          NDK="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | tail -n 1)"
+          if [ -z "$NDK" ]; then
+            echo "No hay NDK preinstalado; instalando ndk;26.1.10909125..."
+            "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;26.1.10909125" >/dev/null
+            NDK="$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/ndk/* | tail -n 1)"
+          fi
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "Usando NDK: $NDK"
+
+      - name: Instalar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: license-cli/mobile/package-lock.json
+
+      - name: Instalar dependencias frontend
+        working-directory: license-cli/mobile
+        run: npm ci
+
+      # Genera src-tauri/gen/android (proyecto Gradle) a partir de tauri.conf.json.
+      - name: Inicializar proyecto Android (tauri android init)
+        working-directory: license-cli/mobile
+        run: npm run tauri android init
+        env:
+          NDK_HOME: ${{ env.NDK_HOME }}
+
+      # Compila ABI arm64 + armv7; Tauri produce un APK universal con ambas.
+      - name: Compilar APK Android (release, sin firmar)
+        working-directory: license-cli/mobile
+        run: npm run tauri android build -- --apk --target aarch64 --target armv7
+        env:
+          NDK_HOME: ${{ env.NDK_HOME }}
+
+      # Tauri deja los APK release sin firmar (no instalables). Los firmamos
+      # con apksigner: keystore de los secrets si existen, si no uno efímero.
+      - name: Firmar APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          KEY_ALIAS_PASSWORD: ${{ secrets.KEY_ALIAS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p apks
+          APP_VERSION="$(jq -r .version license-cli/mobile/src-tauri/tauri.conf.json)"
+          echo "VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+
+          # 1) Keystore: secrets del repo si existen, si no generamos uno efímero.
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > apks/licencias.keystore
+            STORE_PASS="$KEYSTORE_PASSWORD"
+            KEY_ALIAS="${KEYSTORE_ALIAS:-licencias}"
+            KEY_PASS="$KEY_ALIAS_PASSWORD"
+            echo "Firmando con keystore de los secrets del repositorio."
+          else
+            STORE_PASS="licencias-ci-$(date +%s)"
+            KEY_ALIAS="licencias"
+            KEY_PASS="$STORE_PASS"
+            keytool -genkeypair -v \
+              -keystore apks/licencias.keystore \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=VentaBox Licencias, OU=JR Programs, O=JR Programs, L=CDMX, S=CDMX, C=MX" \
+              >/dev/null 2>&1
+            echo "Firmando con keystore efímero de CI (definir secrets KEYSTORE_* para un keystore fijo)."
+          fi
+
+          # 2) Alinear + firmar cada APK sin firmar que generó el build.
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          for UNSIGNED in $(find license-cli/mobile/src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk' 2>/dev/null); do
+            BASE="$(basename "$UNSIGNED")"                       # app-aarch64-release-unsigned.apk
+            ABI="$(echo "$BASE" | sed 's/^app-//; s/-release-unsigned\.apk$//; s/^aarch64$/arm64/')"
+            OUT="apks/VentaBoxLicencias-$APP_VERSION-${ABI}.apk"
+            ALIGNED="$(mktemp).apk"
+            "$BT/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
+            "$BT/apksigner" sign \
+              --ks apks/licencias.keystore \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass pass:"$STORE_PASS" \
+              --key-pass pass:"$KEY_PASS" \
+              --out "$OUT" \
+              "$ALIGNED"
+            rm -f "$ALIGNED"
+            "$BT/apksigner" verify --print-certs "$OUT" | head -n 4 || true
+            echo "Firmado: $OUT"
+          done
+
+          if compgen -G 'apks/VentaBoxLicencias-*.apk' > /dev/null; then
+            ls -lh apks/
+          else
+            echo "::error::No se firmó ningún APK (no se encontraron *-unsigned.apk)."
+            exit 1
+          fi
+
+      - name: Subir artefactos del workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: ventabox-licencias-apk-v${{ env.VERSION }}
+          path: apks/VentaBoxLicencias-*.apk
+          if-no-files-found: error
+
+      - name: Publicar release borrador con los APK
+        if: ${{ inputs.publicar_release }}
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: license-apk-v${{ env.VERSION }}
+          name: 'VentaBox Licencias ${{ env.VERSION }} (Android)'
+          body: 'APK Android universal de VentaBox Licencias (arm64-v8a + armeabi-v7a) generado manualmente desde GitHub Actions. Incluye la app para emitir licencias de VentaBox Inventario; la clave privada se importa en el teléfono.'
+          draft: true
+          prerelease: false
+          files: 'apks/VentaBoxLicencias-*.apk'
+          fail_on_unmatched_files: true

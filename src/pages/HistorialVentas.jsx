@@ -1,12 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, FileText, Undo2, Clock, CheckCircle, Filter } from "lucide-react";
+import { BarChart3, ChevronDown, Trash2, RefreshCw, Printer, Download, Undo2, Clock, CheckCircle, Filter, FileSpreadsheet } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { useAuth } from "../context/AuthContext";
 import { fmt2 } from "../utils/numbers";
 import { Button, SectionCard, Badge, Modal, Select, Input, PageHeader, EmptyState } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
 import { imprimirTicketSistema } from "../utils/ticketPrint";
 import { etiquetaMetodo } from "../utils/pagos";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
@@ -24,7 +25,9 @@ export default function HistorialVentas() {
   const [showSalePrint, setShowSalePrint] = useState(null);
   const [showDayPrint, setShowDayPrint] = useState(null);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportandoGeneral, setExportandoGeneral] = useState(null); // "pdf" | "excel" | null
+  const [exportandoVenta, setExportandoVenta] = useState(null);
+  const [exportandoDia, setExportandoDia] = useState(null);
   const [ventasPorDia, setVentasPorDia] = useState({});
   const [businessName, setBusinessName] = useState("VentaBox Inventario");
   const [filtroEstado, setFiltroEstado] = useState("todos"); // todos, completada, pendiente
@@ -144,8 +147,47 @@ export default function HistorialVentas() {
     }
   }
 
-  async function handleExportPdf() {
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadGeneral(ventasMap) {
+    const rows = [];
+    let totalGeneral = 0;
+    for (const d of dias) {
+      const ventas = ventasMap[d.fecha] || [];
+      for (const v of ventas) {
+        for (const item of v.items || []) {
+          rows.push([
+            d.fecha,
+            item.nombre,
+            fmt2(item.cantidad),
+            `$${item.precio_unitario.toFixed(2)}`,
+            `$${item.precio_costo.toFixed(2)}`,
+            `$${(item.ganancia || 0).toFixed(2)}`,
+            `$${item.subtotal.toFixed(2)}`,
+          ]);
+          totalGeneral += item.subtotal || 0;
+        }
+      }
+    }
+    return {
+      title: t("Historial de Ventas"),
+      subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
+      columns: [
+        { header: t("Fecha"), align: "left", width: 0.18 },
+        { header: t("Producto"), align: "left", width: 0.26 },
+        { header: t("Cant"), align: "right", width: 0.1 },
+        { header: t("P/Vta"), align: "right", width: 0.12 },
+        { header: t("P/Costo"), align: "right", width: 0.12 },
+        { header: t("Ganancia"), align: "right", width: 0.1 },
+        { header: t("Subtotal"), align: "right", width: 0.12 },
+      ],
+      rows,
+      footer: [t("Total General"), "", "", "", "", "", `$${totalGeneral.toFixed(2)}`],
+    };
+  }
+
+  async function handleExportGeneral(formato) {
+    if (exportandoGeneral) return;
+    setExportandoGeneral(formato);
     try {
       const entries = await Promise.all(
         dias.map(async (d) => {
@@ -153,121 +195,88 @@ export default function HistorialVentas() {
           return [d.fecha, ventas];
         })
       );
-      const ventasMap = Object.fromEntries(entries);
-
-      const rows = [];
-      let totalGeneral = 0;
-      for (const d of dias) {
-        const ventas = ventasMap[d.fecha] || [];
-        for (const v of ventas) {
-          for (const item of v.items || []) {
-            rows.push([
-              d.fecha,
-              item.nombre,
-              fmt2(item.cantidad),
-              `$${item.precio_unitario.toFixed(2)}`,
-              `$${item.precio_costo.toFixed(2)}`,
-              `$${(item.ganancia || 0).toFixed(2)}`,
-              `$${item.subtotal.toFixed(2)}`,
-            ]);
-            totalGeneral += item.subtotal || 0;
-          }
-        }
-      }
-
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Historial de Ventas"),
-          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
-          columns: [
-            { header: t("Fecha"), align: "left", width: 0.18 },
-            { header: t("Producto"), align: "left", width: 0.26 },
-            { header: t("Cant"), align: "right", width: 0.1 },
-            { header: t("P/Vta"), align: "right", width: 0.12 },
-            { header: t("P/Costo"), align: "right", width: 0.12 },
-            { header: t("Ganancia"), align: "right", width: 0.1 },
-            { header: t("Subtotal"), align: "right", width: 0.12 },
-          ],
-          rows,
-          footer: [t("Total General"), "", "", "", "", "", `$${totalGeneral.toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadGeneral(Object.fromEntries(entries)));
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoGeneral(null);
     }
   }
 
-  async function handleExportSalePdf(venta) {
-    setExportando(true);
+  function construirPayloadVenta(venta) {
+    return {
+      title: t("Venta #{id}", { id: venta.id }),
+      subtitle: `${venta.created_at}${venta.dependiente ? ` — ${t("Dependiente: {nombre}", { nombre: venta.dependiente })}` : ""}`,
+      columns: [
+        { header: t("Producto"), align: "left", width: 0.35 },
+        { header: t("Cant"), align: "right", width: 0.15 },
+        { header: t("P/Vta"), align: "right", width: 0.2 },
+        { header: t("Subtotal"), align: "right", width: 0.3 },
+      ],
+      rows: (venta.items || []).map(item => [
+        item.nombre,
+        fmt2(item.cantidad),
+        `$${item.precio_unitario.toFixed(2)}`,
+        `$${item.subtotal.toFixed(2)}`,
+      ]),
+      footer: ["", "", t("Total"), `$${venta.total.toFixed(2)}`],
+    };
+  }
+
+  async function handleExportVenta(formato, venta) {
+    if (!venta || exportandoVenta) return;
+    setExportandoVenta(formato);
     try {
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Venta #{id}", { id: venta.id }),
-          subtitle: `${venta.created_at}${venta.dependiente ? ` — ${t("Dependiente: {nombre}", { nombre: venta.dependiente })}` : ""}`,
-          columns: [
-            { header: t("Producto"), align: "left", width: 0.35 },
-            { header: t("Cant"), align: "right", width: 0.15 },
-            { header: t("P/Vta"), align: "right", width: 0.2 },
-            { header: t("Subtotal"), align: "right", width: 0.3 },
-          ],
-          rows: (venta.items || []).map(item => [
-            item.nombre,
-            fmt2(item.cantidad),
-            `$${item.precio_unitario.toFixed(2)}`,
-            `$${item.subtotal.toFixed(2)}`,
-          ]),
-          footer: ["", "", t("Total"), `$${venta.total.toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadVenta(venta));
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowSalePrint(null);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoVenta(null);
     }
   }
 
-  async function handleExportDayPdf(dia) {
-    setExportando(true);
+  function construirPayloadDia(dia, ventas) {
+    const rows = [];
+    for (const v of ventas) {
+      for (const item of v.items || []) {
+        rows.push([
+          item.nombre,
+          fmt2(item.cantidad),
+          `$${item.precio_unitario.toFixed(2)}`,
+          `$${item.subtotal.toFixed(2)}`,
+        ]);
+      }
+    }
+    return {
+      title: t("Ventas del {fecha}", { fecha: dia.fecha }),
+      subtitle: `${t("{n} venta(s)", { n: dia.cantidad_transacciones })} — ${t("Total")}: $${dia.total_ventas.toFixed(2)}`,
+      columns: [
+        { header: t("Producto"), align: "left", width: 0.35 },
+        { header: t("Cant"), align: "right", width: 0.15 },
+        { header: t("P/Vta"), align: "right", width: 0.2 },
+        { header: t("Subtotal"), align: "right", width: 0.3 },
+      ],
+      rows,
+      footer: ["", "", t("Total"), `$${dia.total_ventas.toFixed(2)}`],
+    };
+  }
+
+  async function handleExportDia(formato, dia) {
+    if (!dia || exportandoDia) return;
+    setExportandoDia(formato);
     try {
       const ventas = await invoke("listar_ventas_del_dia", { fecha: dia.fecha });
-      const rows = [];
-      for (const v of ventas) {
-        for (const item of v.items || []) {
-          rows.push([
-            item.nombre,
-            fmt2(item.cantidad),
-            `$${item.precio_unitario.toFixed(2)}`,
-            `$${item.subtotal.toFixed(2)}`,
-          ]);
-        }
-      }
-
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Ventas del {fecha}", { fecha: dia.fecha }),
-          subtitle: `${t("{n} venta(s)", { n: dia.cantidad_transacciones })} — ${t("Total")}: $${dia.total_ventas.toFixed(2)}`,
-          columns: [
-            { header: t("Producto"), align: "left", width: 0.35 },
-            { header: t("Cant"), align: "right", width: 0.15 },
-            { header: t("P/Vta"), align: "right", width: 0.2 },
-            { header: t("Subtotal"), align: "right", width: 0.3 },
-          ],
-          rows,
-          footer: ["", "", t("Total"), `$${dia.total_ventas.toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadDia(dia, ventas));
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowDayPrint(null);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoDia(null);
     }
   }
 
@@ -398,11 +407,23 @@ export default function HistorialVentas() {
                     variant="ghost"
                     size="sm"
                     icon={Download}
-                    onClick={(e) => { e.stopPropagation(); handleExportDayPdf(d); }}
+                    onClick={(e) => { e.stopPropagation(); handleExportDia("pdf", d); }}
                     aria-label={t("Exportar día PDF")}
-                    isLoading={exportando}
+                    isLoading={exportandoDia === "pdf"}
+                    disabled={exportandoDia !== null}
                   >
                     PDF
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={FileSpreadsheet}
+                    onClick={(e) => { e.stopPropagation(); handleExportDia("excel", d); }}
+                    aria-label={t("Exportar día Excel")}
+                    isLoading={exportandoDia === "excel"}
+                    disabled={exportandoDia !== null}
+                  >
+                    Excel
                   </Button>
                   <span className="text-primary-500 font-bold font-mono text-lg">${d.total_ventas.toFixed(2)}</span>
                   <ChevronDown
@@ -447,11 +468,23 @@ export default function HistorialVentas() {
                               variant="ghost"
                               size="sm"
                               icon={Download}
-                              onClick={() => handleExportSalePdf(v)}
+                              onClick={() => handleExportVenta("pdf", v)}
                               aria-label={t("Exportar venta PDF")}
-                              isLoading={exportando}
+                              isLoading={exportandoVenta === "pdf"}
+                              disabled={exportandoVenta !== null}
                             >
                               PDF
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={FileSpreadsheet}
+                              onClick={() => handleExportVenta("excel", v)}
+                              aria-label={t("Exportar venta Excel")}
+                              isLoading={exportandoVenta === "excel"}
+                              disabled={exportandoVenta !== null}
+                            >
+                              Excel
                             </Button>
                             {modo === "gerente" && (
                               <Button
@@ -642,8 +675,11 @@ export default function HistorialVentas() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExportGeneral("pdf")} isLoading={exportandoGeneral === "pdf"} disabled={exportandoGeneral !== null}>
+            {exportandoGeneral === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExportGeneral("excel")} isLoading={exportandoGeneral === "excel"} disabled={exportandoGeneral !== null}>
+            {exportandoGeneral === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
@@ -728,8 +764,11 @@ export default function HistorialVentas() {
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
           <Button variant="secondary" onClick={() => setShowSalePrint(null)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={() => handleExportSalePdf(showSalePrint)} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExportVenta("pdf", showSalePrint)} isLoading={exportandoVenta === "pdf"} disabled={exportandoVenta !== null}>
+            {exportandoVenta === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExportVenta("excel", showSalePrint)} isLoading={exportandoVenta === "excel"} disabled={exportandoVenta !== null}>
+            {exportandoVenta === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={() => imprimirTicketVenta(showSalePrint)} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
@@ -782,8 +821,11 @@ export default function HistorialVentas() {
         )}
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700 no-print">
           <Button variant="secondary" onClick={() => setShowDayPrint(null)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={() => handleExportDayPdf(showDayPrint)} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExportDia("pdf", showDayPrint)} isLoading={exportandoDia === "pdf"} disabled={exportandoDia !== null}>
+            {exportandoDia === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExportDia("excel", showDayPrint)} isLoading={exportandoDia === "excel"} disabled={exportandoDia !== null}>
+            {exportandoDia === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={() => imprimirTicketDia(showDayPrint)} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}

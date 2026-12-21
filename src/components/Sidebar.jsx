@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
   Warehouse, Settings, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
   DollarSign, Building2, ChevronDown, CreditCard, CalendarDays, LogOut,
-  Users, Truck, Wallet, X, Eye, EyeOff, PanelLeftClose,
+  Users, Truck, Wallet, X, Eye, EyeOff, PanelLeftClose, Wrench,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAuth } from "../context/AuthContext";
@@ -65,6 +65,7 @@ const gruposMenu = [
     links: [
       { to: "/empleados", label: "Empleados", icon: Users, seccion: "empleados" },
       { to: "/distribuidores", label: "Distribuidores", icon: Truck, seccion: "distribuidores" },
+      { to: "/medios-basicos", label: "Medios Básicos", icon: Wrench, seccion: "medios-basicos" },
       { to: "/menu-venta", label: "Menú Venta", icon: Printer, seccion: "menu-venta" },
       { to: "/configuracion", label: "Ajustes", icon: Settings, seccion: "configuracion", simple: true },
     ],

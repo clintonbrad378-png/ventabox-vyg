@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { History, Trash2, Search, RefreshCw, Printer, Download, Undo2 } from "lucide-react";
+import { History, Trash2, Search, RefreshCw, Printer, Download, Undo2, FileSpreadsheet } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { Button, Input, Select, SectionCard, Modal, PageHeader, EmptyState } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 const tipoLabels = {
@@ -35,7 +36,7 @@ export default function Movimientos() {
   const [loading, setLoading] = useState(true);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportando, setExportando] = useState(null); // "pdf" | "excel" | null
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -64,34 +65,38 @@ export default function Movimientos() {
     setShowPrintPreview(true);
   }
 
-  async function handleExportPdf() {
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadExport() {
+    return {
+      title: t("Movimientos — Historial de Operaciones"),
+      subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
+      columns: [
+        { header: t("Fecha"), align: "left", width: 0.18 },
+        { header: t("Tipo"), align: "left", width: 0.14 },
+        { header: t("Descripción"), align: "left", width: 0.5 },
+        { header: t("Cantidad"), align: "right", width: 0.18 },
+      ],
+      rows: filtrados.map(m => [
+        m.created_at,
+        t(tipoLabels[m.tipo] || m.tipo),
+        tr(m.descripcion),
+        m.cantidad != null && m.cantidad !== 0 ? `${fmt2(m.cantidad)} ${m.unidad_medida || ""}` : "—",
+      ]),
+      footer: [],
+    };
+  }
+
+  async function handleExport(formato) {
+    if (exportando) return;
+    setExportando(formato);
     try {
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Movimientos — Historial de Operaciones"),
-          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
-          columns: [
-            { header: t("Fecha"), align: "left", width: 0.18 },
-            { header: t("Tipo"), align: "left", width: 0.14 },
-            { header: t("Descripción"), align: "left", width: 0.5 },
-            { header: t("Cantidad"), align: "right", width: 0.18 },
-          ],
-          rows: filtrados.map(m => [
-            m.created_at,
-            t(tipoLabels[m.tipo] || m.tipo),
-            tr(m.descripcion),
-            m.cantidad != null && m.cantidad !== 0 ? `${fmt2(m.cantidad)} ${m.unidad_medida || ""}` : "—",
-          ]),
-          footer: [],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadExport());
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportando(null);
     }
   }
 
@@ -255,8 +260,11 @@ export default function Movimientos() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExport("pdf")} isLoading={exportando === "pdf"} disabled={exportando !== null}>
+            {exportando === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExport("excel")} isLoading={exportando === "excel"} disabled={exportando !== null}>
+            {exportando === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}

@@ -1,4 +1,5 @@
 use chrono::{Local, NaiveDate};
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use tauri::State;
 use crate::database::Database;
@@ -625,6 +626,16 @@ pub struct ExistenciaDia {
     pub inicial: f64,
     pub vendidas: f64,
     pub restantes: f64,
+    /// Entradas a tienda en la ventana (compras directas a tienda y
+    /// transferencias desde el inventario general o un almacén). No se
+    /// atribuyen a dependiente: el stock es del negocio completo.
+    pub entradas: f64,
+    /// Merma de tienda en la ventana ("Traslados" en la UI). Solo cuenta
+    /// `waste.tipo_origen = 'tienda'`; no incluye transferencias ni se
+    /// atribuye a dependiente.
+    pub traslados: f64,
+    /// Precio de venta vigente: el de tienda o, si no tiene, el del producto.
+    pub precio_venta: f64,
     /// Dinero cobrado del producto ese día (solo ventas completadas).
     pub importe: f64,
     /// Fiado del producto ese día (ventas a crédito aún pendientes).
@@ -653,6 +664,29 @@ fn sumar_por_producto(
     Ok(mapa)
 }
 
+/// Igual que `sumar_por_producto` pero acotado a una ventana temporal
+/// (`created_at` entre `desde` y `hasta`, comparados como texto en formato
+/// local "%Y-%m-%d %H:%M:%S").
+fn sumar_por_producto_ventana(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    desde: &str,
+    hasta: &str,
+) -> Result<std::collections::HashMap<i64, f64>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let filas = stmt
+        .query_map(rusqlite::params![desde, hasta], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut mapa = std::collections::HashMap::new();
+    for fila in filas {
+        let (product_id, cantidad) = fila.map_err(|e| e.to_string())?;
+        mapa.insert(product_id, cantidad);
+    }
+    Ok(mapa)
+}
+
 /// Lógica de `existencias_dia` separada del comando para poder testearla sin
 /// `State`. `dependiente` solo filtra Vendidas y el dinero (importe /
 /// por_cobrar): el inicial y los restantes son del negocio completo.
@@ -661,11 +695,33 @@ pub(crate) fn existencias_dia_conn(
     fecha: &str,
     dependiente: Option<&str>,
 ) -> Result<Vec<ExistenciaDia>, String> {
-    if NaiveDate::parse_from_str(fecha, "%Y-%m-%d").is_err() {
-        return Err("Fecha inválida (AAAA-MM-DD)".to_string());
-    }
+    // Normaliza a ceros a la izquierda: NaiveDate acepta "2026-1-5", pero las
+    // comparaciones textuales con created_at/abierta_at asumen "%Y-%m-%d".
+    let fecha = NaiveDate::parse_from_str(fecha, "%Y-%m-%d")
+        .map_err(|_| "Fecha inválida (AAAA-MM-DD)".to_string())?
+        .format("%Y-%m-%d")
+        .to_string();
     let filtro = dependiente.map(|d| d.trim()).filter(|d| !d.is_empty());
     let hoy = Local::now().format("%Y-%m-%d").to_string();
+
+    // Ventana de entradas/mermas: si la fecha seleccionada es la del turno
+    // abierto, se acota al turno (desde `abierta_at`); si no hay turno o es
+    // otra fecha, se usa el día completo. `created_at` y `abierta_at` usan el
+    // formato local "%Y-%m-%d %H:%M:%S", así que comparar como texto alcanza
+    // y evita depender de DATE() (que perdería la hora).
+    let hasta = format!("{} 23:59:59", fecha);
+    let abierta_at: Option<String> = conn
+        .query_row(
+            "SELECT abierta_at FROM caja_sesiones WHERE estado='abierta' ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let desde = match abierta_at {
+        Some(abierta) if abierta.starts_with(&fecha) => abierta,
+        _ => format!("{} 00:00:00", fecha),
+    };
 
     // Reversión para fechas sin snapshot: stock inicial ≈ stock actual +
     // ventas + mermas de tienda − entradas a tienda − ajustes, desde `fecha`
@@ -678,7 +734,7 @@ pub(crate) fn existencias_dia_conn(
          WHERE DATE(s.created_at) >= ?1
            AND COALESCE(s.estado, 'completada') IN ('completada', 'pendiente')
          GROUP BY si.product_id",
-        fecha,
+        &fecha,
     )?;
     let mermas_hist = sumar_por_producto(
         conn,
@@ -686,16 +742,17 @@ pub(crate) fn existencias_dia_conn(
          FROM waste
          WHERE DATE(created_at) >= ?1 AND tipo_origen = 'tienda'
          GROUP BY product_id",
-        fecha,
+        &fecha,
     )?;
     let entradas_hist = sumar_por_producto(
         conn,
         "SELECT product_id, COALESCE(SUM(cantidad), 0)
          FROM movements
          WHERE DATE(created_at) >= ?1 AND tipo = 'stock_entry'
+           AND product_id IS NOT NULL
            AND COALESCE(data, '') LIKE '%\"destino\":\"tienda\"%'
          GROUP BY product_id",
-        fecha,
+        &fecha,
     )?;
     let ajustes_hist = sumar_por_producto(
         conn,
@@ -704,7 +761,39 @@ pub(crate) fn existencias_dia_conn(
          WHERE DATE(created_at) >= ?1 AND tipo = 'stock_adjust'
            AND product_id IS NOT NULL
          GROUP BY product_id",
-        fecha,
+        &fecha,
+    )?;
+
+    // Entradas a tienda en la ventana: compras directas (`stock_entry` con
+    // data destino tienda) y transferencias desde el inventario general o un
+    // almacén (tipo `transfer`, que solo se registra al entrar a tienda).
+    // No se atribuyen a dependiente: el stock es del negocio completo.
+    let entradas_ventana = sumar_por_producto_ventana(
+        conn,
+        "SELECT product_id, COALESCE(SUM(cantidad), 0)
+         FROM movements
+         WHERE created_at >= ?1 AND created_at <= ?2
+           AND product_id IS NOT NULL
+           AND ((tipo = 'stock_entry'
+                 AND COALESCE(data, '') LIKE '%\"destino\":\"tienda\"%')
+                OR tipo = 'transfer')
+         GROUP BY product_id",
+        &desde,
+        &hasta,
+    )?;
+
+    // Traslados = solo merma de tienda en la ventana. El movimiento `waste`
+    // asociado NO se suma: la fila de `waste` ya es la fuente única y sumar
+    // ambos duplicaría la merma.
+    let traslados_ventana = sumar_por_producto_ventana(
+        conn,
+        "SELECT product_id, COALESCE(SUM(cantidad), 0)
+         FROM waste
+         WHERE created_at >= ?1 AND created_at <= ?2
+           AND tipo_origen = 'tienda'
+         GROUP BY product_id",
+        &desde,
+        &hasta,
     )?;
 
     let mut stmt = conn
@@ -716,7 +805,8 @@ pub(crate) fn existencias_dia_conn(
                     COALESCE(v.recaudado, 0),
                     COALESCE(v.por_cobrar, 0),
                     snap.cantidad,
-                    snap_manana.cantidad
+                    snap_manana.cantidad,
+                    COALESCE(si.precio_venta, p.precio_unitario)
              FROM products p
              LEFT JOIN store_inventory si ON si.product_id = p.id
              LEFT JOIN (
@@ -746,7 +836,7 @@ pub(crate) fn existencias_dia_conn(
         .map_err(|e| e.to_string())?;
 
     let filas = stmt
-        .query_map(rusqlite::params![fecha, filtro], |row| {
+        .query_map(rusqlite::params![&fecha, filtro], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -758,6 +848,7 @@ pub(crate) fn existencias_dia_conn(
                 row.get::<_, f64>(7)?,
                 row.get::<_, Option<f64>>(8)?,
                 row.get::<_, Option<f64>>(9)?,
+                row.get::<_, f64>(10)?,
             ))
         })
         .map_err(|e| e.to_string())?;
@@ -775,6 +866,7 @@ pub(crate) fn existencias_dia_conn(
             por_cobrar,
             snap,
             snap_manana,
+            precio_venta,
         ) = fila.map_err(|e| e.to_string())?;
 
         let (inicial, es_estimado) = match snap {
@@ -790,7 +882,7 @@ pub(crate) fn existencias_dia_conn(
 
         // Hoy: lo que queda en tienda ahora mismo. Fechas pasadas: snapshot
         // del día siguiente o, si no existe, inicial − ventas del día.
-        let restantes = if fecha == hoy.as_str() {
+        let restantes = if fecha == hoy {
             r2(restante_actual)
         } else if let Some(manana) = snap_manana {
             r2(manana)
@@ -805,6 +897,9 @@ pub(crate) fn existencias_dia_conn(
             inicial,
             vendidas: r2(vendidas),
             restantes,
+            entradas: r2(*entradas_ventana.get(&product_id).unwrap_or(&0.0)),
+            traslados: r2(*traslados_ventana.get(&product_id).unwrap_or(&0.0)),
+            precio_venta: r2(precio_venta),
             importe: r2(importe),
             por_cobrar: r2(por_cobrar),
             es_estimado,
@@ -827,6 +922,7 @@ pub fn existencias_dia(
 mod tests {
     use super::*;
     use crate::database::Database;
+    use std::collections::{HashMap, HashSet};
 
     fn db_temp(nombre: &str) -> (Database, std::path::PathBuf) {
         let d = std::env::temp_dir().join(format!("vb_caja_{}_{}", nombre, std::process::id()));
@@ -991,6 +1087,987 @@ mod tests {
         let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
         assert_eq!(fila.inicial, 12.0);
         assert!(fila.es_estimado);
+
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Entradas/traslados de la ventana (turno abierto de la fecha o día
+    /// completo) y precio de venta vigente. No cuentan entradas a otros
+    /// destinos, mermas de otros orígenes ni el movimiento `waste`.
+    #[test]
+    fn existencias_dia_suma_entradas_traslados_y_precio() {
+        let (db, dir) = db_temp("existencias_ventana");
+        let conn = db.conn.lock().unwrap();
+        let fecha = "2026-01-15";
+        let now = format!("{} 09:00:00", fecha);
+
+        conn.execute(
+            "INSERT INTO products (nombre, precio_unitario, unidad_medida, activo, created_at, updated_at)
+             VALUES ('Harina', 10, 'Unidades', 1, ?1, ?1)",
+            rusqlite::params![now],
+        ).unwrap();
+        let product_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at)
+             VALUES (?1, 5, 0, 12, 'Unidades', ?2)",
+            rusqlite::params![product_id, now],
+        ).unwrap();
+
+        // Turno abierto a las 08:00 de la fecha consultada: la ventana empieza ahí.
+        conn.execute(
+            "INSERT INTO caja_sesiones (usuario, fondo_inicial, estado, abierta_at)
+             VALUES ('', 0, 'abierta', ?1)",
+            rusqlite::params![format!("{} 08:00:00", fecha)],
+        ).unwrap();
+
+        let movimiento = |hora: &str, tipo: &str, cantidad: f64, data: Option<&str>| {
+            conn.execute(
+                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, data, created_at)
+                 VALUES (?1, '', ?2, ?3, 'Unidades', ?4, ?5)",
+                rusqlite::params![tipo, product_id, cantidad, data, format!("{} {}", fecha, hora)],
+            ).unwrap();
+        };
+        // Antes del turno: fuera de la ventana.
+        movimiento("07:00:00", "stock_entry", 99.0, Some("{\"destino\":\"tienda\"}"));
+        movimiento("07:10:00", "transfer", 7.0, None);
+        conn.execute(
+            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at)
+             VALUES (?1, 5, 10, '', 'tienda', 1, ?2)",
+            rusqlite::params![product_id, format!("{} 07:30:00", fecha)],
+        ).unwrap();
+        // Entradas a tienda dentro del turno: compra directa y transferencia.
+        movimiento("08:30:00", "stock_entry", 4.0, Some("{\"destino\":\"tienda\"}"));
+        movimiento("08:45:00", "transfer", 3.0, None);
+        // Entradas a otros destinos: no entran a la tienda.
+        movimiento("08:50:00", "stock_entry", 50.0, Some("{\"destino\":\"general\"}"));
+        movimiento("08:55:00", "stock_entry", 40.0, Some("{\"destino\":\"almacen\"}"));
+
+        conn.execute(
+            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at)
+             VALUES (?1, 2, 10, '', 'tienda', 1, ?2)",
+            rusqlite::params![product_id, format!("{} 08:20:00", fecha)],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at)
+             VALUES (?1, 7, 10, '', 'almacen', 1, ?2)",
+            rusqlite::params![product_id, format!("{} 08:25:00", fecha)],
+        ).unwrap();
+        // Movimiento asociado a la merma: no debe sumarse (doble conteo).
+        movimiento("08:20:00", "waste", 2.0, None);
+
+        let filas = existencias_dia_conn(&conn, fecha, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.entradas, 7.0);
+        assert_eq!(fila.traslados, 2.0);
+        assert_eq!(fila.precio_venta, 12.0);
+
+        // La fecha sin ceros a la izquierda se normaliza: misma ventana.
+        let filas = existencias_dia_conn(&conn, "2026-1-15", None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.entradas, 7.0);
+        assert_eq!(fila.traslados, 2.0);
+
+        // Entradas/traslados no se atribuyen a dependiente: el filtro no los cambia.
+        let filas = existencias_dia_conn(&conn, fecha, Some("Otro")).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.entradas, 7.0);
+        assert_eq!(fila.traslados, 2.0);
+
+        // Sin turno abierto se usa el día completo (incluye lo de las 07:00).
+        conn.execute("UPDATE caja_sesiones SET estado='cerrada'", []).unwrap();
+        // Día siguiente: fuera del límite superior (`hasta`) de la ventana.
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, data, created_at)
+             VALUES ('stock_entry', '', ?1, 11, 'Unidades', '{\"destino\":\"tienda\"}', '2026-01-16 10:00:00')",
+            rusqlite::params![product_id],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at)
+             VALUES (?1, 3, 10, '', 'tienda', 1, '2026-01-16 10:00:00')",
+            rusqlite::params![product_id],
+        ).unwrap();
+        let filas = existencias_dia_conn(&conn, fecha, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.entradas, 113.0);
+        assert_eq!(fila.traslados, 7.0);
+
+        // Un turno abierto de otra fecha tampoco acota la ventana.
+        conn.execute(
+            "INSERT INTO caja_sesiones (usuario, fondo_inicial, estado, abierta_at)
+             VALUES ('', 0, 'abierta', '2026-01-16 08:00:00')",
+            [],
+        ).unwrap();
+        let filas = existencias_dia_conn(&conn, fecha, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.entradas, 113.0);
+
+        // Sin precio propio en tienda se usa el del producto.
+        conn.execute(
+            "UPDATE store_inventory SET precio_venta = NULL WHERE product_id = ?1",
+            rusqlite::params![product_id],
+        ).unwrap();
+        let filas = existencias_dia_conn(&conn, fecha, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        assert_eq!(fila.precio_venta, 10.0);
+
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Un movimiento `stock_entry` con `product_id` NULL (dato viejo,
+    /// importado o sincronizado: la columna lo permite) no debe tumbar la
+    /// sección completa: las sumas por producto lo ignoran, igual que ya lo
+    /// hacen la consulta de la ventana y la de ajustes.
+    #[test]
+    fn existencias_dia_ignora_movimientos_sin_producto() {
+        let (db, dir) = db_temp("existencias_sin_producto");
+        let conn = db.conn.lock().unwrap();
+        let hoy = Local::now().format("%Y-%m-%d").to_string();
+        let now = format!("{} 10:00:00", hoy);
+
+        conn.execute(
+            "INSERT INTO products (nombre, precio_unitario, unidad_medida, activo, created_at, updated_at)
+             VALUES ('Sal', 10, 'Unidades', 1, ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        let product_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at)
+             VALUES (?1, 7, 0, 12, 'Unidades', ?2)",
+            rusqlite::params![product_id, now],
+        )
+        .unwrap();
+        // Sin snapshot: se ejercita la reversión del inicial, que es la que
+        // consulta los movimientos.
+        // Movimiento global sin producto: antes hacía fallar todo el comando
+        // con «Invalid column type Null».
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, data, created_at)
+             VALUES ('stock_entry', '', NULL, 5, 'Unidades', '{\"destino\":\"tienda\"}', ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+
+        let filas = existencias_dia_conn(&conn, &hoy, None).unwrap();
+        let fila = filas.iter().find(|f| f.product_id == product_id).unwrap();
+        // El movimiento sin producto no se atribuye a 'Sal': inicial = 7.
+        assert_eq!(fila.inicial, 7.0);
+        assert_eq!(fila.restantes, 7.0);
+        assert_eq!(fila.entradas, 0.0);
+        assert!(fila.es_estimado);
+
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ------------------------------------------------------------------
+    // Escenario pseudoaleatorio determinista: un LCG propio siembra
+    // productos y operaciones y luego se compara `existencias_dia_conn`
+    // contra SQL directo sobre las tablas.
+    // ------------------------------------------------------------------
+
+    /// Generador congruencial lineal (LCG) determinista: la misma semilla
+    /// produce la misma secuencia en cualquier plataforma. Solo se usa para
+    /// sembrar datos de prueba.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn nuevo(semilla: u64) -> Self {
+            Self(semilla)
+        }
+
+        /// Constantes de Numerical Recipes.
+        fn siguiente(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0
+        }
+
+        /// Entero uniforme en `[min, max]` (inclusive).
+        fn entre(&mut self, min: u32, max: u32) -> u32 {
+            debug_assert!(min <= max);
+            min + (self.siguiente() % ((max - min + 1) as u64)) as u32
+        }
+
+        fn chance(&mut self, porcentaje: u32) -> bool {
+            self.entre(1, 100) <= porcentaje
+        }
+
+        /// Decimal uniforme en `[min, max]` con `decimales` posiciones.
+        fn decimal(&mut self, min: f64, max: f64, decimales: u32) -> f64 {
+            let escala = 10f64.powi(decimales as i32);
+            let pasos = (((max - min) * escala).round() as u64) + 1;
+            min + (self.siguiente() % pasos) as f64 / escala
+        }
+
+        fn elegir<T: Copy>(&mut self, opciones: &[T]) -> T {
+            opciones[(self.siguiente() % opciones.len() as u64) as usize]
+        }
+    }
+
+    /// Hora local del día del escenario: minutos crecientes desde las 08:00.
+    fn hora_del_dia(fecha: &str, minuto: &mut u32, rng: &mut Lcg) -> String {
+        *minuto += rng.entre(1, 5);
+        format!("{} {:02}:{:02}:00", fecha, 8 + *minuto / 60, *minuto % 60)
+    }
+
+    fn movimiento(
+        conn: &rusqlite::Connection,
+        tipo: &str,
+        product_id: i64,
+        cantidad: f64,
+        data: Option<&str>,
+        created_at: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, data, created_at)
+             VALUES (?1, '', ?2, ?3, 'Unidades', ?4, ?5)",
+            rusqlite::params![tipo, product_id, cantidad, data, created_at],
+        )
+        .unwrap();
+    }
+
+    fn registrar_merma(
+        conn: &rusqlite::Connection,
+        product_id: i64,
+        cantidad: f64,
+        origen: &str,
+        created_at: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at)
+             VALUES (?1, ?2, 1, '', ?3, 1, ?4)",
+            rusqlite::params![product_id, cantidad, origen, created_at],
+        )
+        .unwrap();
+        let waste_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at)
+             VALUES ('waste', '', ?1, ?2, 'Unidades', ?3, ?4)",
+            rusqlite::params![product_id, cantidad, waste_id, created_at],
+        )
+        .unwrap();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn registrar_venta(
+        conn: &rusqlite::Connection,
+        product_id: i64,
+        cantidad: f64,
+        precio: f64,
+        estado: &str,
+        dependiente: &str,
+        cliente: &str,
+        created_at: &str,
+    ) {
+        let subtotal = r2(precio * cantidad);
+        let (modo, monto_efectivo, monto_transferencia) = match estado {
+            "pendiente" => ("credito", 0.0, 0.0),
+            _ => match (precio * 10.0) as i64 % 3 {
+                0 => ("efectivo", subtotal, 0.0),
+                1 => ("transferencia", 0.0, subtotal),
+                _ => {
+                    let mitad = r2(subtotal / 2.0);
+                    ("mixto", mitad, r2(subtotal - mitad))
+                }
+            },
+        };
+        let pagado = if estado == "pendiente" { 0.0 } else { subtotal };
+        conn.execute(
+            "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, monto_pagado, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![subtotal, dependiente, modo, monto_transferencia, monto_efectivo, estado, cliente, pagado, created_at],
+        )
+        .unwrap();
+        let sale_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?5)",
+            rusqlite::params![sale_id, product_id, cantidad, precio, subtotal],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
+             VALUES ('sale', '', ?1, ?2, ?3, ?4)",
+            rusqlite::params![product_id, cantidad, sale_id, created_at],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE store_inventory SET cantidad = cantidad - ?1 WHERE product_id = ?2",
+            rusqlite::params![cantidad, product_id],
+        )
+        .unwrap();
+    }
+
+    /// Siembra 24 productos con nombres, unidades, precios y cantidades
+    /// variadas (incluye 0, 0.5 y centavos) y una mezcla aleatoria de
+    /// operaciones del día `fecha`, aplicándolas como la app: cada operación
+    /// actualiza `store_inventory` y deja su fila en `sales`/`movements`/
+    /// `waste`. Agrega un producto borde que garantiza el piso en 0 de
+    /// `restantes`. Deja además snapshots parciales de inicio del día, de otra
+    /// fecha (que no debe filtrarse) y, si `con_snapshot_manana`, del día
+    /// siguiente.
+    fn sembrar_escenario(
+        conn: &rusqlite::Connection,
+        fecha: &str,
+        semilla: u64,
+        con_snapshot_manana: bool,
+    ) {
+        let mut rng = Lcg::nuevo(semilla);
+        let marcas = ["Café", "Harina", "Aceite", "Arroz", "Frijol", "Azúcar", "Jabón", "Refresco"];
+        let variantes = ["Premium", "Molienda", "Suave", "Extra", "Del Valle", "Clásico", "Light", "Fino"];
+        let unidades = ["Unidades", "kg", "L", "Caja"];
+        let dependientes = ["Ana", "Luis", "Ana", "María", "Ana", ""];
+        let mut minuto: u32 = 0;
+
+        for i in 0..24u32 {
+            let nombre = format!("{} {} {:02}", rng.elegir(&marcas), rng.elegir(&variantes), i);
+            let unidad = rng.elegir(&unidades);
+            let precio_unitario = rng.decimal(1.0, 50.0, 2);
+            // ~10% inactivos, salvo el último (sin fila de tienda) que se
+            // mantiene activo para probar el LEFT JOIN de store_inventory.
+            let activo = i == 23 || !rng.chance(10);
+            let creado = format!("{} 07:00:00", fecha);
+            conn.execute(
+                "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+                 VALUES (?1, '', '', ?2, 0, ?3, ?4, ?5, ?5)",
+                rusqlite::params![nombre, precio_unitario, unidad, if activo { 1 } else { 0 }, creado],
+            )
+            .unwrap();
+            let id = conn.last_insert_rowid();
+
+            if i == 23 {
+                continue; // producto activo sin fila en tienda (LEFT JOIN)
+            }
+
+            let stock_inicial = if rng.chance(60) {
+                rng.elegir(&[0.0, 0.5, 1.0, 2.0, 3.5, 7.0, 10.0, 12.25])
+            } else {
+                rng.decimal(0.0, 20.0, 2)
+            };
+            // Precio de tienda: NULL (cae al del producto), 0 (caso P-016
+            // documentado) o un precio propio.
+            let precio_venta: Option<f64> = match rng.entre(0, 9) {
+                0..=2 => None,
+                3 => Some(0.0),
+                _ => Some(rng.decimal(2.0, 80.0, 2)),
+            };
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at)
+                 VALUES (?1, ?2, 0, ?3, ?4, ?5)",
+                rusqlite::params![id, stock_inicial, precio_venta, unidad, creado],
+            )
+            .unwrap();
+
+            // Snapshot de inicio del día para una parte: el resto pasa por la
+            // reconstrucción estimada.
+            if rng.chance(60) {
+                conn.execute(
+                    "INSERT INTO stock_snapshots (fecha, product_id, cantidad, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![fecha, id, stock_inicial, creado],
+                )
+                .unwrap();
+            }
+
+            let mut stock = stock_inicial;
+            for _ in 0..rng.entre(0, 6) {
+                match rng.entre(0, 10) {
+                    // Entrada directa a tienda.
+                    0 => {
+                        let cantidad = rng.elegir(&[0.5, 1.0, 2.0, 3.0, 7.25]);
+                        let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                        conn.execute(
+                            "UPDATE store_inventory SET cantidad = cantidad + ?1 WHERE product_id = ?2",
+                            rusqlite::params![cantidad, id],
+                        )
+                        .unwrap();
+                        stock += cantidad;
+                        movimiento(conn, "stock_entry", id, cantidad, Some("{\"destino\":\"tienda\"}"), &hora);
+                    }
+                    // Transferencia desde general/almacén.
+                    1 => {
+                        let cantidad = rng.elegir(&[0.5, 1.0, 3.0, 4.5]);
+                        let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                        conn.execute(
+                            "UPDATE store_inventory SET cantidad = cantidad + ?1 WHERE product_id = ?2",
+                            rusqlite::params![cantidad, id],
+                        )
+                        .unwrap();
+                        stock += cantidad;
+                        movimiento(conn, "transfer", id, cantidad, None, &hora);
+                    }
+                    // Merma de tienda: descuenta stock y suma a Traslados.
+                    2 => {
+                        if stock >= 0.5 {
+                            let cantidad = rng.decimal(0.5, stock.min(5.0), 2);
+                            let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                            conn.execute(
+                                "UPDATE store_inventory SET cantidad = cantidad - ?1 WHERE product_id = ?2",
+                                rusqlite::params![cantidad, id],
+                            )
+                            .unwrap();
+                            stock -= cantidad;
+                            registrar_merma(conn, id, cantidad, "tienda", &hora);
+                        }
+                    }
+                    // Merma de almacén: no toca la tienda ni Traslados.
+                    3 => {
+                        let cantidad = rng.elegir(&[0.5, 1.0, 2.0]);
+                        let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                        registrar_merma(conn, id, cantidad, "almacen", &hora);
+                    }
+                    // Ajuste de stock (puede ser negativo, como stock_adjust).
+                    4 => {
+                        let delta = if stock >= 0.5 && rng.chance(50) {
+                            -rng.decimal(0.5, stock, 2)
+                        } else {
+                            rng.decimal(0.5, 3.0, 2)
+                        };
+                        let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                        conn.execute(
+                            "UPDATE store_inventory SET cantidad = cantidad + ?1 WHERE product_id = ?2",
+                            rusqlite::params![delta, id],
+                        )
+                        .unwrap();
+                        stock += delta;
+                        movimiento(conn, "stock_adjust", id, delta, None, &hora);
+                    }
+                    // Venta completada.
+                    5 | 6 => {
+                        let opciones: Vec<f64> =
+                            [0.5, 1.0, 2.0, 3.0].into_iter().filter(|c| *c <= stock).collect();
+                        if !opciones.is_empty() {
+                            let cantidad = rng.elegir(&opciones);
+                            let precio = rng.decimal(2.0, 60.0, 2);
+                            let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                            let dep = rng.elegir(&dependientes);
+                            registrar_venta(conn, id, cantidad, precio, "completada", dep, "", &hora);
+                            stock -= cantidad;
+                        }
+                    }
+                    // Venta pendiente (fiado).
+                    7 => {
+                        let opciones: Vec<f64> =
+                            [0.5, 1.0, 2.0].into_iter().filter(|c| *c <= stock).collect();
+                        if !opciones.is_empty() {
+                            let cantidad = rng.elegir(&opciones);
+                            let precio = rng.decimal(2.0, 60.0, 2);
+                            let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                            let dep = rng.elegir(&dependientes);
+                            registrar_venta(conn, id, cantidad, precio, "pendiente", dep, "Cliente fiado", &hora);
+                            stock -= cantidad;
+                        }
+                    }
+                    // Entrada al inventario general: no toca la tienda.
+                    8 => {
+                        let cantidad = rng.elegir(&[1.0, 2.0, 5.0]);
+                        let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                        movimiento(conn, "stock_entry", id, cantidad, Some("{\"destino\":\"general\"}"), &hora);
+                    }
+                    // Entrada a un almacén: no toca la tienda.
+                    9 => {
+                        let cantidad = rng.elegir(&[1.0, 2.0, 5.0]);
+                        let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                        movimiento(conn, "stock_entry", id, cantidad, Some("{\"destino\":\"almacen\",\"warehouse_id\":1}"), &hora);
+                    }
+                    // Transferencia de salida de tienda a un punto de venta
+                    // (cadena): descuenta tienda y NO es una entrada.
+                    _ => {
+                        if stock >= 1.0 {
+                            let cantidad = rng.decimal(0.5, stock - 0.5, 2);
+                            let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+                            conn.execute(
+                                "UPDATE store_inventory SET cantidad = cantidad - ?1 WHERE product_id = ?2",
+                                rusqlite::params![cantidad, id],
+                            )
+                            .unwrap();
+                            stock -= cantidad;
+                            movimiento(conn, "transfer_negocio", id, cantidad, Some("{\"destino\":\"negocio\"}"), &hora);
+                        }
+                    }
+                }
+            }
+
+            // El escenario debe ser coherente consigo mismo.
+            let en_tabla: f64 = conn
+                .query_row(
+                    "SELECT cantidad FROM store_inventory WHERE product_id = ?1",
+                    rusqlite::params![id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_cerca(en_tabla, stock, "stock del escenario");
+        }
+
+        // Producto borde: garantiza el caso `max(inicial − vendidas, 0)` de
+        // las fechas pasadas sin snapshot del día siguiente (entra stock, se
+        // vende más que el inicial y el restante debe quedar en 0, no negativo).
+        let borde_id = {
+            let creado = format!("{} 07:00:00", fecha);
+            conn.execute(
+                "INSERT INTO products (nombre, descripcion, categoria, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+                 VALUES ('Borde Piso 00', '', '', 5, 0, 'Unidades', 1, ?1, ?1)",
+                rusqlite::params![creado],
+            )
+            .unwrap();
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at)
+                 VALUES (?1, 0.5, 0, 8, 'Unidades', ?2)",
+                rusqlite::params![id, creado],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO stock_snapshots (fecha, product_id, cantidad, created_at) VALUES (?1, ?2, 0.5, ?3)",
+                rusqlite::params![fecha, id, creado],
+            )
+            .unwrap();
+            let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+            conn.execute(
+                "UPDATE store_inventory SET cantidad = cantidad + 3 WHERE product_id = ?1",
+                rusqlite::params![id],
+            )
+            .unwrap();
+            movimiento(conn, "transfer", id, 3.0, None, &hora);
+            let hora = hora_del_dia(fecha, &mut minuto, &mut rng);
+            registrar_venta(conn, id, 2.5, 8.0, "completada", "Ana", "", &hora);
+            id
+        };
+
+        // Snapshot de otra fecha: no debe filtrarse en la consulta.
+        let otra_fecha = NaiveDate::parse_from_str(fecha, "%Y-%m-%d")
+            .unwrap()
+            .pred_opt()
+            .unwrap()
+            .format("%Y-%m-%d")
+            .to_string();
+        conn.execute(
+            "INSERT INTO stock_snapshots (fecha, product_id, cantidad, created_at)
+             SELECT ?1, id, 999, ?2 FROM products LIMIT 1",
+            rusqlite::params![otra_fecha, format!("{} 07:00:00", otra_fecha)],
+        )
+        .unwrap();
+
+        // Snapshot del día siguiente (stock al final del día consultado) para
+        // una parte de los productos.
+        if con_snapshot_manana {
+            let manana = NaiveDate::parse_from_str(fecha, "%Y-%m-%d")
+                .unwrap()
+                .succ_opt()
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string();
+            let mut ids = Vec::new();
+            {
+                let mut stmt = conn.prepare("SELECT id FROM products ORDER BY id").unwrap();
+                for fila in stmt.query_map([], |row| row.get::<_, i64>(0)).unwrap() {
+                    ids.push(fila.unwrap());
+                }
+            }
+            for id in ids {
+                // El producto borde debe quedar sin snapshot del día
+                // siguiente para ejercitar el piso en 0.
+                if id == borde_id {
+                    continue;
+                }
+                if rng.chance(50) {
+                    let cantidad: f64 = conn
+                        .query_row(
+                            "SELECT COALESCE(cantidad, 0) FROM store_inventory WHERE product_id = ?1",
+                            rusqlite::params![id],
+                            |row| row.get(0),
+                        )
+                        .unwrap_or(0.0);
+                    conn.execute(
+                        "INSERT INTO stock_snapshots (fecha, product_id, cantidad, created_at) VALUES (?1, ?2, ?3, ?4)",
+                        rusqlite::params![manana, id, cantidad, format!("{} 07:00:00", manana)],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+
+    fn mapa_por_producto(
+        conn: &rusqlite::Connection,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> HashMap<i64, f64> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let filas = stmt
+            .query_map(params, |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?)))
+            .unwrap();
+        filas.map(|fila| fila.unwrap()).collect()
+    }
+
+    fn valor(mapa: &HashMap<i64, f64>, id: i64) -> f64 {
+        mapa.get(&id).copied().unwrap_or(0.0)
+    }
+
+    fn assert_cerca(actual: f64, esperado: f64, contexto: &str) {
+        assert!(
+            (actual - esperado).abs() <= 1e-6,
+            "{contexto}: se obtuvo {actual} pero se esperaba {esperado}"
+        );
+    }
+
+    /// Verifica que el escenario aleatorio haya cubierto las ramas que los
+    /// tests dicen comparar (snapshot sí/no, ventas, fiados, entradas,
+    /// traslados, ajustes y transferencias): un escenario que no las toca
+    /// pasaría los invariantes sin probar nada.
+    fn assert_escenario_discriminatorio(
+        conn: &rusqlite::Connection,
+        fecha: &str,
+        con_manana: bool,
+    ) {
+        let filas = existencias_dia_conn(conn, fecha, None).unwrap();
+        assert!(filas.iter().any(|f| f.es_estimado), "ningún producto sin snapshot");
+        assert!(filas.iter().any(|f| !f.es_estimado), "ningún producto con snapshot");
+        assert!(filas.iter().any(|f| f.vendidas > 0.0), "ninguna venta");
+        assert!(filas.iter().any(|f| f.por_cobrar > 0.0), "ningún fiado");
+        assert!(filas.iter().any(|f| f.importe > 0.0), "ningún importe");
+        assert!(filas.iter().any(|f| f.entradas > 0.0), "ninguna entrada");
+        assert!(filas.iter().any(|f| f.traslados > 0.0), "ningún traslado");
+        let contar = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> i64 {
+            conn.query_row(sql, params, |row| row.get(0)).unwrap()
+        };
+        assert!(
+            contar(
+                "SELECT COUNT(*) FROM movements WHERE tipo = 'stock_adjust' AND DATE(created_at) = ?1",
+                &[&fecha],
+            ) > 0,
+            "ningún ajuste"
+        );
+        assert!(
+            contar(
+                "SELECT COUNT(*) FROM movements WHERE tipo = 'transfer' AND DATE(created_at) = ?1",
+                &[&fecha],
+            ) > 0,
+            "ninguna transferencia"
+        );
+        assert!(
+            contar(
+                "SELECT COUNT(*) FROM movements WHERE tipo = 'transfer_negocio' AND DATE(created_at) = ?1",
+                &[&fecha],
+            ) > 0,
+            "ninguna transferencia de salida"
+        );
+        if con_manana {
+            let manana = NaiveDate::parse_from_str(fecha, "%Y-%m-%d")
+                .unwrap()
+                .succ_opt()
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string();
+            let con: i64 = contar(
+                "SELECT COUNT(*) FROM stock_snapshots WHERE fecha = ?1",
+                &[&manana],
+            );
+            assert!(con > 0, "ningún snapshot del día siguiente");
+            assert!(
+                filas.iter().any(|f| f.restantes == 0.0)
+                    || contar(
+                        "SELECT COUNT(*) FROM stock_snapshots WHERE fecha = ?1",
+                        &[&manana],
+                    ) < filas.len() as i64,
+                "faltan casos sin snapshot del día siguiente"
+            );
+        }
+    }
+
+    /// Compara cada campo de `existencias_dia_conn` contra SQL directo sobre
+    /// las tablas y verifica la identidad de la fila:
+    /// `inicial + entradas − traslados − vendidas_todas + ajustes = restantes`,
+    /// salvo la desviación documentada de las transferencias cuando el
+    /// inicial es estimado (no se revierten).
+    fn verificar_escenario(conn: &rusqlite::Connection, fecha: &str, dependiente: Option<&str>) {
+        let hoy = Local::now().format("%Y-%m-%d").to_string();
+        let desde = format!("{} 00:00:00", fecha);
+        let hasta = format!("{} 23:59:59", fecha);
+        let filtro = dependiente.map(|d| d.trim()).filter(|d| !d.is_empty());
+
+        let filas = existencias_dia_conn(conn, fecha, dependiente).unwrap();
+        let mut vistos = HashSet::new();
+        for fila in &filas {
+            assert!(vistos.insert(fila.product_id), "producto repetido {}", fila.product_id);
+        }
+
+        let ventas_todas = mapa_por_producto(
+            conn,
+            "SELECT si.product_id, COALESCE(SUM(si.cantidad), 0)
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE DATE(s.created_at) = ?1
+               AND COALESCE(s.estado, 'completada') IN ('completada', 'pendiente')
+             GROUP BY si.product_id",
+            rusqlite::params![fecha],
+        );
+        let ventas_filtradas = mapa_por_producto(
+            conn,
+            "SELECT si.product_id, COALESCE(SUM(si.cantidad), 0)
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE DATE(s.created_at) = ?1
+               AND COALESCE(s.estado, 'completada') IN ('completada', 'pendiente')
+               AND (?2 IS NULL OR COALESCE(s.dependiente, '') = ?2)
+             GROUP BY si.product_id",
+            rusqlite::params![fecha, filtro],
+        );
+        let recaudado = mapa_por_producto(
+            conn,
+            "SELECT si.product_id, COALESCE(SUM(si.subtotal), 0)
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE DATE(s.created_at) = ?1 AND COALESCE(s.estado, 'completada') = 'completada'
+               AND (?2 IS NULL OR COALESCE(s.dependiente, '') = ?2)
+             GROUP BY si.product_id",
+            rusqlite::params![fecha, filtro],
+        );
+        let por_cobrar = mapa_por_producto(
+            conn,
+            "SELECT si.product_id, COALESCE(SUM(si.subtotal), 0)
+             FROM sale_items si JOIN sales s ON s.id = si.sale_id
+             WHERE DATE(s.created_at) = ?1 AND COALESCE(s.estado, 'completada') = 'pendiente'
+               AND (?2 IS NULL OR COALESCE(s.dependiente, '') = ?2)
+             GROUP BY si.product_id",
+            rusqlite::params![fecha, filtro],
+        );
+        let entradas = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM movements
+             WHERE created_at >= ?1 AND created_at <= ?2 AND product_id IS NOT NULL
+               AND ((tipo = 'stock_entry' AND COALESCE(data, '') LIKE '%\"destino\":\"tienda\"%')
+                    OR tipo = 'transfer')
+             GROUP BY product_id",
+            rusqlite::params![desde, hasta],
+        );
+        let traslados = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM waste
+             WHERE created_at >= ?1 AND created_at <= ?2 AND tipo_origen = 'tienda'
+             GROUP BY product_id",
+            rusqlite::params![desde, hasta],
+        );
+        let ajustes = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM movements
+             WHERE created_at >= ?1 AND created_at <= ?2 AND tipo = 'stock_adjust' AND product_id IS NOT NULL
+             GROUP BY product_id",
+            rusqlite::params![desde, hasta],
+        );
+        let transferencias = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM movements
+             WHERE created_at >= ?1 AND created_at <= ?2 AND tipo = 'transfer' AND product_id IS NOT NULL
+             GROUP BY product_id",
+            rusqlite::params![desde, hasta],
+        );
+        let salidas = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM movements
+             WHERE created_at >= ?1 AND created_at <= ?2 AND tipo = 'transfer_negocio' AND product_id IS NOT NULL
+             GROUP BY product_id",
+            rusqlite::params![desde, hasta],
+        );
+        let entradas_hist = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM movements
+             WHERE DATE(created_at) >= ?1 AND tipo = 'stock_entry'
+               AND COALESCE(data, '') LIKE '%\"destino\":\"tienda\"%'
+             GROUP BY product_id",
+            rusqlite::params![fecha],
+        );
+        let mermas_hist = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM waste
+             WHERE DATE(created_at) >= ?1 AND tipo_origen = 'tienda' GROUP BY product_id",
+            rusqlite::params![fecha],
+        );
+        let ajustes_hist = mapa_por_producto(
+            conn,
+            "SELECT product_id, COALESCE(SUM(cantidad), 0) FROM movements
+             WHERE DATE(created_at) >= ?1 AND tipo = 'stock_adjust' AND product_id IS NOT NULL
+             GROUP BY product_id",
+            rusqlite::params![fecha],
+        );
+        let stock_actual =
+            mapa_por_producto(conn, "SELECT product_id, cantidad FROM store_inventory", rusqlite::params![]);
+        let snaps = mapa_por_producto(
+            conn,
+            "SELECT product_id, cantidad FROM stock_snapshots WHERE fecha = ?1",
+            rusqlite::params![fecha],
+        );
+        let mananas = mapa_por_producto(
+            conn,
+            "SELECT product_id, cantidad FROM stock_snapshots WHERE fecha = date(?1, '+1 day')",
+            rusqlite::params![fecha],
+        );
+        let precios = mapa_por_producto(
+            conn,
+            "SELECT p.id, COALESCE(si.precio_venta, p.precio_unitario)
+             FROM products p LEFT JOIN store_inventory si ON si.product_id = p.id",
+            rusqlite::params![],
+        );
+
+        // Conjunto esperado: activos + los que tuvieron ventas ese día.
+        let mut esperados: HashSet<i64> = HashSet::new();
+        {
+            let mut stmt = conn.prepare("SELECT id FROM products WHERE activo = 1").unwrap();
+            for id in stmt.query_map([], |row| row.get::<_, i64>(0)).unwrap() {
+                esperados.insert(id.unwrap());
+            }
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT si.product_id FROM sale_items si JOIN sales s ON s.id = si.sale_id
+                     WHERE DATE(s.created_at) = ?1
+                       AND COALESCE(s.estado, 'completada') IN ('completada', 'pendiente')",
+                )
+                .unwrap();
+            for id in stmt.query_map(rusqlite::params![fecha], |row| row.get::<_, i64>(0)).unwrap() {
+                esperados.insert(id.unwrap());
+            }
+        }
+        assert_eq!(
+            esperados, vistos,
+            "conjunto de productos devuelto para {fecha} (dependiente {dependiente:?})"
+        );
+
+        let mut piso_en_cero = 0usize;
+        for fila in &filas {
+            let id = fila.product_id;
+            let nombre: String = conn
+                .query_row(
+                    "SELECT nombre FROM products WHERE id = ?1",
+                    rusqlite::params![id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(fila.nombre, nombre, "nombre de #{id}");
+
+            let vendidas_esperadas = if filtro.is_some() {
+                valor(&ventas_filtradas, id)
+            } else {
+                valor(&ventas_todas, id)
+            };
+            let ventas_dia = valor(&ventas_todas, id);
+            assert_cerca(fila.vendidas, r2(vendidas_esperadas), &format!("vendidas de '{nombre}'"));
+            assert_cerca(fila.importe, r2(valor(&recaudado, id)), &format!("importe de '{nombre}'"));
+            assert_cerca(fila.por_cobrar, r2(valor(&por_cobrar, id)), &format!("por cobrar de '{nombre}'"));
+            assert_cerca(fila.entradas, r2(valor(&entradas, id)), &format!("entradas de '{nombre}'"));
+            assert_cerca(fila.traslados, r2(valor(&traslados, id)), &format!("traslados de '{nombre}'"));
+            assert_cerca(fila.precio_venta, r2(valor(&precios, id)), &format!("precio venta de '{nombre}'"));
+
+            let snap = snaps.get(&id).copied();
+            let manana = mananas.get(&id).copied();
+            let stock = valor(&stock_actual, id);
+
+            let inicial_esperada = match snap {
+                Some(cantidad) => r2(cantidad),
+                None => r2(
+                    stock + ventas_dia + valor(&mermas_hist, id)
+                        - valor(&entradas_hist, id)
+                        - valor(&ajustes_hist, id),
+                ),
+            };
+            assert_cerca(fila.inicial, inicial_esperada, &format!("inicial de '{nombre}'"));
+            assert_eq!(fila.es_estimado, snap.is_none(), "es_estimado de '{nombre}'");
+
+            let restantes_esperados = if fecha == hoy {
+                r2(stock)
+            } else if let Some(manana) = manana {
+                r2(manana)
+            } else {
+                // Fórmula documentada para fechas pasadas sin snapshot del
+                // día siguiente, con el piso en 0.
+                if inicial_esperada - ventas_dia < 0.0 {
+                    piso_en_cero += 1;
+                }
+                r2((inicial_esperada - ventas_dia).max(0.0))
+            };
+            assert_cerca(fila.restantes, restantes_esperados, &format!("restantes de '{nombre}'"));
+            assert!(fila.restantes >= 0.0, "restantes negativos de '{nombre}': {}", fila.restantes);
+
+            // Identidad de la fila. Solo aplica cuando `restantes` es el
+            // stock real (hoy o snapshot del día siguiente):
+            //   inicial + entradas − traslados − vendidas + ajustes − salidas
+            // Salidas = transferencias de tienda a un punto de venta
+            // (`transfer_negocio`). Si el inicial es estimado, la desviación
+            // esperada es entradas − salidas: el estimado no revierte ninguna
+            // transferencia (limitación documentada).
+            if fecha == hoy || manana.is_some() {
+                let desviacion = if snap.is_some() {
+                    0.0
+                } else {
+                    valor(&transferencias, id) - valor(&salidas, id)
+                };
+                let izquierda = r2(
+                    fila.inicial + fila.entradas - fila.traslados - ventas_dia
+                        + valor(&ajustes, id) - valor(&salidas, id),
+                );
+                let derecha = r2(fila.restantes + desviacion);
+                assert_cerca(
+                    izquierda,
+                    derecha,
+                    &format!("identidad inicial+entradas-traslados-vendidas+ajustes-salidas de '{nombre}'"),
+                );
+            }
+        }
+
+        if fecha != hoy {
+            assert!(piso_en_cero > 0, "el escenario no ejercitó el piso en 0 de restantes");
+        }
+    }
+
+    /// Escenario pseudoaleatorio determinista (semilla fija) para HOY:
+    /// compara cada campo de `existencias_dia_conn` con SQL directo, la
+    /// identidad de la fila y el filtro de dependiente.
+    #[test]
+    fn existencias_dia_aleatorio_hoy_cuadra_con_las_tablas() {
+        let (db, dir) = db_temp("existencias_azar_hoy");
+        let conn = db.conn.lock().unwrap();
+        let hoy = Local::now().format("%Y-%m-%d").to_string();
+
+        sembrar_escenario(&conn, &hoy, 0x5EED_CAFE_F00D_1234, false);
+
+        assert_escenario_discriminatorio(&conn, &hoy, false);
+        verificar_escenario(&conn, &hoy, None);
+        verificar_escenario(&conn, &hoy, Some("Ana"));
+        // El filtro solo quita ventas/dinero, no el stock del negocio.
+        let filtradas = existencias_dia_conn(&conn, &hoy, Some("Ana")).unwrap();
+        assert!(filtradas.iter().any(|f| f.vendidas > 0.0), "el filtro no dejó ventas");
+        assert!(filtradas.iter().any(|f| f.vendidas == 0.0), "el filtro no discriminó");
+        let filas = existencias_dia_conn(&conn, &hoy, Some("Nadie")).unwrap();
+        assert!(filas
+            .iter()
+            .all(|f| f.vendidas == 0.0 && f.importe == 0.0 && f.por_cobrar == 0.0));
+
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// El mismo escenario aleatorio para AYER: inicial por snapshot o
+    /// estimado, restantes por snapshot del día siguiente o `inicial −
+    /// vendidas` (documentado), e identidad solo donde hay snapshot del día
+    /// siguiente.
+    #[test]
+    fn existencias_dia_aleatorio_fecha_pasada_cuadra_con_las_tablas() {
+        let (db, dir) = db_temp("existencias_azar_pasado");
+        let conn = db.conn.lock().unwrap();
+        let ayer = NaiveDate::parse_from_str(&Local::now().format("%Y-%m-%d").to_string(), "%Y-%m-%d")
+            .unwrap()
+            .pred_opt()
+            .unwrap()
+            .format("%Y-%m-%d")
+            .to_string();
+
+        sembrar_escenario(&conn, &ayer, 0xC0FF_EE00_1234_5678, true);
+
+        assert_escenario_discriminatorio(&conn, &ayer, true);
+        verificar_escenario(&conn, &ayer, None);
+        verificar_escenario(&conn, &ayer, Some("Luis"));
+        let filtradas = existencias_dia_conn(&conn, &ayer, Some("Luis")).unwrap();
+        assert!(filtradas.iter().any(|f| f.vendidas > 0.0), "el filtro no dejó ventas");
 
         drop(conn);
         std::fs::remove_dir_all(&dir).ok();

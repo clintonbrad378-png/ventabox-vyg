@@ -24,6 +24,7 @@ import Negocios from "./pages/Negocios";
 import NegocioDetalle from "./pages/NegocioDetalle";
 import Empleados from "./pages/Empleados";
 import Distribuidores from "./pages/Distribuidores";
+import MediosBasicos from "./pages/MediosBasicos";
 import MiCaja from "./pages/MiCaja";
 import ActivacionLicencia from "./pages/ActivacionLicencia";
 import { Button, Input, Badge } from "./components/ui";
@@ -59,6 +60,7 @@ const RUTAS = [
   { path: "/configuracion", seccion: "configuracion", element: <Configuracion /> },
   { path: "/empleados", seccion: "empleados", element: <Empleados /> },
   { path: "/distribuidores", seccion: "distribuidores", element: <Distribuidores /> },
+  { path: "/medios-basicos", seccion: "medios-basicos", element: <MediosBasicos /> },
 ];
 
 function UserGate() {

@@ -3,16 +3,16 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   Warehouse, Plus, Trash2, RefreshCw, Search, Store,
   Truck, PackagePlus, Send, Check, Pencil, Printer,
-  Download, List, X, Lock,
+  Download, List, X, Lock, FileSpreadsheet, CalendarDays,
 } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { fmt2, parseNum, a2 } from "../utils/numbers";
-import { Button, Input, Select, Textarea, Modal, Badge, SectionCard } from "../components/ui";
+import { Button, Input, Select, Textarea, Modal, Badge, SectionCard, CollapsibleSection } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
-
-const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
+import UnidadMedidaSelect from "../components/UnidadMedidaSelect";
 
 export default function Almacenes() {
   const { success, error } = useToast();
@@ -23,6 +23,9 @@ export default function Almacenes() {
   const [selectedId, setSelectedId] = useState(null);
   const [inventario, setInventario] = useState([]);
   const [loadingInv, setLoadingInv] = useState(false);
+  const [resumen, setResumen] = useState([]);
+  const [cargandoResumen, setCargandoResumen] = useState(false);
+  const [errorResumen, setErrorResumen] = useState(null);
   const [busqueda, setBusqueda] = useState("");
   const [filtroCat, setFiltroCat] = useState("");
   const [soloConStock, setSoloConStock] = useState(() => {
@@ -59,7 +62,7 @@ export default function Almacenes() {
   // Imprimir / PDF
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportando, setExportando] = useState(null); // "pdf" | "excel" | null
 
   // Distribuir (a tienda principal o a un punto de venta)
   const [showDistribuir, setShowDistribuir] = useState(null); // item de inventario
@@ -69,6 +72,7 @@ export default function Almacenes() {
   const [distribuyendo, setDistribuyendo] = useState(false);
 
   const almacenSel = almacenes.find((a) => a.id === selectedId && !a.bloqueado) || null;
+  const almacenSelId = almacenSel ? almacenSel.id : null;
 
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -118,8 +122,30 @@ export default function Almacenes() {
     }
   }, [selectedId, error]);
 
+  // Resumen del día del almacén seleccionado. El comando valida que el
+  // almacén sea operable, por eso solo se llama si almacenSel existe.
+  const cargarResumen = useCallback(async () => {
+    if (!almacenSelId) {
+      setResumen([]);
+      setErrorResumen(null);
+      return;
+    }
+    setCargandoResumen(true);
+    setErrorResumen(null);
+    try {
+      const data = await invoke("resumen_diario_almacen", { warehouseId: almacenSelId });
+      setResumen(data || []);
+    } catch (e) {
+      setResumen([]);
+      setErrorResumen(String(e));
+    } finally {
+      setCargandoResumen(false);
+    }
+  }, [almacenSelId]);
+
   useEffect(() => { cargar(); }, [cargar]);
   useEffect(() => { cargarInventario(); }, [cargarInventario]);
+  useEffect(() => { cargarResumen(); }, [cargarResumen]);
 
   useEffect(() => {
     function handleClickOutside(e) {
@@ -233,6 +259,7 @@ export default function Almacenes() {
       success(msg);
       setShowEntrar(false);
       cargarInventario();
+      cargarResumen();
     } catch (e) {
       error(String(e));
     }
@@ -310,6 +337,7 @@ export default function Almacenes() {
       }
       setShowProdModal(false);
       cargarInventario();
+      cargarResumen();
     } catch (e) {
       error(String(e));
     }
@@ -367,6 +395,7 @@ export default function Almacenes() {
       success(msg);
       setShowDistribuir(null);
       cargarInventario();
+      cargarResumen();
     } catch (e) {
       error(String(e));
     } finally {
@@ -380,6 +409,7 @@ export default function Almacenes() {
       await invoke("eliminar_producto_de_almacen", { productId, warehouseId: selectedId });
       success(t("Producto eliminado del almacén"));
       cargarInventario();
+      cargarResumen();
     } catch (e) {
       error(String(e));
     }
@@ -391,6 +421,7 @@ export default function Almacenes() {
       const count = await invoke("descontinuar_sin_stock_almacen", { warehouseId: selectedId });
       success(count > 0 ? t("{count} producto(s) eliminado(s)", { count }) : t("No hay productos sin stock"));
       cargarInventario();
+      cargarResumen();
     } catch (e) {
       error(String(e));
     }
@@ -406,42 +437,46 @@ export default function Almacenes() {
     }, 100);
   };
 
-  async function handleExportPdf() {
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadExport() {
+    return {
+      title: `${t("Almacén")}: ${almacenSel?.nombre || ""}`,
+      subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
+      columns: [
+        { header: t("Nombre"), align: "left", width: 0.3 },
+        { header: t("Categoría"), align: "left", width: 0.15 },
+        { header: t("Stock"), align: "right", width: 0.15 },
+        { header: t("Stock Mín"), align: "right", width: 0.12 },
+        { header: t("P. Costo"), align: "right", width: 0.28 },
+      ],
+      rows: filtrado.map((p) => [
+        p.nombre,
+        p.categoria || "—",
+        `${fmt2(p.cantidad)} ${p.unidad_medida}`,
+        `${fmt2(p.stock_minimo || 0)}`,
+        `$${Number(p.precio_unitario).toFixed(2)}`,
+      ]),
+      footer: [
+        t("Totales"),
+        "",
+        filtrado.reduce((s, p) => s + p.cantidad, 0).toFixed(2),
+        "",
+        `$${filtrado.reduce((s, p) => s + p.precio_unitario * p.cantidad, 0).toFixed(2)}`,
+      ],
+    };
+  }
+
+  async function handleExport(formato) {
+    if (exportando) return;
+    setExportando(formato);
     try {
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: `${t("Almacén")}: ${almacenSel?.nombre || ""}`,
-          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
-          columns: [
-            { header: t("Nombre"), align: "left", width: 0.3 },
-            { header: t("Categoría"), align: "left", width: 0.15 },
-            { header: t("Stock"), align: "right", width: 0.15 },
-            { header: t("Stock Mín"), align: "right", width: 0.12 },
-            { header: t("P. Costo"), align: "right", width: 0.28 },
-          ],
-          rows: filtrado.map((p) => [
-            p.nombre,
-            p.categoria || "—",
-            `${fmt2(p.cantidad)} ${p.unidad_medida}`,
-            `${fmt2(p.stock_minimo || 0)}`,
-            `$${Number(p.precio_unitario).toFixed(2)}`,
-          ]),
-          footer: [
-            t("Totales"),
-            "",
-            filtrado.reduce((s, p) => s + p.cantidad, 0).toFixed(2),
-            "",
-            `$${filtrado.reduce((s, p) => s + p.precio_unitario * p.cantidad, 0).toFixed(2)}`,
-          ],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadExport());
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportando(null);
     }
   }
 
@@ -465,7 +500,7 @@ export default function Almacenes() {
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
-          <Button variant="outline" icon={RefreshCw} onClick={() => { cargar(); cargarInventario(); }} disabled={loading}>
+          <Button variant="outline" icon={RefreshCw} onClick={() => { cargar(); cargarInventario(); cargarResumen(); }} disabled={loading}>
             {t("Actualizar")}
           </Button>
           <Button
@@ -625,6 +660,77 @@ export default function Almacenes() {
           </div>
 
           <SectionCard className="flex flex-col flex-1 min-h-0" contentClassName="flex-1 min-h-0 flex flex-col p-6">
+            <CollapsibleSection
+              title={t("Resumen del día")}
+              icon={CalendarDays}
+              defaultOpen={true}
+              storageKey="vb_almacen_resumen_dia"
+              className="shrink-0 mb-4"
+              contentClassName="p-4"
+              badge={resumen.length > 0 ? <Badge variant="secondary" size="sm">{resumen.length}</Badge> : null}
+            >
+              {cargandoResumen ? (
+                <p className="text-sm text-surface-500">{t("Cargando...")}</p>
+              ) : errorResumen ? (
+                <div className="flex items-center justify-between gap-3 flex-wrap rounded-xl border border-danger-500/30 bg-danger-500/5 px-4 py-3">
+                  <p className="text-sm text-danger-400">{t("No se pudo cargar el resumen: {error}", { error: errorResumen })}</p>
+                  <Button size="sm" variant="outline" icon={RefreshCw} onClick={cargarResumen}>{t("Reintentar")}</Button>
+                </div>
+              ) : resumen.length === 0 ? (
+                <p className="text-sm text-surface-500">{t("Sin existencias registradas en este almacén.")}</p>
+              ) : (
+                <>
+                  <div className="max-h-64 overflow-y-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <Th>{t("Producto")}</Th>
+                          <Th>{t("Unidad")}</Th>
+                          <Th className="text-right">{t("P. Costo")}</Th>
+                          <Th className="text-right">{t("Inicio del día")}</Th>
+                          <Th className="text-right">{t("Entradas")}</Th>
+                          <Th className="text-right" title={t("Merma: pérdidas o ajustes de inventario descontados del almacén (no son traslados entre almacenes)")}>{t("Merma")}</Th>
+                          <Th className="text-right">{t("Salidas")}</Th>
+                          <Th className="text-right">{t("Final")}</Th>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {resumen.map((r) => (
+                          <TableRow key={r.product_id}>
+                            <Td className="font-medium text-surface-100">{r.nombre}</Td>
+                            <Td className="text-surface-400 whitespace-nowrap">{r.unidad_medida || "—"}</Td>
+                            <Td className="text-right font-mono text-primary-500">${fmt2(r.precio_costo)}</Td>
+                            <Td
+                              className={`text-right font-mono ${r.es_estimado ? "text-warning-400" : "text-surface-300"}`}
+                              title={r.es_estimado ? t("Estimado") : undefined}
+                            >
+                              {r.es_estimado ? "≈ " : ""}{fmt2(r.inicial)}
+                            </Td>
+                            <Td className="text-right font-mono text-surface-200">{fmt2(r.entradas)}</Td>
+                            <Td className="text-right font-mono text-surface-300" title={t("Merma: pérdidas o ajustes de inventario descontados del almacén (no son traslados entre almacenes)")}>{fmt2(r.traslados)}</Td>
+                            <Td
+                              className="text-right font-mono text-surface-300"
+                              title={t("Salidas: {tienda} a la tienda principal + {negocio} a puntos de venta", {
+                                tienda: fmt2(r.salidas_tienda),
+                                negocio: fmt2(r.salidas_negocio),
+                              })}
+                            >
+                              {fmt2((r.salidas_tienda || 0) + (r.salidas_negocio || 0))}
+                            </Td>
+                            <Td className="text-right font-mono font-semibold text-surface-100">{fmt2(r.final)}</Td>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                  {resumen.some((r) => r.es_estimado) && (
+                    <p className="text-xs text-warning-400/90 mt-3">
+                      {t("«≈» = inicio estimado: hubo movimientos del día que no se pudieron atribuir con exactitud.")}
+                    </p>
+                  )}
+                </>
+              )}
+            </CollapsibleSection>
             {loadingInv ? (
               <div className="overflow-x-auto">
                 <Table>
@@ -944,11 +1050,9 @@ export default function Almacenes() {
             onChange={(e) => setFormProd({ ...formProd, stock_minimo: e.target.value })}
             placeholder={t("0 = sin alerta")}
           />
-          <Select
-            label={t("Unidad de Medida")}
+          <UnidadMedidaSelect
             value={formProd.unidad_medida}
-            onChange={(e) => setFormProd({ ...formProd, unidad_medida: e.target.value })}
-            options={unidades.map((u) => ({ value: u, label: u }))}
+            onChange={(u) => setFormProd({ ...formProd, unidad_medida: u })}
             className="col-span-2"
           />
         </div>
@@ -1002,8 +1106,11 @@ export default function Almacenes() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExport("pdf")} isLoading={exportando === "pdf"} disabled={exportando !== null}>
+            {exportando === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExport("excel")} isLoading={exportando === "excel"} disabled={exportando !== null}>
+            {exportando === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}

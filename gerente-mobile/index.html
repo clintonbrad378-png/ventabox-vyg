@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="es" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- App-like en móvil/tablet: sin zoom por pellizco, con soporte de
+         recortes (notch) vía viewport-fit=cover. En escritorio no afecta. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#020617" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>VentaBox Gerente</title>
+    <!-- Polyfills mínimos para WebView antiguos (Android 9, Lenovo TB-X505F).
+         Script clásico: se ejecuta siempre antes que el módulo. Solo ES5
+         (function/var), idempotente y limitado a las APIs que el bundle usa
+         de verdad (verificado con grep sobre dist/assets/*.js). -->
+    <script>
+      (function () {
+        "use strict";
+
+        // Object.hasOwn (Chrome < 93).
+        if (!Object.hasOwn) {
+          Object.hasOwn = function (obj, prop) {
+            return Object.prototype.hasOwnProperty.call(obj, prop);
+          };
+        }
+
+        // queueMicrotask (Chrome < 71). El bundle lo usa en un scheduler
+        // sin guarda de typeof.
+        if (typeof window.queueMicrotask !== "function") {
+          window.queueMicrotask = function (callback) {
+            if (typeof Promise === "function") {
+              Promise.resolve().then(callback);
+            } else {
+              setTimeout(callback, 0);
+            }
+          };
+        }
+      })();
+    </script>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <noscript>
+      <p style="padding: 16px; font-family: sans-serif; color: #fca5a5; background: #020617">
+        VentaBox Gerente necesita JavaScript para funcionar. Actívalo en el navegador o instala de
+        nuevo la aplicación.
+      </p>
+    </noscript>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

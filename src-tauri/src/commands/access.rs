@@ -14,7 +14,7 @@ use crate::database::Database;
 
 /// Catálogo de secciones del sistema. Debe mantenerse sincronizado con
 /// `src/utils/permisos.js` del frontend.
-pub const TODAS_LAS_SECCIONES: [&str; 20] = [
+pub const TODAS_LAS_SECCIONES: [&str; 21] = [
     "dashboard",
     "ventas",
     "ventas-credito",
@@ -35,6 +35,7 @@ pub const TODAS_LAS_SECCIONES: [&str; 20] = [
     "empleados",
     "distribuidores",
     "mi-caja",
+    "medios-basicos",
 ];
 
 fn ahora() -> String {

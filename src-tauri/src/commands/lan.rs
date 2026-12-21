@@ -1015,6 +1015,56 @@ fn atender(app: AppHandle, stream: TcpStream, pin: &str) {
                 responder(&stream, 200, &catalogo);
                 Ok(())
             }
+            // Estado completo para el mini app del gerente (solo lectura):
+            // configuración, caja, clientes, créditos y ventas del día.
+            ("POST", "/api/estado") => {
+                let clave = registrar_visita(
+                    &app,
+                    peticion.device.as_deref(),
+                    peticion.nombre.as_deref(),
+                    peer_ip.clone(),
+                )?;
+                let (negocio_id, info) = {
+                    let db = app.state::<Database>();
+                    let conn = db.conn.lock().map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
+                    resolver_punto_operativo(&conn, clave.as_deref().unwrap_or(""))
+                };
+                if info.bloqueado() {
+                    return Err(ErrorLan::codificado(
+                        info.codigo().unwrap_or(crate::plan::CODIGO_WIFI_BLOQUEADO),
+                        info.mensaje().unwrap_or_else(|| "Punto bloqueado".to_string()),
+                    ));
+                }
+                let estado = construir_estado(&app, negocio_id).map_err(ErrorLan::Mensaje)?;
+                responder(&stream, 200, &estado);
+                Ok(())
+            }
+            // Operaciones creadas offline en el móvil (abonos, caja, clientes).
+            // Cada op es idempotente e independiente: una fallida no aborta el lote.
+            ("POST", "/api/ops") => {
+                let lote: LoteOps = serde_json::from_slice(&peticion.body)
+                    .map_err(|e| ErrorLan::Mensaje(format!("JSON inválido: {}", e)))?;
+                let id_lote = lote.dispositivo_id.clone().unwrap_or_default();
+                let nombre_lote = lote.dispositivo.clone().unwrap_or_default();
+                let clave = registrar_visita(
+                    &app,
+                    Some(id_lote.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or(peticion.device.as_deref()),
+                    Some(nombre_lote.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or(peticion.nombre.as_deref()),
+                    peer_ip.clone(),
+                )?;
+                let resultados =
+                    procesar_lote_ops(&app, &lote, clave.as_deref(), peticion.device.as_deref());
+                responder(
+                    &stream,
+                    200,
+                    &json!({ "ok": true, "resultados": resultados }),
+                );
+                Ok(())
+            }
             _ => {
                 responder(
                     &stream,
@@ -1960,6 +2010,571 @@ fn construir_catalogo_db(conn: &rusqlite::Connection, negocio_id: i64) -> Result
         "config": { "limite_transferencia": limite_transferencia },
         "productos": productos,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// v2: estado completo (lectura) y operaciones (escritura) del móvil
+//
+// El mini app del gerente consulta `POST /api/estado` para pintar caja,
+// clientes, créditos y ventas del día, y envía `POST /api/ops` con abonos,
+// movimientos de caja y clientes creados offline. Las ops son idempotentes por
+// `wifi_ops(origen, op_id)`: un reintento no vuelve a aplicar el cambio.
+// ---------------------------------------------------------------------------
+
+const CODIGO_CREDITO_NO_ENCONTRADO: &str = "CREDITO_NO_ENCONTRADO";
+const CODIGO_OP_INVALIDA: &str = "OP_INVALIDA";
+const CODIGO_OP_DESCONOCIDA: &str = "OP_DESCONOCIDA";
+const CODIGO_DATOS_INVALIDOS: &str = "DATOS_INVALIDOS";
+
+/// Fotografía que responde `POST /api/estado`: configuración, caja, clientes,
+/// créditos pendientes y ventas del día. Se apoya en las mismas funciones de
+/// comando que usa el escritorio para no duplicar reglas de negocio.
+fn construir_estado(app: &AppHandle, negocio_id: i64) -> Result<Value, String> {
+    let db = app.state::<Database>();
+    let business_name = crate::commands::settings::get_business_name(db.clone())?;
+    let transferencia_limite = crate::commands::settings::get_transferencia_limite(db.clone())?;
+    let moneda = crate::commands::settings::obtener_config_moneda(db.clone())?;
+    let pagos = crate::commands::settings::obtener_config_pagos(db.clone())?;
+    let sesion = crate::commands::caja::estado_caja(db.clone())?;
+    let sesiones = crate::commands::caja::listar_sesiones_caja(db.clone(), Some(20))?;
+    let clientes = crate::commands::clientes::listar_clientes(db.clone())?;
+    let creditos: Vec<Value> = crate::commands::sales::listar_ventas_credito(db.clone())?
+        .iter()
+        .map(credito_resumen)
+        .collect();
+    let ventas_hoy = {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        ventas_hoy(&conn)?
+    };
+    let ambito = if negocio_id > 0 { "negocio" } else { "principal" };
+    Ok(json!({
+        "ok": true,
+        "generado": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        "negocio": business_name.clone(),
+        "negocio_id": negocio_id,
+        "ambito": ambito,
+        "config": {
+            "business_name": business_name,
+            "transferencia_limite": transferencia_limite,
+            "moneda": moneda,
+            "pagos": pagos,
+        },
+        "caja": { "sesion": sesion, "sesiones": sesiones },
+        "clientes": clientes,
+        "creditos": creditos,
+        "ventas_hoy": ventas_hoy,
+    }))
+}
+
+/// Ventas del día local (cualquier estado) para el tablero del móvil.
+fn ventas_hoy(conn: &rusqlite::Connection) -> Result<Vec<Value>, String> {
+    let hoy = Local::now().format("%Y-%m-%d").to_string();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, total, COALESCE(dependiente,''), COALESCE(modo_pago,''),
+                    COALESCE(estado,'completada'), created_at
+             FROM sales
+             WHERE date(created_at) = ?1
+             ORDER BY id DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let filas = stmt
+        .query_map(rusqlite::params![hoy], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "total": row.get::<_, f64>(1)?,
+                "dependiente": row.get::<_, String>(2)?,
+                "modo_pago": row.get::<_, String>(3)?,
+                "estado": row.get::<_, String>(4)?,
+                "created_at": row.get::<_, String>(5)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for fila in filas {
+        out.push(fila.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+/// Resumen de un crédito pendiente para el móvil (sin datos internos de más).
+fn credito_resumen(c: &crate::commands::sales::VentaCredito) -> Value {
+    let items: Vec<Value> = c
+        .items
+        .iter()
+        .map(|i| {
+            json!({
+                "nombre": &i.nombre,
+                "cantidad": i.cantidad,
+                "precio_unitario": i.precio_unitario,
+                "subtotal": i.subtotal,
+            })
+        })
+        .collect();
+    let pagos: Vec<Value> = c
+        .pagos
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "monto": p.monto,
+                "modo_pago": &p.modo_pago,
+                "monto_efectivo": p.monto_efectivo,
+                "monto_transferencia": p.monto_transferencia,
+                "metodo_pago": if p.metodo_pago.trim().is_empty() {
+                    Value::Null
+                } else {
+                    json!(&p.metodo_pago)
+                },
+                "created_at": &p.created_at,
+            })
+        })
+        .collect();
+    json!({
+        "sale_id": c.id,
+        "cliente": &c.cliente,
+        "cliente_id": c.cliente_id,
+        "total": c.total,
+        "monto_pagado": c.monto_pagado,
+        "restante": c.restante,
+        // listar_ventas_credito solo devuelve ventas pendientes.
+        "estado": "pendiente",
+        "created_at": &c.created_at,
+        "items": items,
+        "pagos": pagos,
+    })
+}
+
+// ------------------------- lote de operaciones -----------------------------
+
+#[derive(Debug, Deserialize)]
+struct LoteOps {
+    #[serde(default)]
+    dispositivo: Option<String>,
+    #[serde(default)]
+    dispositivo_id: Option<String>,
+    #[serde(default)]
+    ops: Vec<OpWifi>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpWifi {
+    #[serde(default)]
+    op_id: String,
+    #[serde(default)]
+    tipo: String,
+    #[serde(default)]
+    datos: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct DatosAbono {
+    #[serde(default)]
+    sale_id: Option<i64>,
+    #[serde(default)]
+    folio_local: Option<String>,
+    monto: f64,
+    #[serde(default)]
+    modo_pago: Option<String>,
+    #[serde(default)]
+    monto_efectivo: Option<f64>,
+    #[serde(default)]
+    monto_transferencia: Option<f64>,
+    #[serde(default)]
+    metodo_pago: Option<String>,
+    #[serde(default)]
+    referencia_pago: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DatosCajaMovimiento {
+    tipo: String,
+    monto: f64,
+    #[serde(default)]
+    descripcion: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DatosCajaApertura {
+    fondo_inicial: f64,
+    #[serde(default)]
+    usuario: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DatosCajaCierre {
+    efectivo_contado: f64,
+    #[serde(default)]
+    notas: Option<String>,
+}
+
+/// Resultado de una op del lote (una op fallida nunca aborta las demás).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+struct ResultadoOp {
+    op_id: String,
+    ok: bool,
+    error: Option<String>,
+    codigo: Option<String>,
+    referencia: Option<String>,
+}
+
+impl ResultadoOp {
+    fn exito(op_id: String, referencia: Option<String>) -> Self {
+        Self {
+            op_id,
+            ok: true,
+            error: None,
+            codigo: None,
+            referencia,
+        }
+    }
+
+    fn fallo(op_id: impl Into<String>, error: impl Into<String>, codigo: Option<&str>) -> Self {
+        Self {
+            op_id: op_id.into(),
+            ok: false,
+            error: Some(error.into()),
+            codigo: codigo.map(str::to_string),
+            referencia: None,
+        }
+    }
+}
+
+/// Crea la tabla de idempotencia del protocolo v2 si falta. Vive en `lan.rs`
+/// (no en las migraciones generales) porque solo la usa este servidor.
+fn asegurar_tabla_wifi_ops(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS wifi_ops (
+            origen TEXT NOT NULL,
+            op_id TEXT NOT NULL,
+            tipo TEXT NOT NULL,
+            aplicado_at TEXT NOT NULL,
+            referencia TEXT,
+            PRIMARY KEY(origen, op_id)
+        );",
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Resultado de intentar reservar una op antes de aplicarla.
+#[derive(Debug, PartialEq)]
+enum ReservaOp {
+    /// Ya estaba aplicada (o en curso); se devuelve la referencia guardada.
+    YaAplicada(Option<String>),
+    /// Quedó reservada por este hilo: hay que aplicarla y luego marcarla.
+    Reservada,
+}
+
+/// Reserva `(origen, op_id)` en una transacción. La PK evita dobles
+/// aplicaciones si dos conexiones reintentan la misma op a la vez.
+fn reservar_op(db: &Database, origen: &str, op_id: &str, tipo: &str) -> Result<ReservaOp, String> {
+    let ahora_texto = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| {
+        let existente: Option<Option<String>> = conn
+            .query_row(
+                "SELECT referencia FROM wifi_ops WHERE origen=?1 AND op_id=?2",
+                rusqlite::params![origen, op_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(referencia) = existente {
+            return Ok(ReservaOp::YaAplicada(referencia));
+        }
+        conn.execute(
+            "INSERT INTO wifi_ops (origen, op_id, tipo, aplicado_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![origen, op_id, tipo, ahora_texto],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(ReservaOp::Reservada)
+    })
+}
+
+/// Guarda la referencia de una op ya aplicada.
+fn marcar_op(
+    db: &Database,
+    origen: &str,
+    op_id: &str,
+    referencia: Option<&str>,
+) -> Result<(), String> {
+    db.with_transaction(|conn| {
+        conn.execute(
+            "UPDATE wifi_ops SET referencia=?1 WHERE origen=?2 AND op_id=?3",
+            rusqlite::params![referencia, origen, op_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// Suelta la reserva cuando la op falló, para que el móvil pueda reintentarla.
+fn liberar_op(db: &Database, origen: &str, op_id: &str) -> Result<(), String> {
+    db.with_transaction(|conn| {
+        conn.execute(
+            "DELETE FROM wifi_ops WHERE origen=?1 AND op_id=?2",
+            rusqlite::params![origen, op_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+/// Deserializa el `datos` de una op con código de error para el resultado.
+fn datos_de<T: for<'de> Deserialize<'de>>(tipo: &str, datos: &Value) -> Result<T, ErrorLan> {
+    serde_json::from_value(datos.clone()).map_err(|e| {
+        ErrorLan::codificado(
+            CODIGO_DATOS_INVALIDOS,
+            format!("Datos de {} inválidos: {}", tipo, e),
+        )
+    })
+}
+
+/// Procesa todas las ops de un lote. Nunca aborta por una op fallida.
+fn procesar_lote_ops(
+    app: &AppHandle,
+    lote: &LoteOps,
+    clave_punto: Option<&str>,
+    device_header: Option<&str>,
+) -> Vec<ResultadoOp> {
+    let dispositivo_id = lote
+        .dispositivo_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| device_header.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("sin-id");
+    let origen = format!("d:{}", dispositivo_id);
+
+    // Punto bloqueado: no se aplica nada y cada op informa el código del
+    // bloqueo (mismo criterio que /api/ventas: nunca se opera a ciegas).
+    let bloqueo = {
+        let db = app.state::<Database>();
+        let info = match db.conn.lock() {
+            Ok(conn) => info_punto(&conn, clave_punto.unwrap_or("")),
+            Err(e) => {
+                return lote
+                    .ops
+                    .iter()
+                    .map(|op| {
+                        ResultadoOp::fallo(
+                            op.op_id.clone(),
+                            format!("No se pudo leer el punto: {}", e),
+                            None,
+                        )
+                    })
+                    .collect()
+            }
+        };
+        info.codigo()
+            .map(|codigo| (codigo.to_string(), info.mensaje().unwrap_or_default()))
+    };
+    if let Some((codigo, mensaje)) = bloqueo {
+        return lote
+            .ops
+            .iter()
+            .map(|op| ResultadoOp::fallo(op.op_id.clone(), mensaje.clone(), Some(&codigo)))
+            .collect();
+    }
+
+    let db = app.state::<Database>();
+    let tabla = db
+        .conn
+        .lock()
+        .map_err(|e| e.to_string())
+        .and_then(|conn| asegurar_tabla_wifi_ops(&conn));
+    if let Err(e) = tabla {
+        return lote
+            .ops
+            .iter()
+            .map(|op| {
+                ResultadoOp::fallo(
+                    op.op_id.clone(),
+                    format!("No se pudo preparar la tabla de operaciones: {}", e),
+                    None,
+                )
+            })
+            .collect();
+    }
+
+    lote.ops
+        .iter()
+        .map(|op| procesar_op(app, &origen, op))
+        .collect()
+}
+
+/// Aplica una op con idempotencia: reserva, ejecuta y marca (o libera si falla).
+fn procesar_op(app: &AppHandle, origen: &str, op: &OpWifi) -> ResultadoOp {
+    let op_id = op.op_id.trim().to_string();
+    if op_id.is_empty() {
+        return ResultadoOp::fallo("", "La operación no tiene op_id", Some(CODIGO_OP_INVALIDA));
+    }
+    let db = app.state::<Database>();
+    match reservar_op(&db, origen, &op_id, op.tipo.trim()) {
+        Ok(ReservaOp::YaAplicada(referencia)) => ResultadoOp::exito(op_id, referencia),
+        Ok(ReservaOp::Reservada) => match aplicar_op(app, origen, op) {
+            Ok(referencia) => {
+                let _ = marcar_op(&db, origen, &op_id, referencia.as_deref());
+                ResultadoOp::exito(op_id, referencia)
+            }
+            Err(e) => {
+                let _ = liberar_op(&db, origen, &op_id);
+                ResultadoOp::fallo(op_id, e.mensaje().to_string(), e.codigo())
+            }
+        },
+        Err(e) => ResultadoOp::fallo(op_id, e, None),
+    }
+}
+
+/// Ejecuta una op según su tipo llamando a las funciones de comando del
+/// escritorio (sin duplicar reglas de negocio).
+fn aplicar_op(app: &AppHandle, origen: &str, op: &OpWifi) -> Result<Option<String>, ErrorLan> {
+    let tipo = op.tipo.trim().to_lowercase();
+    let datos = if op.datos.is_null() {
+        json!({})
+    } else {
+        op.datos.clone()
+    };
+    match tipo.as_str() {
+        "abono" => aplicar_abono(app, origen, &datos),
+        "caja_movimiento" => aplicar_caja_movimiento(app, &datos),
+        "cliente" => aplicar_cliente(app, &datos),
+        "caja_apertura" => aplicar_caja_apertura(app, &datos),
+        "caja_cierre" => aplicar_caja_cierre(app, &datos),
+        _ => Err(ErrorLan::codificado(
+            CODIGO_OP_DESCONOCIDA,
+            format!("Tipo de operación desconocido: {}", op.tipo),
+        )),
+    }
+}
+
+fn aplicar_abono(
+    app: &AppHandle,
+    origen: &str,
+    datos: &Value,
+) -> Result<Option<String>, ErrorLan> {
+    let d: DatosAbono = datos_de("abono", datos)?;
+    let sale_id = resolver_sale_id_abono(app, origen, &d)?;
+    let input = crate::commands::sales::CobrarCreditoInput {
+        sale_id,
+        modo_pago: d.modo_pago.unwrap_or_else(|| "efectivo".to_string()),
+        monto_transferencia: d.monto_transferencia,
+        monto_efectivo: d.monto_efectivo,
+        monto: Some(d.monto),
+        metodo_pago: d.metodo_pago,
+        referencia_pago: d.referencia_pago,
+        comision_pago: None,
+    };
+    let resultado =
+        crate::commands::sales::cobrar_venta_credito(app.state::<Database>(), input)
+            .map_err(error_credito)?;
+    Ok(Some(format!("venta:{}", resultado.sale_id)))
+}
+
+/// `sale_id` directo o resuelto por el folio con el que el punto importó la
+/// venta (`wifi_imports(origen, folio)`).
+fn resolver_sale_id_abono(
+    app: &AppHandle,
+    origen: &str,
+    d: &DatosAbono,
+) -> Result<i64, ErrorLan> {
+    if let Some(sale_id) = d.sale_id.filter(|id| *id > 0) {
+        return Ok(sale_id);
+    }
+    let folio = d
+        .folio_local
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            ErrorLan::codificado(
+                CODIGO_CREDITO_NO_ENCONTRADO,
+                "El abono no indica sale_id ni folio_local",
+            )
+        })?;
+    let db = app.state::<Database>();
+    let conn = db.conn.lock().map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
+    resolver_sale_id_por_folio(&conn, origen, folio)
+}
+
+/// Busca la venta local que corresponde a un folio importado por un punto.
+fn resolver_sale_id_por_folio(
+    conn: &rusqlite::Connection,
+    origen: &str,
+    folio: &str,
+) -> Result<i64, ErrorLan> {
+    let sale_id: Option<i64> = conn
+        .query_row(
+            "SELECT sale_id FROM wifi_imports WHERE origen=?1 AND folio=?2",
+            rusqlite::params![origen, folio],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| ErrorLan::Mensaje(e.to_string()))?;
+    sale_id.ok_or_else(|| {
+        ErrorLan::codificado(
+            CODIGO_CREDITO_NO_ENCONTRADO,
+            format!("No se encontró el crédito con folio '{}' en este dispositivo", folio),
+        )
+    })
+}
+
+/// Errores de `cobrar_venta_credito` que la API del móvil necesita tipar.
+fn error_credito(mensaje: String) -> ErrorLan {
+    if mensaje.contains("no existe") {
+        ErrorLan::codificado(CODIGO_CREDITO_NO_ENCONTRADO, mensaje)
+    } else {
+        ErrorLan::Mensaje(mensaje)
+    }
+}
+
+fn aplicar_caja_movimiento(
+    app: &AppHandle,
+    datos: &Value,
+) -> Result<Option<String>, ErrorLan> {
+    let d: DatosCajaMovimiento = datos_de("caja_movimiento", datos)?;
+    let sesion = crate::commands::caja::registrar_movimiento_caja(
+        app.state::<Database>(),
+        d.tipo,
+        d.monto,
+        d.descripcion,
+    )
+    .map_err(ErrorLan::Mensaje)?;
+    Ok(Some(format!("caja:{}", sesion.id)))
+}
+
+fn aplicar_cliente(app: &AppHandle, datos: &Value) -> Result<Option<String>, ErrorLan> {
+    let input: crate::commands::clientes::ClienteInput = datos_de("cliente", datos)?;
+    let cliente = crate::commands::clientes::crear_cliente(app.state::<Database>(), input)
+        .map_err(ErrorLan::Mensaje)?;
+    Ok(Some(format!("cliente:{}", cliente.id)))
+}
+
+fn aplicar_caja_apertura(
+    app: &AppHandle,
+    datos: &Value,
+) -> Result<Option<String>, ErrorLan> {
+    let d: DatosCajaApertura = datos_de("caja_apertura", datos)?;
+    let sesion = crate::commands::caja::abrir_caja(
+        app.state::<Database>(),
+        d.fondo_inicial,
+        d.usuario,
+    )
+    .map_err(ErrorLan::Mensaje)?;
+    Ok(Some(format!("caja:{}", sesion.id)))
+}
+
+fn aplicar_caja_cierre(
+    app: &AppHandle,
+    datos: &Value,
+) -> Result<Option<String>, ErrorLan> {
+    let d: DatosCajaCierre = datos_de("caja_cierre", datos)?;
+    let sesion = crate::commands::caja::cerrar_caja(
+        app.state::<Database>(),
+        d.efectivo_contado,
+        d.notas,
+    )
+    .map_err(ErrorLan::Mensaje)?;
+    Ok(Some(format!("caja:{}", sesion.id)))
 }
 
 // ---------------------------------------------------------------------------
@@ -6051,5 +6666,213 @@ mod tests {
         }
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    // ---- v2: /api/estado y /api/ops ----
+
+    #[test]
+    fn ventas_hoy_solo_trae_las_del_dia_local() {
+        let (db, dir) = db_temp("estado_ventas_hoy");
+        let hoy = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sales (id, total, dependiente, modo_pago, estado, created_at)
+                 VALUES (1, 10.0, 'Ana', 'efectivo', 'completada', ?1),
+                        (2, 20.0, 'Luis', 'credito', 'pendiente', ?1),
+                        (3, 30.0, 'Viejo', 'efectivo', 'completada', '2000-01-01 10:00:00')",
+                rusqlite::params![hoy],
+            )
+            .unwrap();
+            let lista = ventas_hoy(&conn).unwrap();
+            assert_eq!(lista.len(), 2, "solo las ventas del día local");
+            assert_eq!(lista[0]["id"], 2, "más recientes primero");
+            assert_eq!(lista[0]["estado"], "pendiente");
+            assert_eq!(lista[0]["modo_pago"], "credito");
+            assert_eq!(lista[1]["dependiente"], "Ana");
+            assert_eq!(lista[1]["total"], 10.0);
+            assert!(lista[1]["created_at"].is_string());
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn credito_resumen_incluye_items_y_pagos_del_contrato() {
+        use crate::commands::sales::{CreditoPago, SaleItem, VentaCredito};
+        let credito = VentaCredito {
+            id: 7,
+            total: 100.0,
+            dependiente: "Ana".into(),
+            cliente: "Juan".into(),
+            cliente_id: Some(3),
+            telefono: "555".into(),
+            monto_pagado: 40.0,
+            restante: 60.0,
+            created_at: "2026-01-01 10:00:00".into(),
+            items: vec![SaleItem {
+                id: 1,
+                sale_id: 7,
+                product_id: 2,
+                nombre: "Arroz".into(),
+                cantidad: 2.0,
+                precio_unitario: 50.0,
+                subtotal: 100.0,
+                precio_costo: 30.0,
+                ganancia: 40.0,
+            }],
+            pagos: vec![CreditoPago {
+                id: 9,
+                monto: 40.0,
+                modo_pago: "efectivo".into(),
+                monto_efectivo: 40.0,
+                monto_transferencia: 0.0,
+                created_at: "2026-01-02 10:00:00".into(),
+                metodo_pago: String::new(),
+                referencia_pago: String::new(),
+                comision_pago: 0.0,
+                moneda_pago: String::new(),
+                tasa_cambio: 0.0,
+                monto_moneda_extranjera: 0.0,
+            }],
+        };
+        let v = credito_resumen(&credito);
+        assert_eq!(v["sale_id"], 7);
+        assert_eq!(v["cliente"], "Juan");
+        assert_eq!(v["total"], 100.0);
+        assert_eq!(v["monto_pagado"], 40.0);
+        assert_eq!(v["restante"], 60.0);
+        assert_eq!(v["estado"], "pendiente");
+        assert_eq!(v["items"][0]["nombre"], "Arroz");
+        assert_eq!(v["items"][0]["cantidad"], 2.0);
+        assert_eq!(v["items"][0]["subtotal"], 100.0);
+        assert_eq!(v["pagos"][0]["id"], 9);
+        assert_eq!(v["pagos"][0]["monto"], 40.0);
+        assert!(
+            v["pagos"][0]["metodo_pago"].is_null(),
+            "metodo vacío se expone como null"
+        );
+    }
+
+    #[test]
+    fn parsea_lote_de_ops_y_sus_datos() {
+        let lote: LoteOps = serde_json::from_value(json!({
+            "dispositivo": "Tel Gerente",
+            "dispositivo_id": "dev-1",
+            "ops": [
+                {"op_id": "a", "tipo": "abono", "fecha": "2026-01-01 10:00:00",
+                 "datos": {"sale_id": 3, "monto": 10.0, "modo_pago": "efectivo"}},
+                {"op_id": "b", "tipo": "cliente", "datos": {"nombre": "Ana"}},
+                {"op_id": "c", "tipo": "caja_movimiento",
+                 "datos": {"tipo": "ingreso", "monto": 5.0, "descripcion": "Cambio"}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(lote.dispositivo_id.as_deref(), Some("dev-1"));
+        assert_eq!(lote.ops.len(), 3);
+
+        let abono: DatosAbono = datos_de("abono", &lote.ops[0].datos).unwrap();
+        assert_eq!(abono.sale_id, Some(3));
+        assert_eq!(abono.monto, 10.0);
+        assert_eq!(abono.modo_pago.as_deref(), Some("efectivo"));
+        assert!(abono.monto_efectivo.is_none());
+        assert!(abono.folio_local.is_none());
+
+        let cliente: crate::commands::clientes::ClienteInput =
+            datos_de("cliente", &lote.ops[1].datos).unwrap();
+        assert_eq!(cliente.nombre, "Ana");
+        assert!(cliente.telefono.is_none());
+
+        let mov: DatosCajaMovimiento = datos_de("caja_movimiento", &lote.ops[2].datos).unwrap();
+        assert_eq!(mov.tipo, "ingreso");
+        assert_eq!(mov.monto, 5.0);
+
+        // Datos incompletos: error tipado para el resultado, no pánico.
+        let err = datos_de::<DatosAbono>("abono", &json!({"modo_pago": "efectivo"})).unwrap_err();
+        assert_eq!(err.codigo(), Some(CODIGO_DATOS_INVALIDOS));
+    }
+
+    #[test]
+    fn op_reservada_no_se_reaplica_y_guarda_referencia() {
+        let (db, dir) = db_temp("ops_idempotencia");
+        {
+            let conn = db.conn.lock().unwrap();
+            asegurar_tabla_wifi_ops(&conn).unwrap();
+            // Idempotente al repetir la creación perezosa.
+            asegurar_tabla_wifi_ops(&conn).unwrap();
+        }
+        assert_eq!(
+            reservar_op(&db, "d:uno", "op-1", "abono").unwrap(),
+            ReservaOp::Reservada
+        );
+        assert_eq!(
+            reservar_op(&db, "d:uno", "op-1", "abono").unwrap(),
+            ReservaOp::YaAplicada(None),
+            "reservada pero aún sin referencia"
+        );
+        marcar_op(&db, "d:uno", "op-1", Some("venta:5")).unwrap();
+        assert_eq!(
+            reservar_op(&db, "d:uno", "op-1", "abono").unwrap(),
+            ReservaOp::YaAplicada(Some("venta:5".into())),
+            "el reintento devuelve la referencia sin reaplicar"
+        );
+        // Otro dispositivo conserva su propio espacio de op_id.
+        assert_eq!(
+            reservar_op(&db, "d:dos", "op-1", "abono").unwrap(),
+            ReservaOp::Reservada
+        );
+        // Si la op falla se libera y el móvil puede reintentarla.
+        liberar_op(&db, "d:dos", "op-1").unwrap();
+        assert_eq!(
+            reservar_op(&db, "d:dos", "op-1", "abono").unwrap(),
+            ReservaOp::Reservada
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resuelve_sale_id_por_origen_y_folio() {
+        let (db, dir) = db_temp("ops_folio");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO sales (id, total, created_at, subida_lan)
+                 VALUES (42, 100.0, '2026-01-01 10:00:00', 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO wifi_imports (origen, folio, sale_id, created_at)
+                 VALUES ('d:uno', 'F-7', 42, '2026-01-01 10:00:00')",
+                [],
+            )
+            .unwrap();
+            assert_eq!(resolver_sale_id_por_folio(&conn, "d:uno", "F-7").unwrap(), 42);
+            // Mismo folio en otro origen no coincide.
+            let err = resolver_sale_id_por_folio(&conn, "d:dos", "F-7").unwrap_err();
+            assert_eq!(err.codigo(), Some(CODIGO_CREDITO_NO_ENCONTRADO));
+            // Folio inexistente.
+            let err = resolver_sale_id_por_folio(&conn, "d:uno", "F-9").unwrap_err();
+            assert_eq!(err.codigo(), Some(CODIGO_CREDITO_NO_ENCONTRADO));
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resultado_op_serializa_el_contrato() {
+        let ok = ResultadoOp::exito("op-1".into(), Some("venta:5".into()));
+        let v = serde_json::to_value(&ok).unwrap();
+        assert_eq!(v["op_id"], "op-1");
+        assert_eq!(v["ok"], true);
+        assert!(v["error"].is_null());
+        assert!(v["codigo"].is_null());
+        assert_eq!(v["referencia"], "venta:5");
+
+        let fallo = ResultadoOp::fallo("op-2", "sin crédito", Some(CODIGO_CREDITO_NO_ENCONTRADO));
+        let v = serde_json::to_value(&fallo).unwrap();
+        assert_eq!(v["op_id"], "op-2");
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "sin crédito");
+        assert_eq!(v["codigo"], "CREDITO_NO_ENCONTRADO");
+        assert!(v["referencia"].is_null());
     }
 }

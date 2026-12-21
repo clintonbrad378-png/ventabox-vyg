@@ -1,0 +1,3 @@
+# El raíz ya ignora node_modules y dist; aquí solo lo propio del shell Tauri
+# de la mini app (se creará en fases posteriores).
+src-tauri/target

@@ -1,0 +1,1 @@
+5-Quiero una seccion desplegable por un boton en cada seccion de almacen con este modelo de tabla, nombre de producto, unidad de medida, precio costo, Inicio del dia stock, entradas, traslado (traslado a otro almacen o merma), salida (traslado a punto de venta (Inventario Tienda u otro punto de venta)) y Final (lo que queda de stock.

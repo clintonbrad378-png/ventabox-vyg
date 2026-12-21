@@ -1,5 +1,6 @@
 use crate::archivos;
 use crate::pdf::{self, PdfColumn};
+use crate::util::sanitize_filename;
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
 
@@ -53,10 +54,4 @@ pub async fn exportar_pdf(
         Some(path) => path.to_string_lossy().to_string(),
         None => nombre_archivo,
     })
-}
-
-fn sanitize_filename(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
-        .collect()
 }

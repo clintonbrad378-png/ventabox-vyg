@@ -1,0 +1,329 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-600.css";
+@import "@fontsource/inter/latin-700.css";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+@import "@fontsource/jetbrains-mono/latin-500.css";
+@import "@fontsource/jetbrains-mono/latin-700.css";
+
+@theme {
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+
+  /* tbl (800px): tablets de 10.1" como la ZTE Blade X1001 (800x1280).
+     En vertical entra en modo tablet-denso; en horizontal (1280px) queda
+     por encima de md y llega al layout de escritorio con lg. */
+  --breakpoint-tbl: 50rem;
+  
+  --color-primary-50: #eff6ff;
+  --color-primary-100: #dbeafe;
+  --color-primary-200: #bfdbfe;
+  --color-primary-300: #93c5fd;
+  --color-primary-400: #60a5fa;
+  --color-primary-500: #3b82f6;
+  --color-primary-600: #2563eb;
+  --color-primary-700: #1d4ed8;
+  --color-primary-800: #1e40af;
+  --color-primary-900: #1e3a8a;
+  --color-primary-950: #172554;
+  
+  --color-surface-50: #f8fafc;
+  --color-surface-100: #f1f5f9;
+  --color-surface-200: #e2e8f0;
+  --color-surface-300: #cbd5e1;
+  --color-surface-400: #94a3b8;
+  --color-surface-500: #64748b;
+  --color-surface-600: #475569;
+  --color-surface-700: #334155;
+  --color-surface-800: #1e293b;
+  --color-surface-900: #0f172a;
+  --color-surface-950: #020617;
+  
+  --color-success-50: #f0fdf4;
+  --color-success-100: #dcfce7;
+  --color-success-200: #bbf7d0;
+  --color-success-300: #86efac;
+  --color-success-400: #4ade80;
+  --color-success-500: #22c55e;
+  --color-success-600: #16a34a;
+  --color-success-700: #15803d;
+  --color-success-800: #166534;
+  --color-success-900: #14532d;
+  
+  --color-danger-50: #fef2f2;
+  --color-danger-100: #fee2e2;
+  --color-danger-200: #fecaca;
+  --color-danger-300: #fca5a5;
+  --color-danger-400: #f87171;
+  --color-danger-500: #ef4444;
+  --color-danger-600: #dc2626;
+  --color-danger-700: #b91c1c;
+  --color-danger-800: #991b1b;
+  --color-danger-900: #7f1d1d;
+  
+  --color-warning-50: #fffbeb;
+  --color-warning-100: #fef3c7;
+  --color-warning-200: #fde68a;
+  --color-warning-300: #fcd34d;
+  --color-warning-400: #fbbf24;
+  --color-warning-500: #f59e0b;
+  --color-warning-600: #d97706;
+  --color-warning-700: #b45309;
+  --color-warning-800: #92400e;
+  --color-warning-900: #78350f;
+  
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --shadow-xl: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
+  --shadow-2xl: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+  
+  --radius-sm: 0.25rem;
+  --radius: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.5rem;
+  --radius-2xl: 2rem;
+}
+
+:root {
+  --color-bg: var(--color-surface-950);
+  --color-bg-elevated: var(--color-surface-900);
+  --color-bg-hover: var(--color-surface-800);
+  --color-border: var(--color-surface-700);
+  --color-border-hover: var(--color-surface-600);
+  --color-text: var(--color-surface-50);
+  --color-text-muted: var(--color-surface-400);
+  --color-text-subtle: var(--color-surface-500);
+  /* La app es tema oscuro: los controles nativos (desplegables de <select>,
+     spinners numéricos, calendarios, scrollbars) deben dibujarse oscuros.
+     Sin esto, en algunos webviews el popup del <select> sale con fondo claro
+     y el texto (claro) queda invisible. */
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+  
+  body {
+    margin: 0;
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  
+  /* Sin zoom por doble toque (pantallas táctiles) y sin resaltado azul de
+     tap en Android iOS: la app se siente nativa. */
+  html {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  
+  *:focus-visible {
+    outline: 2px solid var(--color-primary-500);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--color-surface-900);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-surface-600);
+    border-radius: 3px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--color-surface-500);
+  }
+  
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+  
+  input, select, textarea, button {
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+
+  button, [role="button"] {
+    min-height: 42px;
+  }
+  input, select, textarea {
+    font-size: 15px;
+  }
+
+  /* Cinturón y tirantes para el popup nativo del <select>: algunos webviews
+     ignoran color-scheme y pintan las opciones con fondo del sistema. */
+  select option {
+    background-color: var(--color-surface-900);
+    color: var(--color-surface-50);
+  }
+  select option:disabled {
+    color: var(--color-surface-500);
+  }
+  
+}
+
+@layer utilities {
+  .animate-fade-in {
+    animation: fadeIn 150ms ease-out;
+  }
+  .animate-fade-out {
+    animation: fadeOut 150ms ease-in;
+  }
+  .animate-slide-in {
+    animation: slideIn 200ms ease-out;
+  }
+  .animate-slide-out {
+    animation: slideOut 150ms ease-in;
+  }
+  .animate-scale-in {
+    animation: scaleIn 200ms ease-out;
+  }
+  .animate-scale-out {
+    animation: scaleOut 150ms ease-in;
+  }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes fadeOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes slideIn {
+  from { 
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to { 
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slideOut {
+  from { 
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to { 
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
+
+@keyframes scaleIn {
+  from { 
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to { 
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes scaleOut {
+  from { 
+    opacity: 1;
+    transform: scale(1);
+  }
+  to { 
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@keyframes slideUp {
+  from { 
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to { 
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+/* ============================================================
+   Ajustes para móvil y tablet (resolución ajustable)
+   Todo dentro de media queries: en escritorio no cambia nada.
+   ============================================================ */
+
+/* En webviews móviles/tablets 100vh queda más alto que la pantalla visible
+   (teclado en pantalla, barras del sistema). Si el navegador soporta la
+   unidad dinámica, h-screen pasa a medir exactamente el viewport visible.
+   Regla sin capa: gana sobre la utilidad .h-screen de Tailwind. */
+@supports (height: 100dvh) {
+  .h-screen {
+    height: 100dvh;
+  }
+}
+
+/* Móvil/tablet: los controles deben ser grandes para tocar. Al enfocar un
+   input con fuente < 16px, el webview móvil hace zoom automático y descuadra
+   la pantalla; la fuente mínima de 16px lo evita. */
+@media screen and (max-width: 1023.98px) {
+  input, select, textarea {
+    font-size: 16px;
+  }
+
+  /* Scroll de tablas contenedoras con inercia suave en táctil. */
+  .overflow-x-auto {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+}
+
+/* Solo móviles: densificar un poco las tablas y evitar desbordes laterales. */
+@media screen and (max-width: 767.98px) {
+  html, body {
+    overflow-x: hidden;
+  }
+
+  table {
+    td, th {
+      padding-left: 0.75rem;
+      padding-right: 0.75rem;
+    }
+  }
+
+  /* Las filas clicables hacen tap: feedback visual al presionar. */
+  tbody tr:active {
+    background-color: var(--color-surface-800);
+  }
+}
+/* Área segura del dispositivo (notch / barra de gestos de Android) para el
+   shell móvil de VentaBox Gerente. Va en @layer utilities para que las
+   utilidades de Tailwind (py-3, pb-2…) no la anulen por orden de cascada. */
+@layer utilities {
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}

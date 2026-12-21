@@ -1,11 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Trash2, RefreshCw, Archive, Printer, Download } from "lucide-react";
+import { Trash2, RefreshCw, Archive, Printer, Download, FileSpreadsheet } from "lucide-react";
 import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
 import { Button, Input, Select, Modal, Badge } from "../components/ui";
 import { applyDocumentPage } from "../utils/print";
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function Merma() {
@@ -19,7 +20,7 @@ export default function Merma() {
   const [showModal, setShowModal] = useState(false);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportando, setExportando] = useState(null); // "pdf" | "excel" | null
   const [tipoOrigen, setTipoOrigen] = useState("tienda");
   const [productosDisponibles, setProductosDisponibles] = useState([]);
   const [form, setForm] = useState({ product_id: "", cantidad: "", destino: "" });
@@ -57,48 +58,52 @@ export default function Merma() {
     }, 100);
   };
 
-  async function handleExportPdf() {
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadExport() {
+    return {
+      title: t("Registro de Mermas"),
+      subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
+      columns: [
+        { header: t("Producto"), align: "left", width: 0.18 },
+        { header: t("Cantidad"), align: "right", width: 0.1 },
+        { header: t("P. Costo"), align: "right", width: 0.12 },
+        { header: t("Total"), align: "right", width: 0.12 },
+        { header: t("Destino"), align: "left", width: 0.14 },
+        { header: t("Origen"), align: "left", width: 0.08 },
+        { header: t("Incluir"), align: "center", width: 0.08 },
+        { header: t("Fecha"), align: "left", width: 0.18 },
+      ],
+      rows: mermasFiltradas.map(m => [
+        m.nombre,
+        String(m.cantidad),
+        `$${m.precio_costo.toFixed(2)}`,
+        `$${(m.cantidad * m.precio_costo).toFixed(2)}`,
+        m.destino || "—",
+        m.tipo_origen === "general" ? t("General") : m.tipo_origen === "almacen" ? t("Almacén") : t("Tienda"),
+        m.incluir_en_calculo === 1 ? "Sí" : "No",
+        m.created_at,
+      ]),
+      footer: [
+        t("Totales"),
+        mermasFiltradas.reduce((s, m) => s + m.cantidad, 0).toFixed(2),
+        "",
+        `$${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}`,
+        "", "", "", "",
+      ],
+    };
+  }
+
+  async function handleExport(formato) {
+    if (exportando) return;
+    setExportando(formato);
     try {
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Registro de Mermas"),
-          subtitle: new Date().toLocaleDateString(localeLang(lang), { year: "numeric", month: "long", day: "numeric" }),
-          columns: [
-            { header: t("Producto"), align: "left", width: 0.18 },
-            { header: t("Cantidad"), align: "right", width: 0.1 },
-            { header: t("P. Costo"), align: "right", width: 0.12 },
-            { header: t("Total"), align: "right", width: 0.12 },
-            { header: t("Destino"), align: "left", width: 0.14 },
-            { header: t("Origen"), align: "left", width: 0.08 },
-            { header: t("Incluir"), align: "center", width: 0.08 },
-            { header: t("Fecha"), align: "left", width: 0.18 },
-          ],
-          rows: mermasFiltradas.map(m => [
-            m.nombre,
-            String(m.cantidad),
-            `$${m.precio_costo.toFixed(2)}`,
-            `$${(m.cantidad * m.precio_costo).toFixed(2)}`,
-            m.destino || "—",
-            m.tipo_origen === "general" ? t("General") : m.tipo_origen === "almacen" ? t("Almacén") : t("Tienda"),
-            m.incluir_en_calculo === 1 ? "Sí" : "No",
-            m.created_at,
-          ]),
-          footer: [
-            t("Totales"),
-            mermasFiltradas.reduce((s, m) => s + m.cantidad, 0).toFixed(2),
-            "",
-            `$${mermasFiltradas.reduce((s, m) => s + m.cantidad * m.precio_costo, 0).toFixed(2)}`,
-            "", "", "", "",
-          ],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadExport());
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportando(null);
     }
   }
 
@@ -352,8 +357,11 @@ export default function Merma() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExport("pdf")} isLoading={exportando === "pdf"} disabled={exportando !== null}>
+            {exportando === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExport("excel")} isLoading={exportando === "excel"} disabled={exportando !== null}>
+            {exportando === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}

@@ -1,0 +1,1 @@
+3-Quiero que tambien esta miniseccion ( Existencias )se pueda exportar como pdf.

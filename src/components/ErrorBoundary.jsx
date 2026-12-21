@@ -78,6 +78,12 @@ export default class ErrorBoundary extends Component {
 
   render() {
     if (this.state.error) {
+      // El fallback permite montar el boundary por fuera de los providers
+      // (LanguageProvider/ToastProvider/Router), donde ErrorScreen no puede
+      // usar sus hooks. Dentro de la app se conserva la pantalla completa.
+      if (this.props.fallback) {
+        return this.props.fallback(this.state.error, () => this.setState({ error: null }));
+      }
       return <ErrorScreen error={this.state.error.message} onRetry={() => this.setState({ error: null })} />;
     }
     return this.props.children;

@@ -11,6 +11,10 @@
 // Solo la PC (service role) escribe en consulta_pin.
 // ============================================================
 
+// La app (src-tauri/src/commands/sync.rs) guarda el PIN con bcrypt.
+// bcryptjs es puro JS y corre en el runtime de Supabase Edge Functions.
+import bcrypt from "npm:bcryptjs@2.4.3";
+
 const ALLOWED_TABLES = new Set([
   "products",
   "store_inventory",
@@ -45,6 +49,24 @@ async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)]
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+// Verifica el PIN contra el hash almacenado por la app.
+// - bcrypt (`$2a$`/`$2b$`/`$2y$`): formato actual (sync.rs sube el hash bcrypt).
+// - SHA-256 hex de 64 caracteres: ruta legacy de versiones anteriores.
+async function verifyPin(pin: string, stored: string): Promise<boolean> {
+  if (/^\$2[aby]\$/.test(stored)) {
+    try {
+      return await bcrypt.compare(pin, stored);
+    } catch {
+      return false;
+    }
+  }
+  if (/^[0-9a-f]{64}$/i.test(stored)) {
+    const inputHash = await sha256Hex(pin);
+    return inputHash === stored.toLowerCase();
+  }
+  return false;
 }
 
 function randomHex(bytes = 32): string {
@@ -88,8 +110,7 @@ async function login(pin: string): Promise<Response> {
     return json({ error: "PIN no configurado en el sistema" }, 403);
   }
 
-  const inputHash = await sha256Hex(pin);
-  if (inputHash !== stored) {
+  if (!(await verifyPin(pin, stored))) {
     return json({ error: "PIN incorrecto" }, 403);
   }
 

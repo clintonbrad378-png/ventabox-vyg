@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use crate::applog;
 use crate::license::LicenseGuard;
 
-const EXPECTED_TABLES: [&str; 35] = [
+const EXPECTED_TABLES: [&str; 37] = [
     "products",
     "store_inventory",
     "movements",
@@ -41,6 +41,8 @@ const EXPECTED_TABLES: [&str; 35] = [
     "credit_payments",
     "caja_sesiones",
     "caja_movimientos",
+    "unidades_medida",
+    "medios_basicos",
 ];
 
 /// Se asegura de que `table` exista creándola si falta (para bases creadas
@@ -1135,6 +1137,37 @@ impl Database {
         asegurar_columna(&conn, "sales", "monto_pagado", "monto_pagado REAL NOT NULL DEFAULT 0");
         conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_sales_cliente ON sales(cliente_id);")?;
 
+        // Catálogo configurable de unidades de medida (v38). Es configuración
+        // local del equipo: no se sincroniza a Supabase ni a la LAN.
+        asegurar_tabla(
+            &conn,
+            "unidades_medida",
+            "CREATE TABLE IF NOT EXISTS unidades_medida (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                created_at TEXT NOT NULL
+            )",
+        );
+
+        // Medios básicos del local (v39): insumos, muebles y herramientas con
+        // su costo estimado. Local del equipo, como `business_expenses`.
+        // `gasto_id` apunta al gasto creado al marcarlo comprado y evita
+        // duplicarlo si se desmarca y se vuelve a marcar.
+        asegurar_tabla(
+            &conn,
+            "medios_basicos",
+            "CREATE TABLE IF NOT EXISTS medios_basicos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                costo REAL NOT NULL DEFAULT 0,
+                cantidad INTEGER NOT NULL DEFAULT 1,
+                comprado INTEGER NOT NULL DEFAULT 0,
+                fecha_compra TEXT,
+                gasto_id INTEGER,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )",
+        );
+
         // Métodos de pago cubanos, referencia/comisión y multimoneda (v36).
         for (columna, ddl) in [
             ("metodo_pago", "metodo_pago TEXT NOT NULL DEFAULT ''"),
@@ -1366,13 +1399,9 @@ impl Database {
                 let num_roles: i64 = c
                     .query_row("SELECT COUNT(*) FROM roles", [], |row| row.get(0))?;
                 if num_roles == 0 {
-                    let todas: [&str; 20] = [
-                        "dashboard", "ventas", "ventas-credito", "inventario-tienda",
-                        "inventario-general", "entrantes", "almacenes", "movimientos",
-                        "historial", "almanaque", "reportes", "merma", "gastos",
-                        "menu-venta", "cadena", "negocios", "configuracion",
-                        "empleados", "distribuidores", "mi-caja",
-                    ];
+                    // Catálogo vigente de secciones: una sola fuente de verdad
+                    // (al agregar una sección nueva el Gerente inicial la recibe).
+                    let todas = crate::commands::access::TODAS_LAS_SECCIONES;
                     let dependiente: [&str; 3] = ["ventas", "ventas-credito", "mi-caja"];
                     let gerente_id: i64 = c.query_row(
                         "INSERT INTO roles (nombre, descripcion, es_sistema, created_at, updated_at)
@@ -1615,6 +1644,65 @@ impl Database {
             })?;
         }
 
+        // Catálogo de unidades de medida (v38). La tabla se asegura en
+        // `initialize`; aquí se deduplica por si la tabla viniera de una
+        // versión intermedia sin UNIQUE, se crea el índice único y se
+        // siembran valores iniciales UNA sola vez: la migración no se repite
+        // en cada arranque, así que una unidad borrada no "resucita".
+        if current_version < 38 {
+            migrar_en_transaccion(&conn, |c| {
+                // Crear el índice único fallaría con duplicados
+                // case-insensitive ('KG' y 'kg') y, al correr dentro de la
+                // transacción, impediría arrancar la app. Se conserva la fila
+                // más antigua (MIN(id)) de cada nombre NOCASE.
+                c.execute(
+                    "DELETE FROM unidades_medida
+                     WHERE id NOT IN (
+                         SELECT MIN(id) FROM unidades_medida GROUP BY nombre COLLATE NOCASE
+                     )",
+                    [],
+                )?;
+                c.execute_batch(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_unidades_medida_nombre
+                        ON unidades_medida(nombre COLLATE NOCASE);",
+                )?;
+                let now = ahora();
+                for unidad in ["Unidades", "KG", "Libras", "G", "Litros"] {
+                    c.execute(
+                        "INSERT OR IGNORE INTO unidades_medida (nombre, created_at) VALUES (?1, ?2)",
+                        rusqlite::params![unidad, now],
+                    )?;
+                }
+                // Unidades ya usadas en el catálogo de productos y en tienda.
+                c.execute(
+                    "INSERT OR IGNORE INTO unidades_medida (nombre, created_at)
+                     SELECT DISTINCT TRIM(unidad_medida), ?1 FROM products
+                     WHERE TRIM(COALESCE(unidad_medida, '')) != ''",
+                    rusqlite::params![now],
+                )?;
+                c.execute(
+                    "INSERT OR IGNORE INTO unidades_medida (nombre, created_at)
+                     SELECT DISTINCT TRIM(unidad_medida), ?1 FROM store_inventory
+                     WHERE TRIM(COALESCE(unidad_medida, '')) != ''",
+                    rusqlite::params![now],
+                )?;
+                registrar_migracion(c, 38)
+            })?;
+        }
+
+        // Medios básicos del local (v39). La tabla se asegura en
+        // `initialize`; aquí solo se crea el índice de los pendientes y se
+        // marca la versión.
+        if current_version < 39 {
+            migrar_en_transaccion(&conn, |c| {
+                c.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_medios_basicos_comprado
+                        ON medios_basicos(comprado);",
+                )?;
+                registrar_migracion(c, 39)
+            })?;
+        }
+
         Ok(())
     }
 
@@ -1659,7 +1747,7 @@ mod tests {
     }
 
     #[test]
-    fn esquema_v37_tiene_metodos_pago_moneda_y_bloqueo_licencia() {
+    fn esquema_v38_tiene_metodos_pago_moneda_y_bloqueo_licencia() {
         let dir = temp_dir("v37");
         let db = Database::new(dir.clone()).unwrap();
         let conn = db.conn.lock().unwrap();
@@ -1695,7 +1783,7 @@ mod tests {
         let version: i64 = conn
             .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 37);
+        assert_eq!(version, 39);
         drop(stmt);
         drop(conn);
         fs::remove_dir_all(&dir).ok();
@@ -1721,11 +1809,11 @@ mod tests {
     }
 
     #[test]
-    fn reapertura_reinstala_v37_conservando_puntos_wifi() {
-        // Simula una base que ya tenía datos y a la que le falta el registro
-        // de v37 en schema_migrations: al reabrir se reaplica la migración sin
-        // perder filas ni valores.
-        let dir = temp_dir("reapertura_v37");
+    fn reapertura_reinstala_v38_conservando_puntos_wifi() {
+        // Simula una base que ya tenía datos y a la que le faltan los
+        // registros de v37/v38 en schema_migrations: al reabrir se
+        // reaplican las migraciones pendientes sin perder filas ni valores.
+        let dir = temp_dir("reapertura_v38");
         {
             let db = Database::new(dir.clone()).unwrap();
             let conn = db.conn.lock().unwrap();
@@ -1741,7 +1829,7 @@ mod tests {
                 [],
             )
             .unwrap();
-            conn.execute("DELETE FROM schema_migrations WHERE version = 37", [])
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 37", [])
                 .unwrap();
         }
         {
@@ -1750,7 +1838,7 @@ mod tests {
             let version: i64 = conn
                 .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(version, 37, "v37 debe volver a registrarse");
+            assert_eq!(version, 39, "v37/v38/v39 deben volver a registrarse");
             let columnas: Vec<String> = {
                 let mut stmt = conn.prepare("PRAGMA table_info(wifi_puntos)").unwrap();
                 stmt.query_map([], |r| r.get::<_, String>(1))
@@ -1775,6 +1863,129 @@ mod tests {
                 filas,
                 vec![("p-1".to_string(), 0), ("p-2".to_string(), 1)],
                 "las filas y sus valores deben quedar intactos"
+            );
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migracion_v38_siembra_unidades_una_sola_vez() {
+        let dir = temp_dir("unidades_v38");
+        {
+            let db = Database::new(dir.clone()).unwrap();
+            let conn = db.conn.lock().unwrap();
+            // Simula una unidad borrada por el usuario.
+            conn.execute("DELETE FROM unidades_medida WHERE nombre = 'Libras'", [])
+                .unwrap();
+        }
+        {
+            // Reabrir en el estado normal no vuelve a sembrar.
+            let db = Database::new(dir.clone()).unwrap();
+            let conn = db.conn.lock().unwrap();
+            let libras: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM unidades_medida WHERE nombre = 'Libras'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(libras, 0, "la siembra no debe repetirse en cada arranque");
+
+            // Base anterior al catálogo: producto con una unidad no listada y
+            // sin la marca de v38, como si la migración aún no hubiera corrido.
+            conn.execute(
+                "INSERT INTO products (nombre, precio_unitario, unidad_medida, activo, created_at, updated_at)
+                 VALUES ('Harina', 5, 'Bolsas', 1, '2026-01-01 10:00:00', '2026-01-01 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 38", [])
+                .unwrap();
+        }
+        {
+            let db = Database::new(dir.clone()).unwrap();
+            let conn = db.conn.lock().unwrap();
+            let bolsas: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM unidades_medida WHERE nombre = 'Bolsas'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(bolsas, 1, "las unidades ya usadas deben sembrarse");
+            // v38 se reaplicó (la siembra de arriba lo demuestra) y v39 sigue
+            // registrada: el máximo es 39.
+            let version: i64 = conn
+                .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, 39);
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn migracion_v38_deduplica_antes_del_indice_unico() {
+        // Una base "intermedia" pudo crear unidades_medida sin UNIQUE y tener
+        // 'KG' y 'kg'. El CREATE UNIQUE INDEX fallaría y la app no arrancaría.
+        let dir = temp_dir("unidades_dup");
+        {
+            let db = Database::new(dir.clone()).unwrap();
+            let conn = db.conn.lock().unwrap();
+            conn.execute("DROP TABLE unidades_medida", []).unwrap();
+            conn.execute(
+                "CREATE TABLE unidades_medida (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    nombre TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO unidades_medida (nombre, created_at) VALUES
+                    ('KG', '2026-01-01 10:00:00'),
+                    ('kg', '2026-01-02 10:00:00'),
+                    ('Libras', '2026-01-03 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM schema_migrations WHERE version >= 38", [])
+                .unwrap();
+        }
+        {
+            let db = Database::new(dir.clone()).unwrap();
+            let conn = db.conn.lock().unwrap();
+            let duplicados: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM (
+                        SELECT nombre FROM unidades_medida
+                        GROUP BY nombre COLLATE NOCASE HAVING COUNT(*) > 1
+                     )",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(duplicados, 0, "no deben quedar duplicados NOCASE");
+            // Se conserva la fila más antigua (MIN(id)).
+            let (id, created_at): (i64, String) = conn
+                .query_row(
+                    "SELECT id, created_at FROM unidades_medida WHERE nombre = 'KG' COLLATE NOCASE",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(id, 1);
+            assert_eq!(created_at, "2026-01-01 10:00:00");
+            // El índice único existe de verdad: 'kg' choca con 'KG' (NOCASE).
+            let err = conn
+                .execute(
+                    "INSERT INTO unidades_medida (nombre, created_at) VALUES ('kg', '2026-01-04 10:00:00')",
+                    [],
+                )
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("UNIQUE"),
+                "se esperaba error UNIQUE, llegó: {err}"
             );
         }
         fs::remove_dir_all(&dir).ok();

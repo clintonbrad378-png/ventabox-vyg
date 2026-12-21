@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   CalendarDays, ChevronLeft, ChevronRight, Printer, Download,
   RefreshCw, DollarSign, TrendingUp, Wallet, Archive, ShoppingCart,
-  Banknote, Smartphone, BarChart3, Store, CalendarRange,
+  Banknote, Smartphone, BarChart3, Store, CalendarRange, FileSpreadsheet,
 } from "lucide-react";
 import {
   Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend,
@@ -14,6 +14,7 @@ import { useLang, localeLang } from "../i18n";
 import { fmt2 } from "../utils/numbers";
 import { fechaLocal } from "../utils/date";
 import { applyDocumentPage } from "../utils/print";
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
 import { Button, SectionCard, KpiCard, Input, Select } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
@@ -55,7 +56,8 @@ export default function Almanaque() {
   const [loading, setLoading] = useState(true);
   const [loadingMes, setLoadingMes] = useState(true);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportandoDia, setExportandoDia] = useState(null); // "pdf" | "excel" | null
+  const [exportandoPeriodo, setExportandoPeriodo] = useState(null);
 
   // ---- Resumen por período (semana / mes / año / personalizado) ----
   const [periodo, setPeriodo] = useState("mes");
@@ -442,42 +444,46 @@ export default function Almanaque() {
     }, 100);
   };
 
-  async function handleExportPdf() {
-    setExportando(true);
-    try {
-      const rows = [];
-      for (const v of ventas) {
-        for (const item of v.items || []) {
-          rows.push([
-            `#${v.id} ${(v.created_at || "").slice(11, 16)}`,
-            item.nombre,
-            fmt2(item.cantidad),
-            `$${Number(item.precio_unitario || 0).toFixed(2)}`,
-            `$${Number(item.subtotal || 0).toFixed(2)}`,
-          ]);
-        }
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadDia() {
+    const rows = [];
+    for (const v of ventas) {
+      for (const item of v.items || []) {
+        rows.push([
+          `#${v.id} ${(v.created_at || "").slice(11, 16)}`,
+          item.nombre,
+          fmt2(item.cantidad),
+          `$${Number(item.precio_unitario || 0).toFixed(2)}`,
+          `$${Number(item.subtotal || 0).toFixed(2)}`,
+        ]);
       }
-      if (rows.length === 0) rows.push([t("Sin ventas"), "", "", "", ""]);
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: `${t("Almanaque")} — ${fecha} (${nombreNegocioSel})`,
-          subtitle: `${t("Ventas")}: $${tot.ventas.toFixed(2)} | ${t("Gastos")}: $${tot.gastos.toFixed(2)} | ${t("Mermas")}: $${tot.mermas.toFixed(2)} | ${t("Neta")}: $${tot.neta.toFixed(2)}`,
-          columns: [
-            { header: t("Venta"), align: "left", width: 0.24 },
-            { header: t("Producto"), align: "left", width: 0.34 },
-            { header: t("Cant"), align: "right", width: 0.1 },
-            { header: t("P/Vta"), align: "right", width: 0.14 },
-            { header: t("Subtotal"), align: "right", width: 0.18 },
-          ],
-          rows,
-          footer: [t("Total ventas"), "", "", "", `$${tot.ventas.toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+    }
+    if (rows.length === 0) rows.push([t("Sin ventas"), "", "", "", ""]);
+    return {
+      title: `${t("Almanaque")} — ${fecha} (${nombreNegocioSel})`,
+      subtitle: `${t("Ventas")}: $${tot.ventas.toFixed(2)} | ${t("Gastos")}: $${tot.gastos.toFixed(2)} | ${t("Mermas")}: $${tot.mermas.toFixed(2)} | ${t("Neta")}: $${tot.neta.toFixed(2)}`,
+      columns: [
+        { header: t("Venta"), align: "left", width: 0.24 },
+        { header: t("Producto"), align: "left", width: 0.34 },
+        { header: t("Cant"), align: "right", width: 0.1 },
+        { header: t("P/Vta"), align: "right", width: 0.14 },
+        { header: t("Subtotal"), align: "right", width: 0.18 },
+      ],
+      rows,
+      footer: [t("Total ventas"), "", "", "", `$${tot.ventas.toFixed(2)}`],
+    };
+  }
+
+  async function handleExportDia(formato) {
+    if (exportandoDia) return;
+    setExportandoDia(formato);
+    try {
+      const path = await exportarDocumento(formato, construirPayloadDia());
+      success(t(claveGuardado(formato), { ruta: path }));
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoDia(null);
     }
   }
 
@@ -486,36 +492,38 @@ export default function Almanaque() {
     ...negocios.map((n) => ({ value: String(n.id), label: n.nombre })),
   ];
 
-  async function handleExportPeriodoPdf() {
-    if (!resPeriodo) return;
-    setExportando(true);
+  function construirPayloadPeriodo() {
+    const rows = resPeriodo.items.slice(0, 300).map((it) => [
+      it.nombre,
+      fmt2(it.cantidad),
+      `$${it.total.toFixed(2)}`,
+      `$${it.ganancia.toFixed(2)}`,
+    ]);
+    if (rows.length === 0) rows.push([t("Sin ventas"), "", "", ""]);
+    return {
+      title: `${t("Resumen")} ${etiquetaTipoPeriodo} ${rangoPeriodo.desde} — ${rangoPeriodo.hasta} (${nombreNegocioSel})`,
+      subtitle: `${t("Ventas")}: $${resPeriodo.ventas.toFixed(2)} (${resPeriodo.n}) | ${t("Egresos")}: $${resPeriodo.egresos.toFixed(2)} | ${t("Neta")}: $${resPeriodo.neta.toFixed(2)}`,
+      columns: [
+        { header: t("Producto"), align: "left", width: 0.4 },
+        { header: t("Cant"), align: "right", width: 0.14 },
+        { header: t("Total"), align: "right", width: 0.23 },
+        { header: t("Ganancia"), align: "right", width: 0.23 },
+      ],
+      rows,
+      footer: [t("Totales"), `${resPeriodo.n} ${t("ventas")}`, `$${resPeriodo.ventas.toFixed(2)}`, `$${resPeriodo.bruta.toFixed(2)}`],
+    };
+  }
+
+  async function handleExportPeriodo(formato) {
+    if (!resPeriodo || exportandoPeriodo) return;
+    setExportandoPeriodo(formato);
     try {
-      const rows = resPeriodo.items.slice(0, 300).map((it) => [
-        it.nombre,
-        fmt2(it.cantidad),
-        `$${it.total.toFixed(2)}`,
-        `$${it.ganancia.toFixed(2)}`,
-      ]);
-      if (rows.length === 0) rows.push([t("Sin ventas"), "", "", ""]);
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: `${t("Resumen")} ${etiquetaTipoPeriodo} ${rangoPeriodo.desde} — ${rangoPeriodo.hasta} (${nombreNegocioSel})`,
-          subtitle: `${t("Ventas")}: $${resPeriodo.ventas.toFixed(2)} (${resPeriodo.n}) | ${t("Egresos")}: $${resPeriodo.egresos.toFixed(2)} | ${t("Neta")}: $${resPeriodo.neta.toFixed(2)}`,
-          columns: [
-            { header: t("Producto"), align: "left", width: 0.4 },
-            { header: t("Cant"), align: "right", width: 0.14 },
-            { header: t("Total"), align: "right", width: 0.23 },
-            { header: t("Ganancia"), align: "right", width: 0.23 },
-          ],
-          rows,
-          footer: [t("Totales"), `${resPeriodo.n} ${t("ventas")}`, `$${resPeriodo.ventas.toFixed(2)}`, `$${resPeriodo.bruta.toFixed(2)}`],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadPeriodo());
+      success(t(claveGuardado(formato), { ruta: path }));
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportandoPeriodo(null);
     }
   }
 
@@ -541,8 +549,11 @@ export default function Almanaque() {
             <Button variant="outline" icon={RefreshCw} onClick={() => { cargarDia(fecha, negocio); cargarMarcas(negocio); cargarMensual(negocio); cargarPeriodo(rangoPeriodo.desde, rangoPeriodo.hasta, negocio); }} disabled={loading}>
               {t("Actualizar")}
             </Button>
-            <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando} disabled={loading}>
-              {exportando ? t("Generando...") : t("Exportar PDF")}
+            <Button variant="secondary" icon={Download} onClick={() => handleExportDia("pdf")} isLoading={exportandoDia === "pdf"} disabled={loading || exportandoDia !== null}>
+              {exportandoDia === "pdf" ? t("Generando...") : t("Exportar PDF")}
+            </Button>
+            <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExportDia("excel")} isLoading={exportandoDia === "excel"} disabled={loading || exportandoDia !== null}>
+              {exportandoDia === "excel" ? t("Generando...") : t("Exportar Excel")}
             </Button>
             <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing} disabled={loading}>
               {printing ? t("Preparando...") : t("Imprimir")}
@@ -749,8 +760,11 @@ export default function Almanaque() {
               className="mt-10"
               action={(
                 <div className="no-print">
-                  <Button variant="secondary" size="sm" icon={Download} onClick={handleExportPeriodoPdf} isLoading={exportando} disabled={!resPeriodo || loadingPeriodo}>
-                    {exportando ? t("Generando...") : t("Resumen PDF")}
+                  <Button variant="secondary" size="sm" icon={Download} onClick={() => handleExportPeriodo("pdf")} isLoading={exportandoPeriodo === "pdf"} disabled={!resPeriodo || loadingPeriodo || exportandoPeriodo !== null}>
+                    {exportandoPeriodo === "pdf" ? t("Generando...") : t("Resumen PDF")}
+                  </Button>
+                  <Button variant="secondary" size="sm" icon={FileSpreadsheet} onClick={() => handleExportPeriodo("excel")} isLoading={exportandoPeriodo === "excel"} disabled={!resPeriodo || loadingPeriodo || exportandoPeriodo !== null}>
+                    {exportandoPeriodo === "excel" ? t("Generando...") : t("Resumen Excel")}
                   </Button>
                 </div>
               )}

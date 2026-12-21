@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Plus, Pencil, Search, List, Trash2, RefreshCw, Package, Printer, Download } from "lucide-react";
+import { Plus, Pencil, Search, List, Trash2, Package, Printer, Download, FileSpreadsheet } from "lucide-react";
 import { parseNum, a2, fmt2 } from "../utils/numbers";
 import { useToast } from "@hooks/useToast";
 import { useLang, localeLang } from "../i18n";
@@ -10,8 +10,8 @@ import {
 } from "../components/ui";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 import { applyDocumentPage } from "../utils/print";
-
-const unidades = ["Unidades", "KG", "Libras", "G", "Litros"];
+import { exportarDocumento, claveGuardado } from "../utils/exportar";
+import UnidadMedidaSelect from "../components/UnidadMedidaSelect";
 
 export default function InventarioGeneral() {
   const { success, error } = useToast();
@@ -37,7 +37,7 @@ export default function InventarioGeneral() {
   const [loading, setLoading] = useState(true);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
   const [printing, setPrinting] = useState(false);
-  const [exportando, setExportando] = useState(false);
+  const [exportando, setExportando] = useState(null); // "pdf" | "excel" | null
   const dropdownRef = useRef(null);
 
   const cargar = useCallback(async () => {
@@ -182,43 +182,47 @@ export default function InventarioGeneral() {
     setShowPrintPreview(true);
   }
 
-  async function handleExportPdf() {
-    setExportando(true);
+  // Payload único: lo comparten la exportación a PDF y la exportación a Excel.
+  function construirPayloadExport() {
+    const almacenNombre = almacenId ? (almacenes.find(a => String(a.id) === almacenId)?.nombre || t("Inventario General")) : t("Inventario General");
+    return {
+      title: t("Inventario General"),
+      subtitle: `${almacenNombre} — ${new Date().toLocaleDateString(localeLang(lang))}`,
+      columns: [
+        { header: t("Nombre"), align: "left", width: 0.3 },
+        { header: t("Categoría"), align: "left", width: 0.15 },
+        { header: t("Stock"), align: "right", width: 0.15 },
+        { header: t("Stock Mín"), align: "right", width: 0.12 },
+        { header: t("P. Costo"), align: "right", width: 0.28 },
+      ],
+      rows: filtrados.map(p => [
+        p.nombre,
+        p.categoria || "—",
+        `${fmt2(p.cantidad_general)} ${p.unidad_medida}`,
+        `${fmt2(p.stock_minimo || 0)}`,
+        `$${p.precio_unitario.toFixed(2)}`,
+      ]),
+      footer: [
+        t("Totales"),
+        "",
+        filtrados.reduce((s, p) => s + p.cantidad_general, 0).toFixed(2),
+        "",
+        `$${filtrados.reduce((s, p) => s + p.precio_unitario * p.cantidad_general, 0).toFixed(2)}`,
+      ],
+    };
+  }
+
+  async function handleExport(formato) {
+    if (exportando) return;
+    setExportando(formato);
     try {
-      const almacenNombre = almacenId ? (almacenes.find(a => String(a.id) === almacenId)?.nombre || t("Inventario General")) : t("Inventario General");
-      const path = await invoke("exportar_pdf", {
-        input: {
-          title: t("Inventario General"),
-          subtitle: `${almacenNombre} — ${new Date().toLocaleDateString(localeLang(lang))}`,
-          columns: [
-            { header: t("Nombre"), align: "left", width: 0.3 },
-            { header: t("Categoría"), align: "left", width: 0.15 },
-            { header: t("Stock"), align: "right", width: 0.15 },
-            { header: t("Stock Mín"), align: "right", width: 0.12 },
-            { header: t("P. Costo"), align: "right", width: 0.28 },
-          ],
-          rows: filtrados.map(p => [
-            p.nombre,
-            p.categoria || "—",
-            `${fmt2(p.cantidad_general)} ${p.unidad_medida}`,
-            `${fmt2(p.stock_minimo || 0)}`,
-            `$${p.precio_unitario.toFixed(2)}`,
-          ]),
-          footer: [
-            t("Totales"),
-            "",
-            filtrados.reduce((s, p) => s + p.cantidad_general, 0).toFixed(2),
-            "",
-            `$${filtrados.reduce((s, p) => s + p.precio_unitario * p.cantidad_general, 0).toFixed(2)}`,
-          ],
-        },
-      });
-      success(t("PDF guardado en: {ruta}", { ruta: path }));
+      const path = await exportarDocumento(formato, construirPayloadExport());
+      success(t(claveGuardado(formato), { ruta: path }));
       setShowPrintPreview(false);
     } catch (e) {
       if (e !== "Export cancelled") error(String(e));
     } finally {
-      setExportando(false);
+      setExportando(null);
     }
   }
 
@@ -464,8 +468,11 @@ export default function InventarioGeneral() {
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
           <Button variant="secondary" onClick={() => setShowPrintPreview(false)}>{t("Cerrar")}</Button>
-          <Button variant="secondary" icon={Download} onClick={handleExportPdf} isLoading={exportando}>
-            {exportando ? t("Generando...") : t("Exportar PDF")}
+          <Button variant="secondary" icon={Download} onClick={() => handleExport("pdf")} isLoading={exportando === "pdf"} disabled={exportando !== null}>
+            {exportando === "pdf" ? t("Generando...") : t("Exportar PDF")}
+          </Button>
+          <Button variant="secondary" icon={FileSpreadsheet} onClick={() => handleExport("excel")} isLoading={exportando === "excel"} disabled={exportando !== null}>
+            {exportando === "excel" ? t("Generando...") : t("Exportar Excel")}
           </Button>
           <Button variant="primary" icon={Printer} onClick={handlePrint} isLoading={printing}>
             {printing ? t("Preparando...") : t("Imprimir")}
@@ -562,11 +569,9 @@ export default function InventarioGeneral() {
             onChange={(e) => setForm({ ...form, stock_minimo: e.target.value })}
             placeholder={t("0 = sin alerta")}
           />
-          <Select
-            label={t("Unidad de Medida")}
+          <UnidadMedidaSelect
             value={form.unidad_medida}
-            onChange={(e) => setForm({ ...form, unidad_medida: e.target.value })}
-            options={unidades.map(u => ({ value: u, label: u }))}
+            onChange={(u) => setForm({ ...form, unidad_medida: u })}
           />
         </div>
         <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-surface-700">
