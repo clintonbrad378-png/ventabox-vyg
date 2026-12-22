@@ -84,6 +84,19 @@ jobs:
         env:
           NDK_HOME: ${{ env.NDK_HOME }}
 
+      # La plantilla de Tauri trae los íconos por defecto; regeneramos los
+      # mipmap legacy del APK desde el ícono propio de la app.
+      - name: Aplicar íconos de la app al proyecto Android
+        working-directory: gerente-mobile
+        run: |
+          set -euo pipefail
+          OUT="/tmp/ventabox-gerente-android-icons"
+          rm -rf "$OUT"
+          npm run tauri -- icon src-tauri/icons/icon.png -o "$OUT/out"
+          for D in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp "$OUT/out/android/mipmap-$D/"*.png "src-tauri/gen/android/app/src/main/res/mipmap-$D/"
+          done
+
       # La app se conecta por WiFi a la PC en la red local usando http:// (sin
       # TLS). El manifest generado solo permite tráfico en claro en debug, así
       # que lo habilitamos también en release. Es SOLO para la red local.
