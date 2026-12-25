@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Banknote, Calculator, Clock, Lock, Package, RefreshCw, ShoppingCart, Unlock, Wallet,
@@ -77,6 +77,13 @@ export default function MiCaja() {
   const [contadoManual, setContadoManual] = useState("");
   const [notasCierre, setNotasCierre] = useState("");
   const [confirmarCierre, setConfirmarCierre] = useState(false);
+  const [cerrando, setCerrando] = useState(false);
+  const [verificando, setVerificando] = useState(false);
+  // Guardas síncronas contra doble toque: el estado de React se aplica después
+  // del handler y dos toques rápidos podrían abrir/cerrar/enviar dos veces.
+  const abriendoRef = useRef(false);
+  const cerrandoRef = useRef(false);
+  const registrandoRef = useRef(false);
 
   const cargarResumen = useCallback(async () => {
     setCargandoResumen(true);
@@ -112,14 +119,14 @@ export default function MiCaja() {
   const sesionesPc = Array.isArray(cajaPc?.sesiones) ? cajaPc.sesiones : [];
   const ventasHoy = Array.isArray(sync.datos.ventas_hoy) ? sync.datos.ventas_hoy : null;
   const esperadoPc = Number(sesionPc?.esperado_actual) || 0;
-  const movimientosPc = sesionPc?.movimientos || [];
+  const movimientosPc = Array.isArray(sesionPc?.movimientos) ? sesionPc.movimientos : [];
   const opsCaja = sync.ops.filter((o) => o.tipo === "caja_movimiento").length;
 
   const totalDenominaciones = useMemo(
     () => DENOMINACIONES.reduce((s, d) => s + d * (parseInt(conteo[d], 10) || 0), 0),
     [conteo]
   );
-  const efectivoContado = usarConteo ? totalDenominaciones : (parseNum(contadoManual) || 0);
+  const efectivoContado = usarConteo ? totalDenominaciones : parseNum(contadoManual);
   const diferencia = efectivoContado - esperadoPc;
   const conteoVacio = DENOMINACIONES.every((d) => !String(conteo[d] ?? "").trim());
   const sinConteo = (usarConteo && conteoVacio) || (!usarConteo && !String(contadoManual).trim());
@@ -128,53 +135,150 @@ export default function MiCaja() {
   const totalRecaudadoExistencias = existencias.reduce((s, e) => s + (Number(e.importe) || 0), 0);
 
   async function abrirTurnoPc() {
+    if (abriendoRef.current) return;
     const fondo = parseNum(fondoInicial) || 0;
     if (fondo < 0) {
       error(t("El fondo inicial no puede ser negativo"));
       return;
     }
-    const r = await sync.operarCaja("caja_apertura", { fondo_inicial: fondo, usuario: null });
-    if (r) setFondoInicial("");
+    abriendoRef.current = true;
+    try {
+      const r = await sync.operarCaja("caja_apertura", { fondo_inicial: fondo, usuario: null });
+      if (r) setFondoInicial("");
+    } finally {
+      abriendoRef.current = false;
+    }
   }
 
-  function verificarCuadre() {
+  async function verificarCuadre() {
     if (sinConteo) {
       error(t("Ingresa el conteo de billetes"));
       return;
     }
-    if (Math.abs(diferencia) <= 0.005) {
-      success(t("Cuadre correcto"));
-    } else if (diferencia < 0) {
-      error(t("Falta dinero: {monto}", { monto: fmt2(Math.abs(diferencia)) }));
-    } else {
-      warning(t("Sobra dinero: {monto}", { monto: fmt2(diferencia) }));
+    if (!usarConteo) {
+      const manual = parseNum(contadoManual);
+      if (!Number.isFinite(manual)) {
+        error(t("El efectivo contado no es un número válido"));
+        return;
+      }
+      if (manual < 0) {
+        error(t("El efectivo contado no puede ser negativo"));
+        return;
+      }
+    }
+    setVerificando(true);
+    try {
+      // El esperado del espejo puede estar viejo: se baja el estado antes de
+      // comparar y, si falla, no se muestra un cuadre con cifras viejas.
+      const foto = await sync.sincronizarEstado(null, { silencioso: true });
+      if (!foto) return;
+      const sesionFresca = foto.espejo.datos.caja?.sesion;
+      if (!sesionFresca) {
+        error(t("No hay turno abierto en la PC."));
+        return;
+      }
+      const esperado = Number(sesionFresca.esperado_actual) || 0;
+      const dif = efectivoContado - esperado;
+      if (Math.abs(dif) <= 0.005) {
+        success(t("Cuadre correcto"));
+      } else if (dif < 0) {
+        error(t("Falta dinero: {monto}", { monto: fmt2(Math.abs(dif)) }));
+      } else {
+        warning(t("Sobra dinero: {monto}", { monto: fmt2(dif) }));
+      }
+    } finally {
+      setVerificando(false);
+    }
+  }
+
+  // Abre el diálogo de cierre con el esperado recién bajado de la PC: la
+  // diferencia que se confirma no depende de una sincronización vieja.
+  async function pedirCierre() {
+    if (sinConteo) {
+      error(t("Ingresa el conteo de billetes"));
+      return;
+    }
+    if (!usarConteo) {
+      const manual = parseNum(contadoManual);
+      if (!Number.isFinite(manual)) {
+        error(t("El efectivo contado no es un número válido"));
+        return;
+      }
+      if (manual < 0) {
+        error(t("El efectivo contado no puede ser negativo"));
+        return;
+      }
+    }
+    if (cerrandoRef.current) return;
+    cerrandoRef.current = true;
+    setCerrando(true);
+    try {
+      const foto = await sync.sincronizarEstado(null, { silencioso: true });
+      if (!foto) return;
+      if (!foto.espejo.datos.caja?.sesion) {
+        error(t("No hay turno abierto en la PC."));
+        return;
+      }
+      setConfirmarCierre(true);
+    } finally {
+      cerrandoRef.current = false;
+      setCerrando(false);
     }
   }
 
   async function cerrarTurnoPc() {
+    if (cerrandoRef.current) return;
     if (sinConteo) {
       error(t("Ingresa el conteo de billetes"));
       return;
     }
-    const r = await sync.operarCaja("caja_cierre", {
-      efectivo_contado: efectivoContado,
-      notas: notasCierre.trim() || null,
-    });
-    setConfirmarCierre(false);
-    if (r) {
-      setConteo({});
-      setUsarConteo(true);
-      setContadoManual("");
-      setNotasCierre("");
+    if (!usarConteo) {
+      const manual = parseNum(contadoManual);
+      if (!Number.isFinite(manual)) {
+        error(t("El efectivo contado no es un número válido"));
+        return;
+      }
+      if (manual < 0) {
+        error(t("El efectivo contado no puede ser negativo"));
+        return;
+      }
+    }
+    cerrandoRef.current = true;
+    setCerrando(true);
+    try {
+      // Última foto antes de cerrar: si no se puede, no se opera a ciegas.
+      const foto = await sync.sincronizarEstado(null, { silencioso: true });
+      if (!foto) return;
+      if (!foto.espejo.datos.caja?.sesion) {
+        error(t("No hay turno abierto en la PC."));
+        setConfirmarCierre(false);
+        return;
+      }
+      const r = await sync.operarCaja("caja_cierre", {
+        efectivo_contado: efectivoContado,
+        notas: notasCierre.trim() || null,
+      });
+      if (r) {
+        setConteo({});
+        setUsarConteo(true);
+        setContadoManual("");
+        setNotasCierre("");
+        setConfirmarCierre(false);
+      }
+    } finally {
+      cerrandoRef.current = false;
+      setCerrando(false);
     }
   }
 
   async function registrarMovimiento() {
+    if (registrandoRef.current) return;
     const monto = parseNum(movMonto) || 0;
     if (!(monto > 0)) {
       error(t("El monto debe ser mayor a 0"));
       return;
     }
+    registrandoRef.current = true;
     setRegistrando(true);
     try {
       await encolarOp("caja_movimiento", {
@@ -189,6 +293,7 @@ export default function MiCaja() {
     } catch (e) {
       error(String(e?.message || e));
     } finally {
+      registrandoRef.current = false;
       setRegistrando(false);
     }
   }
@@ -395,6 +500,7 @@ export default function MiCaja() {
             variant="outline"
             onClick={registrarMovimiento}
             isLoading={registrando}
+            disabled={!sesionPc}
             className="col-span-2"
             fullWidth
           >
@@ -420,6 +526,7 @@ export default function MiCaja() {
           icon={Calculator}
           defaultOpen={false}
           contentClassName="p-4"
+          onToggle={(abierto) => { if (abierto) sync.sincronizarEstado(); }}
         >
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-3 rounded-xl border border-surface-700 bg-surface-900/40 px-3 py-2">
@@ -525,14 +632,14 @@ export default function MiCaja() {
             />
 
             <div className="grid grid-cols-2 gap-2">
-              <Button variant="outline" onClick={verificarCuadre}>
+              <Button variant="outline" onClick={verificarCuadre} isLoading={verificando}>
                 {t("Verificar cuadre")}
               </Button>
               <Button
                 variant="danger"
                 icon={Lock}
-                onClick={() => setConfirmarCierre(true)}
-                isLoading={sync.operandoCaja}
+                onClick={pedirCierre}
+                isLoading={cerrando}
                 disabled={sinConteo || !sync.hayDestino}
               >
                 {t("Cerrar turno en la PC")}
@@ -741,7 +848,7 @@ export default function MiCaja() {
 
       <ConfirmDialog
         isOpen={confirmarCierre}
-        onClose={() => { if (!sync.operandoCaja) setConfirmarCierre(false); }}
+        onClose={() => { if (!cerrando) setConfirmarCierre(false); }}
         onConfirm={cerrarTurnoPc}
         title={t("Cerrar turno en la PC")}
         message={t(
@@ -754,7 +861,7 @@ export default function MiCaja() {
         )}
         confirmText={t("Cerrar turno en la PC")}
         variant="danger"
-        isLoading={sync.operandoCaja}
+        isLoading={cerrando}
       />
     </div>
   );

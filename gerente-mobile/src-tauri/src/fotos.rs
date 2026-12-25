@@ -7,8 +7,9 @@
 //! `database.rs` siga siendo verbatim respecto a la app grande (control de
 //! paridad en `scripts/verificar-paridad.sh`).
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use rusqlite::OptionalExtension;
@@ -74,8 +75,15 @@ fn dir_fotos(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Borra cualquier archivo previo del producto (puede tener otra extensión).
-fn borrar_archivos_producto(dir: &PathBuf, product_id: i64) -> Result<(), String> {
+/// Borra los archivos previos del producto (pueden tener otra extensión),
+/// excepto `conservar` (la versión recién escrita). Se llama DESPUÉS del
+/// upsert: si la escritura del archivo nuevo falla, la fila sigue apuntando a
+/// un archivo existente.
+fn borrar_archivos_producto(
+    dir: &Path,
+    product_id: i64,
+    conservar: Option<&str>,
+) -> Result<(), String> {
     let stem = product_id.to_string();
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -83,7 +91,10 @@ fn borrar_archivos_producto(dir: &PathBuf, product_id: i64) -> Result<(), String
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str()) {
+        let es_del_producto = path.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str());
+        let es_la_nueva = conservar.is_some()
+            && path.file_name().and_then(|n| n.to_str()) == conservar;
+        if es_del_producto && !es_la_nueva {
             fs::remove_file(&path)
                 .map_err(|e| format!("No se pudo borrar la foto anterior: {}", e))?;
         }
@@ -142,27 +153,33 @@ pub fn guardar_foto_producto(
     }
 
     let dir = dir_fotos(&app)?;
-    borrar_archivos_producto(&dir, product_id)?;
-
     let archivo = nombre_archivo(product_id, ext);
     let destino = dir.join(&archivo);
+    // 1) Archivo nuevo: si falla, la fila anterior y su archivo quedan intactos.
     fs::write(&destino, &datos).map_err(|e| format!("No se pudo guardar la foto: {}", e))?;
 
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    if let Err(e) = conn.execute(
-        "INSERT OR REPLACE INTO product_fotos (product_id, archivo, updated_at) VALUES (?1, ?2, ?3)",
-        rusqlite::params![product_id, &archivo, ahora()],
-    ) {
-        // No dejar un archivo huérfano si falla la referencia en BD.
-        let _ = fs::remove_file(&destino);
-        return Err(e.to_string());
+    // 2) Referencia en BD.
+    {
+        let conn = db.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO product_fotos (product_id, archivo, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![product_id, &archivo, ahora()],
+        )
+        .map_err(|e| e.to_string())?;
     }
+
+    // 3) Recién ahora se borran las versiones viejas con otra extensión.
+    borrar_archivos_producto(&dir, product_id, Some(&archivo))?;
 
     Ok(destino.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub fn listar_fotos_productos(db: State<Database>) -> Result<Vec<FotoProducto>, String> {
+pub fn listar_fotos_productos(
+    app: AppHandle,
+    db: State<Database>,
+) -> Result<Vec<FotoProducto>, String> {
+    let dir = ruta_fotos(&app)?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare("SELECT product_id, archivo, updated_at FROM product_fotos ORDER BY product_id")
@@ -178,7 +195,12 @@ pub fn listar_fotos_productos(db: State<Database>) -> Result<Vec<FotoProducto>, 
         .map_err(|e| e.to_string())?;
     let mut fotos = Vec::new();
     for fila in filas {
-        fotos.push(fila.map_err(|e| e.to_string())?);
+        let foto = fila.map_err(|e| e.to_string())?;
+        // Referencias rotas (archivo borrado a mano o por el sistema): no se
+        // muestran en la UI.
+        if dir.join(&foto.archivo).is_file() {
+            fotos.push(foto);
+        }
     }
     Ok(fotos)
 }
@@ -192,7 +214,7 @@ pub fn eliminar_foto_producto(
     db.licencia.validar()?;
 
     let dir = ruta_fotos(&app)?;
-    borrar_archivos_producto(&dir, product_id)?;
+    borrar_archivos_producto(&dir, product_id, None)?;
 
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
@@ -203,24 +225,78 @@ pub fn eliminar_foto_producto(
     Ok(())
 }
 
-/// Totales de la carpeta para la pantalla de Ajustes.
-#[tauri::command]
-pub fn resumen_fotos(app: AppHandle, _db: State<Database>) -> Result<ResumenFotos, String> {
-    let dir = ruta_fotos(&app)?;
+/// Archivos referenciados por la BD (`product_id`, `archivo`).
+fn referencias(conn: &rusqlite::Connection) -> Result<Vec<(i64, String)>, String> {
+    let mut stmt = conn
+        .prepare("SELECT product_id, archivo FROM product_fotos ORDER BY product_id")
+        .map_err(|e| e.to_string())?;
+    let filas = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    for fila in filas {
+        items.push(fila.map_err(|e| e.to_string())?);
+    }
+    Ok(items)
+}
+
+/// Cuenta solo referencias cuyo archivo existe, sumando su tamaño real en
+/// disco. Las filas sin archivo (referencias rotas) no cuentan.
+fn contar_referencias(dir: &Path, conn: &rusqlite::Connection) -> Result<ResumenFotos, String> {
     let mut cantidad = 0i64;
     let mut bytes = 0u64;
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    cantidad += 1;
-                    bytes += meta.len();
-                }
+    for (_, archivo) in referencias(conn)? {
+        if let Ok(meta) = fs::metadata(dir.join(&archivo)) {
+            if meta.is_file() {
+                cantidad += 1;
+                bytes += meta.len();
             }
         }
     }
     Ok(ResumenFotos { cantidad, bytes })
 }
+
+/// Borra archivos de la carpeta que no tienen fila en `product_fotos`
+/// (huérfanos de escrituras fallidas o de filas eliminadas). Idempotente:
+/// devuelve cuántos borró.
+fn limpiar_huerfanos(dir: &Path, conn: &rusqlite::Connection) -> Result<usize, String> {
+    let referenciados: HashSet<String> = referencias(conn)?
+        .into_iter()
+        .map(|(_, archivo)| archivo)
+        .collect();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(0), // carpeta inexistente: nada que limpiar
+    };
+    let mut borrados = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(nombre) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !referenciados.contains(nombre) {
+            fs::remove_file(&path)
+                .map_err(|e| format!("No se pudo borrar la foto huérfana: {}", e))?;
+            borrados += 1;
+        }
+    }
+    Ok(borrados)
+}
+
+/// Totales para la pantalla de Ajustes: solo referencias existentes, con su
+/// tamaño real en disco, y de paso limpia los archivos huérfanos.
+#[tauri::command]
+pub fn resumen_fotos(app: AppHandle, db: State<Database>) -> Result<ResumenFotos, String> {
+    let dir = ruta_fotos(&app)?;
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    let resumen = contar_referencias(&dir, &conn)?;
+    limpiar_huerfanos(&dir, &conn)?;
+    Ok(resumen)
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -248,6 +324,60 @@ mod tests {
         assert_eq!(nombre_archivo(7, "jpg"), "7.jpg");
         assert_eq!(nombre_archivo(123, "png"), "123.png");
         assert_eq!(nombre_archivo(9, "webp"), "9.webp");
+    }
+
+    #[test]
+    fn limpieza_conserva_la_foto_nueva() {
+        let dir = std::env::temp_dir().join(format!("vb_fotos_limpieza_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("7.png"), b"vieja").unwrap();
+        fs::write(dir.join("7.jpg"), b"nueva").unwrap();
+        fs::write(dir.join("8.jpg"), b"otro").unwrap();
+
+        borrar_archivos_producto(&dir, 7, Some("7.jpg")).unwrap();
+        assert!(dir.join("7.jpg").exists(), "la foto nueva se conserva");
+        assert!(!dir.join("7.png").exists(), "la vieja extensión se borra");
+        assert!(dir.join("8.jpg").exists(), "otro producto no se toca");
+
+        borrar_archivos_producto(&dir, 7, None).unwrap();
+        assert!(!dir.join("7.jpg").exists());
+        assert!(dir.join("8.jpg").exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resumen_ignora_referencias_sin_archivo_y_limpia_huerfanos() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE products (id INTEGER PRIMARY KEY);
+             INSERT INTO products (id) VALUES (1), (2), (9);",
+        )
+        .unwrap();
+        asegurar_tabla(&conn).unwrap();
+        let dir = std::env::temp_dir().join(format!("vb_fotos_huerfanos_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("1.jpg"), b"abc").unwrap();
+        fs::write(dir.join("2.jpg"), b"de").unwrap();
+        fs::write(dir.join("huerfano.png"), b"xyz").unwrap();
+        conn.execute(
+            "INSERT INTO product_fotos (product_id, archivo, updated_at)
+             VALUES (1, '1.jpg', 't'), (2, '2.jpg', 't'), (9, '9.jpg', 't')",
+            [],
+        )
+        .unwrap();
+
+        let resumen = contar_referencias(&dir, &conn).unwrap();
+        assert_eq!(resumen.cantidad, 2, "la referencia rota 9.jpg no cuenta");
+        assert_eq!(resumen.bytes, 5);
+
+        assert_eq!(limpiar_huerfanos(&dir, &conn).unwrap(), 1);
+        assert!(!dir.join("huerfano.png").exists());
+        assert!(dir.join("1.jpg").exists());
+        assert!(dir.join("2.jpg").exists());
+        assert_eq!(limpiar_huerfanos(&dir, &conn).unwrap(), 0, "idempotente");
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

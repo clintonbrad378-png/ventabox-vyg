@@ -97,30 +97,65 @@ pub fn error_to_string(e: LicenseError) -> String {
     }
 }
 
+fn clave_publica_produccion() -> Result<VerifyingKey, LicenseError> {
+    let public_key_bytes = general_purpose::STANDARD
+        .decode(PUBLIC_KEY_B64)
+        .map_err(|_| LicenseError::ClavePublicaInvalida)?;
+
+    VerifyingKey::from_bytes(
+        public_key_bytes.as_slice().try_into()
+            .map_err(|_| LicenseError::ClavePublicaInvalida)?
+    ).map_err(|_| LicenseError::ClavePublicaInvalida)
+}
+
+/// Valida firma, formato y fingerprint de un `.lic` desde una ruta.
+/// La vigencia se decide en `LicenseGuard::validar` con la fecha efectiva
+/// del anti-rollback.
 pub fn validar_licencia(ruta: &str) -> Result<LicenseData, LicenseError> {
     let contenido = fs::read(ruta).map_err(|_| LicenseError::ArchivoNoEncontrado)?;
     validar_licencia_bytes(&contenido)
 }
 
-/// Valida firma, formato y vigencia de un `.lic` ya leído (archivo de disco o
-/// contenido de un URI de Android).
+/// Igual que `validar_licencia`, pero sin evaluar la vigencia contra el reloj.
+/// La usa `LicenseGuard` para poder ejecutar primero el anti-rollback y
+/// persistir la fecha máxima incluso cuando la licencia ya venció.
+fn validar_licencia_archivo_sin_fecha(ruta: &str) -> Result<LicenseData, LicenseError> {
+    let contenido = fs::read(ruta).map_err(|_| LicenseError::ArchivoNoEncontrado)?;
+    validar_licencia_bytes_sin_fecha(&contenido)
+}
+
+/// Valida firma, formato y fingerprint de un `.lic` ya leído (archivo de
+/// disco o contenido de un URI de Android). La vigencia se decide en
+/// `LicenseGuard::validar` con la fecha efectiva del anti-rollback.
 pub fn validar_licencia_bytes(contenido: &[u8]) -> Result<LicenseData, LicenseError> {
-    let public_key_bytes = general_purpose::STANDARD
-        .decode(PUBLIC_KEY_B64)
-        .map_err(|_| LicenseError::ClavePublicaInvalida)?;
-
-    let verifying_key = VerifyingKey::from_bytes(
-        public_key_bytes.as_slice().try_into()
-            .map_err(|_| LicenseError::ClavePublicaInvalida)?
-    ).map_err(|_| LicenseError::ClavePublicaInvalida)?;
-
+    let verifying_key = clave_publica_produccion()?;
     validar_licencia_con_clave(contenido, &verifying_key)
+}
+
+/// Valida firma, formato, fingerprint y orden de fechas, pero no la vigencia
+/// frente al reloj actual (la evalúa `LicenseGuard` con la fecha efectiva).
+fn validar_licencia_bytes_sin_fecha(contenido: &[u8]) -> Result<LicenseData, LicenseError> {
+    let verifying_key = clave_publica_produccion()?;
+    validar_licencia_con_clave_estructura(contenido, &verifying_key)
 }
 
 /// Valida un `.lic` con una clave pública explícita. La app usa la clave de
 /// producción vía `validar_licencia_bytes`; los tests usan una clave propia
 /// para poder firmar vectores sin la privada real.
+///
+/// No evalúa la vigencia: esa decisión la toma `LicenseGuard::validar` con
+/// la fecha efectiva del anti-rollback (un retroceso del reloj no debe
+/// extender la vigencia ni validar una licencia vencida por retroceso).
 fn validar_licencia_con_clave(
+    contenido: &[u8],
+    verifying_key: &VerifyingKey,
+) -> Result<LicenseData, LicenseError> {
+    validar_licencia_con_clave_estructura(contenido, verifying_key)
+}
+
+/// Parte no temporal de la validación: firma Ed25519, formato, fingerprint y
+/// coherencia `emitida <= expira`. No decide si está vencida según el reloj.
+fn validar_licencia_con_clave_estructura(
     contenido: &[u8],
     verifying_key: &VerifyingKey,
 ) -> Result<LicenseData, LicenseError> {
@@ -168,10 +203,6 @@ fn validar_licencia_con_clave(
 
     if emitida > expira {
         return Err(LicenseError::FormatoInvalido);
-    }
-
-    if Local::now().date_naive() > expira {
-        return Err(LicenseError::Expirada);
     }
 
     Ok(license_file.data)
@@ -240,7 +271,7 @@ pub fn generar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
     if ruta_lic.exists() {
         // Si ya hay un archivo de licencia (válido o no), no se genera demo:
         // una licencia vencida o manipulada no debe convertirse en prueba nueva.
-        return match validar_licencia(ruta_lic.to_str().unwrap_or("")) {
+        return match validar_licencia_archivo_sin_fecha(ruta_lic.to_str().unwrap_or("")) {
             Ok(_) => Err(LicenseError::LicenciaActiva),
             Err(e) => Err(e),
         };
@@ -283,8 +314,9 @@ pub fn generar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
     })
 }
 
-/// Valida el archivo demo instalado (integridad, equipo y vigencia).
-pub fn validar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
+/// Valida integridad, equipo y fechas del archivo demo, sin evaluar aún la
+/// vigencia contra el reloj actual.
+fn validar_demo_estructura(app_dir: &Path) -> Result<LicenseData, LicenseError> {
     let contenido = fs::read_to_string(default_demo_path(app_dir))
         .map_err(|_| LicenseError::ArchivoNoEncontrado)?;
     let demo: DemoData = serde_json::from_str(&contenido)
@@ -301,18 +333,13 @@ pub fn validar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
         return Err(LicenseError::FingerprintNoCoincide);
     }
 
+    let inicio = NaiveDate::parse_from_str(&demo.inicio, "%Y-%m-%d")
+        .map_err(|_| LicenseError::DemoInvalida)?;
     let fin = NaiveDate::parse_from_str(&demo.fin, "%Y-%m-%d")
         .map_err(|_| LicenseError::DemoInvalida)?;
-    let hoy = Local::now().date_naive();
-    if hoy > fin {
-        return Err(LicenseError::DemoExpirada);
+    if inicio > fin {
+        return Err(LicenseError::DemoInvalida);
     }
-
-    eprintln!(
-        "[LICENCIA] Período de prueba DEMO activo (vence {}, quedan {} días)",
-        demo.fin,
-        (fin - hoy).num_days().max(0)
-    );
 
     Ok(LicenseData {
         cliente: "DEMO".to_string(),
@@ -325,15 +352,61 @@ pub fn validar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
     })
 }
 
+/// Valida el archivo demo instalado (integridad, equipo y vigencia).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn validar_demo(app_dir: &Path) -> Result<LicenseData, LicenseError> {
+    let data = validar_demo_estructura(app_dir)?;
+    let fin = NaiveDate::parse_from_str(&data.expira, "%Y-%m-%d")
+        .map_err(|_| LicenseError::DemoInvalida)?;
+    let hoy = Local::now().date_naive();
+    if hoy > fin {
+        return Err(LicenseError::DemoExpirada);
+    }
+
+    eprintln!(
+        "[LICENCIA] Período de prueba DEMO activo (vence {}, quedan {} días)",
+        data.expira,
+        (fin - hoy).num_days().max(0)
+    );
+
+    Ok(data)
+}
+
 /// Valida la licencia instalada: primero la real (firmada) y, solo si no hay
 /// archivo de licencia, la demo. Un archivo presente pero inválido no cae a
 /// la demo, para no enmascarar manipulaciones.
+/// La vigencia se decide en `LicenseGuard::validar` con la fecha efectiva
+/// del anti-rollback.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn validar_licencia_instalada(licencia: &Path, app_dir: &Path) -> Result<LicenseData, LicenseError> {
     match validar_licencia(licencia.to_str().unwrap_or("")) {
         Ok(data) => Ok(data),
         Err(LicenseError::ArchivoNoEncontrado) => validar_demo(app_dir),
         Err(e) => Err(e),
     }
+}
+
+/// Igual que `validar_licencia_instalada`, pero sin evaluar la vigencia por
+/// reloj. La vigencia se decide en `LicenseGuard::validar` con la fecha
+/// efectiva del anti-rollback.
+fn validar_licencia_instalada_sin_fecha(
+    licencia: &Path,
+    app_dir: &Path,
+) -> Result<LicenseData, LicenseError> {
+    match validar_licencia_archivo_sin_fecha(licencia.to_str().unwrap_or("")) {
+        Ok(data) => Ok(data),
+        Err(LicenseError::ArchivoNoEncontrado) => validar_demo_estructura(app_dir),
+        Err(e) => Err(e),
+    }
+}
+
+/// Resultado de evaluar la vigencia de un `data` ya estructuralmente
+/// válido, usando la fecha efectiva del anti-rollback.
+enum ResultadoVigencia {
+    /// La licencia sigue vigente según la fecha efectiva.
+    Valida,
+    /// La fecha efectiva ya pasó `expira`.
+    Vencida(LicenseError),
 }
 
 /// Guardia de licencia gestionada como estado de Tauri.
@@ -368,44 +441,90 @@ impl LicenseGuard {
         }
     }
 
-    /// Verifica que la licencia sea válida. El resultado correcto se cachea
-    /// durante CACHE_TTL para no releer el archivo en cada llamada.
+    /// Verifica que la licencia sea válida. Firma, formato y fingerprint se
+    /// cachean durante CACHE_TTL para no releer el archivo en cada llamada,
+    /// pero la vigencia y el anti-rollback se evalúan siempre con la fecha
+    /// efectiva: la caché no permite operar tras expirar ni tras retrasar el
+    /// reloj.
     pub fn validar(&self) -> Result<LicenseData, String> {
-        if let (Ok(cache), Ok(verificado)) = (self.cache.lock(), self.verificado_en.lock()) {
-            if let (Some(data), Some(instante)) = (cache.as_ref(), *verificado) {
-                if instante.elapsed() < CACHE_TTL {
-                    return Ok(data.clone());
-                }
-            }
-        }
-
-        let data = match validar_licencia_instalada(&self.licencia, &self.app_dir) {
-            Ok(data) => data,
+        let (data, desde_cache) = match self.obtener_datos_cache_o_disco() {
+            Ok(resultado) => resultado,
             Err(e) => {
                 self.registrar_error_licencia(e.clone());
                 return Err(error_to_string(e));
             }
         };
 
+        match self.evaluar_vigencia(&data) {
+            Ok(ResultadoVigencia::Valida) => {
+                if !desde_cache {
+                    if let (Ok(mut cache), Ok(mut verificado)) =
+                        (self.cache.lock(), self.verificado_en.lock())
+                    {
+                        *cache = Some(data.clone());
+                        *verificado = Some(Instant::now());
+                    }
+                }
+                Ok(data)
+            }
+            Ok(ResultadoVigencia::Vencida(e)) => {
+                self.invalidar();
+                self.registrar_error_licencia(e.clone());
+                Err(error_to_string(e))
+            }
+            Err(mensaje) => {
+                // Un reloj retrocedido no debe seguir sirviéndose desde caché.
+                self.invalidar();
+                Err(mensaje)
+            }
+        }
+    }
+
+    /// Evalúa la vigencia de `data` (estructura ya validada) con la fecha
+    /// efectiva del anti-rollback: dentro de la tolerancia el máximo ya
+    /// registrado (`max(hoy, max_anterior)`) se usa, nunca el reloj
+    /// retrasado, para no extender la vigencia.
+    fn evaluar_vigencia(&self, data: &LicenseData) -> Result<ResultadoVigencia, String> {
         let emitida = NaiveDate::parse_from_str(&data.emitida, "%Y-%m-%d").ok();
+        let expira = NaiveDate::parse_from_str(&data.expira, "%Y-%m-%d").ok();
         let fecha_efectiva = self.verificar_reloj_hasta(emitida)?;
-        if let Ok(expira) = NaiveDate::parse_from_str(&data.expira, "%Y-%m-%d") {
+        if let Some(expira) = expira {
             if fecha_efectiva > expira {
                 let e = if data.fingerprint_method.as_deref() == Some("demo") {
                     LicenseError::DemoExpirada
                 } else {
                     LicenseError::Expirada
                 };
-                self.registrar_error_licencia(e.clone());
-                return Err(error_to_string(e));
+                return Ok(ResultadoVigencia::Vencida(e));
             }
         }
+        Ok(ResultadoVigencia::Valida)
+    }
 
-        if let (Ok(mut cache), Ok(mut verificado)) = (self.cache.lock(), self.verificado_en.lock()) {
-            *cache = Some(data.clone());
-            *verificado = Some(Instant::now());
+    /// Valida la vigencia de un `data` candidato (estructura ya
+    /// verificada) sin instalar nada ni tocar la caché. Se usa al
+    /// activar una licencia: el archivo no debe quedar instalado si ya
+    /// está expirada según la fecha efectiva del anti-rollback.
+    pub fn validar_vigencia_efectiva(&self, data: &LicenseData) -> Result<(), String> {
+        match self.evaluar_vigencia(data)? {
+            ResultadoVigencia::Valida => Ok(()),
+            ResultadoVigencia::Vencida(e) => Err(error_to_string(e)),
         }
-        Ok(data)
+    }
+
+    /// Devuelve los datos de licencia desde la caché si sigue vigente el TTL;
+    /// si no, los relee y valida su estructura (firma/fingerprint/formato).
+    /// El `bool` indica si el resultado vino de caché.
+    fn obtener_datos_cache_o_disco(&self) -> Result<(LicenseData, bool), LicenseError> {
+        if let (Ok(cache), Ok(verificado)) = (self.cache.lock(), self.verificado_en.lock()) {
+            if let (Some(data), Some(instante)) = (cache.as_ref(), *verificado) {
+                if instante.elapsed() < CACHE_TTL {
+                    return Ok((data.clone(), true));
+                }
+            }
+        }
+        let data = validar_licencia_instalada_sin_fecha(&self.licencia, &self.app_dir)?;
+        Ok((data, false))
     }
 
     /// Descarta la caché (útil tras activar o reemplazar la licencia).
@@ -488,10 +607,13 @@ impl LicenseGuard {
         self.verificar_reloj_hasta(None).map(|_| ())
     }
 
-    /// Igual que `verificar_reloj`, pero devuelve la fecha que debe usarse
-    /// para comprobar el vencimiento. Si el reloj fue reiniciado por un corte
-    /// de luz (CMOS), devuelve la última fecha válida registrada para que un
-    /// reloj atrasado no extienda la licencia ni bloquee el negocio.
+    /// Igual que `verificar_reloj`, pero devuelve la fecha efectiva que debe
+    /// usarse para comprobar el vencimiento. Un retroceso dentro de la
+    /// tolerancia no bloquea, pero se evalúa con la fecha máxima ya registrada
+    /// (nunca con el reloj retrasado) para no extender la vigencia. Si el reloj
+    /// fue reiniciado por un corte de luz (CMOS), devuelve la última fecha
+    /// válida registrada para que un reloj atrasado no extienda la licencia ni
+    /// bloquee el negocio.
     fn verificar_reloj_hasta(&self, emitida: Option<NaiveDate>) -> Result<NaiveDate, String> {
         let hoy = Local::now().date_naive();
         let tope = hoy + Days::new(TOLERANCIA_RELOJ_DIAS);
@@ -541,12 +663,24 @@ impl LicenseGuard {
             }
         }
 
+        // Dentro de tolerancia (o primera vez): el máximo avanza con hoy o se
+        // conserva si el reloj está levemente retrasado. Se persiste siempre,
+        // incluso si luego la licencia resulta expirada, para que el ancla no
+        // quede congelada en el último día válido.
         let max = match previa {
             Some(p) if p > hoy => p,
             _ => hoy,
         };
         let _ = fs::write(&self.estado, max.to_string());
-        Ok(hoy)
+
+        // Un reloj anterior a la emisión (p. ej. demo recién generada con el
+        // reloj retrasado) no debe evaluar la vigencia en una fecha anterior
+        // al inicio de la licencia: se usa al menos la fecha de emisión.
+        let fecha_efectiva = match emitida {
+            Some(e) if e > max => e,
+            _ => max,
+        };
+        Ok(fecha_efectiva)
     }
 }
 
@@ -718,6 +852,252 @@ mod tests {
         let veces = log.matches("validación rechazada").count();
         assert_eq!(veces, 1, "el mismo error se deduplica (1h):\n{log}");
         assert!(log.contains("No se encontró archivo de licencia"), "detalle: {log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- Anti-rollback de reloj y vigencia efectiva ------------------------
+
+    /// Crea un `demo.json` válido para este equipo con las fechas indicadas.
+    fn escribir_demo(dir: &Path, inicio: NaiveDate, fin: NaiveDate) {
+        let fp = crate::fingerprint::get_fingerprint().expect("El fingerprint debe obtenerse");
+        let inicio = inicio.to_string();
+        let fin = fin.to_string();
+        let demo = serde_json::json!({
+            "fingerprint": fp,
+            "inicio": inicio,
+            "fin": fin,
+            "hash": demo_hash(&fp, &inicio, &fin),
+        });
+        std::fs::write(
+            default_demo_path(dir),
+            serde_json::to_string_pretty(&demo).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn rollback_pequeno_tras_expirar_no_valida() {
+        let dir = dir_demo("rollback_exp");
+        let hoy = Local::now().date_naive();
+        // La demo vence mañana según el reloj actual.
+        escribir_demo(&dir, hoy - Days::new(10), hoy + Days::new(1));
+        // El anti-rollback indica que el reloj iba 3 días adelante (retroceso
+        // dentro de la tolerancia de 7): la fecha efectiva ya superó el fin.
+        let max_registrado = hoy + Days::new(3);
+        std::fs::write(dir.join(".license_state"), max_registrado.to_string()).unwrap();
+
+        let guard = LicenseGuard::new(&dir);
+        let resultado = guard.validar();
+        assert!(
+            resultado.is_err(),
+            "un retroceso dentro de tolerancia no debe validar una licencia vencida"
+        );
+        assert!(
+            resultado.unwrap_err().contains("prueba"),
+            "debe reportarse como demo expirada"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".license_state")).unwrap(),
+            max_registrado.to_string()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_mayor_tolerancia_se_rechaza() {
+        let dir = dir_demo("rollback_tolerancia");
+        let hoy = Local::now().date_naive();
+        escribir_demo(&dir, hoy, hoy + Days::new(7));
+        let max_registrado = hoy + Days::new(10);
+        std::fs::write(dir.join(".license_state"), max_registrado.to_string()).unwrap();
+
+        let guard = LicenseGuard::new(&dir);
+        let error = guard.validar().expect_err("retroceso > 7 días debe rechazarse");
+        assert!(error.contains("reloj"), "error: {error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".license_state")).unwrap(),
+            max_registrado.to_string()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn avance_normal_actualiza_license_state() {
+        let dir = dir_demo("avance_normal");
+        let hoy = Local::now().date_naive();
+        escribir_demo(&dir, hoy - Days::new(1), hoy + Days::new(6));
+        std::fs::write(
+            dir.join(".license_state"),
+            (hoy - Days::new(1)).to_string(),
+        )
+        .unwrap();
+
+        let guard = LicenseGuard::new(&dir);
+        guard.validar().expect("La demo vigente debe validar");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".license_state")).unwrap(),
+            hoy.to_string(),
+            "el avance normal del reloj debe persistirse aunque la fecha no cambie de día"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloj_retrasado_dentro_tolerancia_no_extiende_expiracion() {
+        let dir = dir_demo("efectiva_tolerancia");
+        let guard = LicenseGuard::new(&dir);
+        let hoy = Local::now().date_naive();
+        let max_registrado = hoy + Days::new(4);
+        std::fs::write(dir.join(".license_state"), max_registrado.to_string()).unwrap();
+
+        let efectiva = guard
+            .verificar_reloj_hasta(Some(hoy - Days::new(30)))
+            .expect("retroceso dentro de tolerancia no bloquea, pero no extiende");
+        assert_eq!(
+            efectiva, max_registrado,
+            "debe evaluar la vigencia con la fecha máxima registrada, no con el reloj retrasado"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".license_state")).unwrap(),
+            max_registrado.to_string()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reloj_anterior_a_emision_no_extiende_vigencia() {
+        let dir = dir_demo("antes_emision");
+        let guard = LicenseGuard::new(&dir);
+        let hoy = Local::now().date_naive();
+        let emitida = hoy + Days::new(5);
+
+        let efectiva = guard
+            .verificar_reloj_hasta(Some(emitida))
+            .expect("un reloj anterior a la emisión no debe bloquear");
+        assert_eq!(
+            efectiva, emitida,
+            "la fecha efectiva no puede quedar antes de la emisión"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expirada_persiste_fecha_maxima_en_estado() {
+        let dir = dir_demo("exp_persiste");
+        let hoy = Local::now().date_naive();
+        escribir_demo(&dir, hoy - Days::new(20), hoy - Days::new(2));
+        std::fs::write(
+            dir.join(".license_state"),
+            (hoy - Days::new(1)).to_string(),
+        )
+        .unwrap();
+
+        let guard = LicenseGuard::new(&dir);
+        let error = guard.validar().expect_err("La demo vencida debe rechazarse");
+        assert!(error.contains("prueba"), "error: {error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".license_state")).unwrap(),
+            hoy.to_string(),
+            "el máximo debe persistirse aunque la licencia esté expirada"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_no_permite_operar_tras_expirar() {
+        let dir = dir_demo("cache_exp");
+        let hoy = Local::now().date_naive();
+        escribir_demo(&dir, hoy - Days::new(2), hoy + Days::new(5));
+        let guard = LicenseGuard::new(&dir);
+        guard.validar().expect("La demo vigente debe validar y llenar la caché");
+
+        // Simula que la licencia cacheada venció sin esperar el TTL de 60s.
+        {
+            let mut cache = guard.cache.lock().unwrap();
+            let data = cache.as_mut().expect("La caché debe estar llena");
+            data.expira = (hoy - Days::new(1)).to_string();
+        }
+        assert!(
+            guard.verificado_en.lock().unwrap().unwrap().elapsed() < CACHE_TTL,
+            "la prueba debe ejecutarse dentro del TTL"
+        );
+
+        assert!(
+            guard.validar().is_err(),
+            "la caché no debe permitir operar una vez vencida la licencia"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn demo_sigue_funcionando_con_guard() {
+        let dir = dir_demo("guard_demo_ok");
+        let demo = generar_demo(&dir).expect("Debe generar la demo");
+        let guard = LicenseGuard::new(&dir);
+
+        let data = guard.validar().expect("La demo generada debe validar en el guard");
+        assert_eq!(data.cliente, "DEMO");
+        assert_eq!(data.expira, demo.expira);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".license_state")).unwrap(),
+            Local::now().date_naive().to_string()
+        );
+        // La segunda llamada, servida desde caché, sigue siendo válida.
+        assert_eq!(guard.validar().unwrap().cliente, "DEMO");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- Vigencia decidida por LicenseGuard (fecha efectiva) -------------
+
+    #[test]
+    fn validar_con_clave_no_evalua_vigencia_con_reloj_actual() {
+        // La validación directa solo cubre estructura, firma y fingerprint.
+        // La vigencia (hoy vs expira) la decide LicenseGuard con la fecha
+        // efectiva del anti-rollback.
+        let mut data = data_base();
+        data.emitida = (Local::now().date_naive() - Days::new(30)).to_string();
+        data.expira = (Local::now().date_naive() - Days::new(1)).to_string();
+        let archivo = archivo_firmado(&data, &clave_test());
+        assert!(
+            validar_con_clave(&archivo).is_ok(),
+            "la validación directa no debe rechazar por la reloj actual"
+        );
+    }
+
+    #[test]
+    fn validar_vigencia_efectiva_rechaza_candidato_vencido() {
+        let (guard, dir) = guard_temp("vigefectiva");
+        let hoy = Local::now().date_naive();
+        // El anti-rollback registra que el reloj iba 3 días adelantado
+        // (retroceso dentro de la tolerancia): la fecha efectiva es hoy+3.
+        let max_registrado = hoy + Days::new(3);
+        std::fs::write(dir.join(".license_state"), max_registrado.to_string()).unwrap();
+
+        let fp = get_fingerprint().expect("El fingerprint debe obtenerse");
+        let data_vencida = LicenseData {
+            cliente: "Cliente Prueba".into(),
+            fingerprint: fp.clone(),
+            emitida: (hoy - Days::new(10)).to_string(),
+            expira: (hoy + Days::new(1)).to_string(), // vence antes que hoy+3
+            features: Vec::new(),
+            fingerprint_method: None,
+            cajas_extra: None,
+        };
+        let error = guard
+            .validar_vigencia_efectiva(&data_vencida)
+            .expect_err("el candidato vencido según la fecha efectiva debe rechazarse");
+        assert!(error.contains("expirado"), "error: {error}");
+
+        // Un candidato válido según la fecha efectiva sí pasa.
+        let data_valida = LicenseData {
+            expira: (hoy + Days::new(10)).to_string(),
+            ..data_vencida
+        };
+        assert!(guard.validar_vigencia_efectiva(&data_valida).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".license_state")).unwrap(),
+            max_registrado.to_string()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

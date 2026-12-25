@@ -63,6 +63,9 @@ export default function Credito() {
   const [referenciaCobro, setReferenciaCobro] = useState("");
   const [procesando, setProcesando] = useState(false);
   const [comprobante, setComprobante] = useState(null);
+  // Abono aplicado localmente que no se pudo encolar para la PC: se ofrece
+  // reintento en vez de dejar un abono fantasma sin rastro en la cola.
+  const [opAbonoReintento, setOpAbonoReintento] = useState(null);
 
   const [configPagos, setConfigPagos] = useState({});
   const [configMoneda, setConfigMoneda] = useState({ moneda_base: "CUP" });
@@ -85,6 +88,9 @@ export default function Credito() {
   // Secuencia de cargas: si se solapan (p. ej. la recarga tras cobrar y otra
   // acción), solo la última respuesta puede escribir el estado.
   const cargaSeq = useRef(0);
+  // Guardas síncronas contra doble toque en los cobros (local y de la PC).
+  const procesandoRef = useRef(false);
+  const procesandoPcRef = useRef(false);
 
   const cargar = useCallback(async () => {
     const req = ++cargaSeq.current;
@@ -152,10 +158,11 @@ export default function Credito() {
   function cancelarCobro() {
     setCobrando(null);
     setReferenciaCobro("");
+    setOpAbonoReintento(null);
   }
 
   async function confirmarAbono() {
-    if (!cobrando || procesando) return;
+    if (!cobrando || procesandoRef.current) return;
     // Se fija la venta: cancelar el panel durante el await no debe romper
     // el comprobante que se arma al volver del backend.
     const venta = cobrando;
@@ -180,36 +187,39 @@ export default function Credito() {
       return;
     }
 
+    procesandoRef.current = true;
     setProcesando(true);
     try {
-      const res = await invoke("cobrar_venta_credito", {
-        input: {
-          sale_id: venta.id,
-          modo_pago: esTransferencia ? "transferencia" : "efectivo",
-          monto_transferencia: montoTransferencia,
-          monto_efectivo: montoEfectivo,
-          monto: abono,
-          metodo_pago: esTransferencia ? metodoCobro : null,
-          referencia_pago: esTransferencia ? referenciaCobro.trim() || null : null,
-        },
-      });
-      // La cola replica el abono en la PC; el folio local resuelve la venta
-      // cuando la computadora ya importó esta venta.
+      let opId;
+      // 1. Primero se cobra en el teléfono. Solo si tiene éxito se encala la
+      // operación para la PC: así no queda un abono fantasma si la app cae
+      // entre ambos pasos.
+      let res;
       try {
-        await encolarOp("abono", {
-          sale_id: null,
-          folio_local: String(venta.id),
-          monto: abono,
-          modo_pago: esTransferencia ? "transferencia" : "efectivo",
-          monto_efectivo: montoEfectivo,
-          monto_transferencia: montoTransferencia,
-          metodo_pago: esTransferencia ? metodoCobro : null,
-          referencia_pago: esTransferencia ? referenciaCobro.trim() || null : null,
+        res = await invoke("cobrar_venta_credito", {
+          input: {
+            sale_id: venta.id,
+            modo_pago: esTransferencia ? "transferencia" : "efectivo",
+            monto_transferencia: montoTransferencia,
+            monto_efectivo: montoEfectivo,
+            monto: abono,
+            metodo_pago: esTransferencia ? metodoCobro : null,
+            referencia_pago: esTransferencia ? referenciaCobro.trim() || null : null,
+          },
         });
       } catch (e) {
-        warning(t("El abono se cobró, pero no se pudo encolar para la PC: {error}", {
-          error: String(e?.message || e).slice(0, 120),
-        }));
+        // Respaldo: descarta cualquier operación huérfana que pudiera quedar
+        // en la cola de un intento previo.
+        if (opId) {
+          try {
+            await invoke("descartar_op", { id: opId });
+          } catch (e2) {
+            warning(t("El cobro falló y no se pudo descartar la operación en cola: {error}", {
+              error: String(e2?.message || e2).slice(0, 120),
+            }));
+          }
+        }
+        throw e;
       }
       const restanteNuevo = Number(res?.restante) || 0;
       if (restanteNuevo > 0.005) {
@@ -227,11 +237,51 @@ export default function Credito() {
         restante: restanteNuevo,
         fecha: new Date().toLocaleString(),
       });
+      // 2. Encola la op para que la PC se enteré del abono.
+      const datosOp = {
+        sale_id: null,
+        folio_local: String(venta.id),
+        monto: abono,
+        modo_pago: esTransferencia ? "transferencia" : "efectivo",
+        monto_efectivo: montoEfectivo,
+        monto_transferencia: montoTransferencia,
+        metodo_pago: esTransferencia ? metodoCobro : null,
+        referencia_pago: esTransferencia ? referenciaCobro.trim() || null : null,
+      };
+      try {
+        opId = await encolarOp("abono", datosOp);
+      } catch (e) {
+        setOpAbonoReintento({ tipo: "abono", datos: datosOp });
+        warning(t("El abono se aplicó, pero no se encoló para la PC. Reintenta el envío."));
+        return; // panel abierto: el usuario ve el botón de reintento
+      }
       cancelarCobro();
       await cargar();
     } catch (e) {
       error(String(e?.message || e));
     } finally {
+      procesandoRef.current = false;
+      setProcesando(false);
+    }
+  }
+
+  async function reintentarEncolarAbono() {
+    if (!opAbonoReintento || procesandoRef.current) return;
+    procesandoRef.current = true;
+    setProcesando(true);
+    try {
+      await encolarOp(opAbonoReintento.tipo, opAbonoReintento.datos);
+      setOpAbonoReintento(null);
+      success(t("Abono encolado para la PC"));
+      await sync.refrescar();
+      cancelarCobro();
+      await cargar();
+    } catch (e) {
+      error(t("No se pudo encolar el abono: {error}", {
+        error: String(e?.message || e).slice(0, 120),
+      }));
+    } finally {
+      procesandoRef.current = false;
       setProcesando(false);
     }
   }
@@ -254,7 +304,7 @@ export default function Credito() {
   // (enviarOps manda antes las ventas pendientes para que la PC conozca los
   // folios) y refresca el espejo con `/api/estado`.
   async function confirmarAbonoPc() {
-    if (!cobrandoPc || procesandoPc) return;
+    if (!cobrandoPc || procesandoPcRef.current) return;
     const credito = cobrandoPc;
     const abono = a2(parseNum(montoPc));
     if (!(abono > 0)) {
@@ -265,6 +315,18 @@ export default function Credito() {
       error(t("El abono no puede superar lo que resta por cobrar"));
       return;
     }
+    // Mismas reglas que el abono local: referencia obligatoria para métodos
+    // electrónicos que no son «transferencia» y tasa configurada si la moneda
+    // del método no es la base.
+    if (esTransferenciaPc && referenciaFaltantePc) {
+      error(t("La referencia del pago es obligatoria para este método"));
+      return;
+    }
+    if (esTransferenciaPc && tasaFaltantePc) {
+      error(t("Configura la tasa de cambio de {moneda} en Ajustes", { moneda: monedaPc }));
+      return;
+    }
+    procesandoPcRef.current = true;
     setProcesandoPc(true);
     try {
       await encolarOp("abono", {
@@ -287,6 +349,7 @@ export default function Credito() {
     } catch (e) {
       error(String(e?.message || e));
     } finally {
+      procesandoPcRef.current = false;
       setProcesandoPc(false);
     }
   }
@@ -363,9 +426,17 @@ export default function Credito() {
   }
 
   const creditosPc = Array.isArray(sync.datos.creditos) ? sync.datos.creditos : null;
-  const restantePc = Number(cobrandoPc?.restante) || 0;
+  const restantePc =
+    Number(cobrandoPc?.restante ?? (Number(cobrandoPc?.total ?? 0) - Number(cobrandoPc?.monto_pagado ?? 0))) || 0;
   const abonoPcNum = a2(parseNum(montoPc));
   const esTransferenciaPc = modoPc === "transferencia";
+  const monedaPc = monedaDeMetodo(metodoPc, base);
+  const tasaPc = tasaDeMetodo(metodoPc, configMoneda);
+  const requiereTasaPc = esTransferenciaPc && abonoPcNum > 0.005 && monedaPc !== base;
+  const tasaFaltantePc = requiereTasaPc && !(tasaPc > 0);
+  const referenciaRequeridaPc =
+    esTransferenciaPc && abonoPcNum > 0.005 && metodoPc !== "transferencia";
+  const referenciaFaltantePc = referenciaRequeridaPc && !referenciaPc.trim();
 
   const restanteCobrando = cobrando ? restanteDe(cobrando) : 0;
   const puedeConfirmar =
@@ -637,6 +708,22 @@ export default function Credito() {
                       </div>
                     )}
 
+                    {opAbonoReintento && (
+                      <div className="rounded-xl border border-warning-500/30 bg-warning-500/5 p-3 mb-3">
+                        <p className="text-[11px] text-warning-400">
+                          {t("El abono se aplicó, pero no se guardó en la cola para la PC.")}
+                        </p>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={reintentarEncolarAbono}
+                          disabled={procesando}
+                          className="mt-1.5 w-full"
+                        >
+                          {t("Reintentar envío a la PC")}
+                        </Button>
+                      </div>
+                    )}
                     <div className="flex gap-2">
                       <Button variant="secondary" onClick={cancelarCobro} className="flex-1">
                         {t("Cancelar")}
@@ -646,7 +733,7 @@ export default function Credito() {
                         icon={CheckCircle}
                         onClick={confirmarAbono}
                         isLoading={procesando}
-                        disabled={!puedeConfirmar}
+                        disabled={!puedeConfirmar || opAbonoReintento}
                         className="flex-1"
                       >
                         {abonoNum < restanteCobrando - 0.005
@@ -690,44 +777,53 @@ export default function Credito() {
           ) : creditosPc.length === 0 ? (
             <p className="text-sm text-surface-500">{t("No hay fiados pendientes en la PC.")}</p>
           ) : (
-            creditosPc.map((c) => (
-              <article
-                key={c.sale_id}
-                className="overflow-hidden rounded-2xl border border-surface-700 bg-surface-800/50"
-              >
-                <div className="p-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-1.5 truncate font-semibold text-surface-50">
-                        <User size={14} className="shrink-0" />
-                        {c.cliente || t("Sin nombre")}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-surface-500">
-                        #{c.sale_id} · {c.created_at}
-                      </p>
+            creditosPc.map((c) => {
+              const idPc = c.sale_id ?? c.id;
+              const restantePcItem =
+                Number(c.restante ?? (Number(c.total ?? 0) - Number(c.monto_pagado ?? 0))) || 0;
+              const itemsPc = Array.isArray(c.items) ? c.items : [];
+              // Sin identificador de venta ni resto calculable no hay panel de abono confiable.
+              if (!idPc || !Number.isFinite(Number(c.restante ?? 0)) && !Number.isFinite(Number(c.total ?? 0))) {
+                return null;
+              }
+              return (
+                <article
+                  key={idPc}
+                  className="overflow-hidden rounded-2xl border border-surface-700 bg-surface-800/50"
+                >
+                  <div className="p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 truncate font-semibold text-surface-50">
+                          <User size={14} className="shrink-0" />
+                          {c.cliente || t("Sin nombre")}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-surface-500">
+                          #{idPc} · {c.created_at}
+                        </p>
+                      </div>
+                      <Badge variant="warning" size="sm" dot>{t("Pendiente")}</Badge>
                     </div>
-                    <Badge variant="warning" size="sm" dot>{t("Pendiente")}</Badge>
-                  </div>
 
-                  <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-lg border border-surface-700 bg-surface-900/40 px-1 py-1.5">
-                      <p className="text-[10px] text-surface-500">{t("Total")}</p>
-                      <p className="font-mono text-xs font-semibold text-surface-100">${fmt2(c.total)}</p>
+                    <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-lg border border-surface-700 bg-surface-900/40 px-1 py-1.5">
+                        <p className="text-[10px] text-surface-500">{t("Total")}</p>
+                        <p className="font-mono text-xs font-semibold text-surface-100">${fmt2(c.total)}</p>
+                      </div>
+                      <div className="rounded-lg border border-surface-700 bg-surface-900/40 px-1 py-1.5">
+                        <p className="text-[10px] text-surface-500">{t("Pagado")}</p>
+                        <p className="font-mono text-xs font-semibold text-success-400">${fmt2(c.monto_pagado || 0)}</p>
+                      </div>
+                      <div className="rounded-lg border border-warning-500/30 bg-warning-500/5 px-1 py-1.5">
+                        <p className="text-[10px] text-surface-500">{t("Resta")}</p>
+                        <p className="font-mono text-xs font-semibold text-warning-400">${fmt2(restantePcItem)}</p>
+                      </div>
                     </div>
-                    <div className="rounded-lg border border-surface-700 bg-surface-900/40 px-1 py-1.5">
-                      <p className="text-[10px] text-surface-500">{t("Pagado")}</p>
-                      <p className="font-mono text-xs font-semibold text-success-400">${fmt2(c.monto_pagado || 0)}</p>
-                    </div>
-                    <div className="rounded-lg border border-warning-500/30 bg-warning-500/5 px-1 py-1.5">
-                      <p className="text-[10px] text-surface-500">{t("Resta")}</p>
-                      <p className="font-mono text-xs font-semibold text-warning-400">${fmt2(c.restante)}</p>
-                    </div>
-                  </div>
 
-                  {(c.items || []).length > 0 && (
-                    <div className="mt-3 space-y-1.5">
-                      {c.items.map((item, i) => (
-                        <div key={i} className="flex items-center justify-between gap-2 text-sm">
+                    {itemsPc.length > 0 && (
+                      <div className="mt-3 space-y-1.5">
+                        {itemsPc.map((item, i) => (
+                          <div key={i} className="flex items-center justify-between gap-2 text-sm">
                           <div className="min-w-0">
                             <p className="truncate text-surface-200">{item.nombre}</p>
                             <p className="font-mono text-[11px] text-surface-500">
@@ -756,7 +852,7 @@ export default function Credito() {
                   </Button>
                 </div>
 
-                {cobrandoPc?.sale_id === c.sale_id && (
+                {cobrandoPc?.sale_id === idPc && (
                   <div className="space-y-3 border-t border-surface-700 bg-primary-500/5 p-4">
                     <div className="flex items-center justify-between">
                       <h4 className="text-sm font-semibold text-surface-50">{t("Abonar en la PC")}</h4>
@@ -840,7 +936,13 @@ export default function Credito() {
                         icon={CheckCircle}
                         onClick={confirmarAbonoPc}
                         isLoading={procesandoPc}
-                        disabled={!(abonoPcNum > 0) || abonoPcNum > restantePc + 0.01 || procesandoPc}
+                        disabled={
+                          !(abonoPcNum > 0) ||
+                          abonoPcNum > restantePc + 0.01 ||
+                          tasaFaltantePc ||
+                          referenciaFaltantePc ||
+                          procesandoPc
+                        }
                         className="flex-1"
                       >
                         {t("Registrar abono")}
@@ -849,8 +951,9 @@ export default function Credito() {
                   </div>
                 )}
               </article>
-            ))
-          )}
+            );
+          })
+            )}
         </div>
       </CollapsibleSection>
 
@@ -870,6 +973,9 @@ export default function Credito() {
               {t("Nuevo cliente")}
             </Button>
           </div>
+          <p className="text-[11px] text-warning-400">
+            {t("Editar y eliminar clientes solo afecta este teléfono: si la PC eliminó al cliente, no vuelve al sincronizar.")}
+          </p>
           {clientes.length === 0 ? (
             <p className="py-6 text-center text-sm text-surface-500">
               {t("Aún no hay clientes registrados")}

@@ -196,8 +196,8 @@ pub fn estado_caja(db: State<Database>) -> Result<Option<SesionCaja>, String> {
 }
 
 /// Abre un turno de caja con el fondo inicial (cambio) indicado.
-#[tauri::command]
-pub fn abrir_caja(db: State<Database>, fondo_inicial: f64, usuario: Option<String>) -> Result<SesionCaja, String> {
+#[tauri::command(async)]
+pub async fn abrir_caja(db: State<'_, Database>, fondo_inicial: f64, usuario: Option<String>) -> Result<SesionCaja, String> {
     db.licencia.validar()?;
     let fondo = r2(fondo_inicial);
     if !fondo.is_finite() || fondo < 0.0 {
@@ -217,15 +217,17 @@ pub fn abrir_caja(db: State<Database>, fondo_inicial: f64, usuario: Option<Strin
     sesion_abierta(&conn)?.ok_or_else(|| "No se pudo abrir la caja".to_string())
 }
 
-/// Registra un ingreso, retiro o gasto pagado desde la caja abierta.
-#[tauri::command]
-pub fn registrar_movimiento_caja(
-    db: State<Database>,
-    tipo: String,
+/// Lógica sincrónica de registro de movimiento (usada por el comando y tests).
+///
+/// Un retiro o gasto no puede superar el efectivo esperado de la sesión
+/// abierta (`esperado_actual`). Lectura de la sesión e INSERT se envuelven en
+/// `db.with_transaction` para evitar carreras.
+pub(crate) fn registrar_movimiento_caja_inner(
+    db: &Database,
+    tipo: &str,
     monto: f64,
-    descripcion: Option<String>,
+    descripcion: Option<&str>,
 ) -> Result<SesionCaja, String> {
-    db.licencia.validar()?;
     let tipo = tipo.trim().to_lowercase();
     if !["ingreso", "retiro", "gasto"].contains(&tipo.as_str()) {
         return Err("Tipo de movimiento inválido".to_string());
@@ -234,23 +236,45 @@ pub fn registrar_movimiento_caja(
     if !monto.is_finite() || monto <= 0.0 {
         return Err("El monto debe ser mayor a 0".to_string());
     }
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let sesion = sesion_abierta(&conn)?
-        .ok_or_else(|| "No hay una caja abierta. Abre la caja primero.".to_string())?;
     let now = ahora();
-    conn.execute(
-        "INSERT INTO caja_movimientos (sesion_id, tipo, monto, descripcion, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![
-            sesion.id,
-            tipo,
-            monto,
-            descripcion.unwrap_or_default().trim().to_string(),
-            now,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    sesion_abierta(&conn)?.ok_or_else(|| "No se pudo leer la caja".to_string())
+    let sesion = db.with_transaction(|conn| {
+        let sesion = sesion_abierta(conn)?
+            .ok_or_else(|| "No hay una caja abierta. Abre la caja primero.".to_string())?;
+        // Un retiro o gasto no puede superar el efectivo esperado de la caja abierta.
+        if (tipo == "retiro" || tipo == "gasto") && !(sesion.esperado_actual + 0.005 >= monto) {
+            return Err(format!(
+                "Efectivo insuficiente: esperado ${:.2}, se solicitó ${:.2}",
+                sesion.esperado_actual, monto
+            ));
+        }
+        conn.execute(
+            "INSERT INTO caja_movimientos (sesion_id, tipo, monto, descripcion, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                sesion.id,
+                tipo,
+                monto,
+                descripcion.unwrap_or_default().trim().to_string(),
+                now,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(sesion)
+    })?;
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    leer_sesion_por_id(&conn, sesion.id)?.ok_or_else(|| "No se pudo leer la caja".to_string())
+}
+
+/// Registra un ingreso, retiro o gasto pagado desde la caja abierta.
+#[tauri::command(async)]
+pub async fn registrar_movimiento_caja(
+    db: State<'_, Database>,
+    tipo: String,
+    monto: f64,
+    descripcion: Option<String>,
+) -> Result<SesionCaja, String> {
+    db.licencia.validar()?;
+    registrar_movimiento_caja_inner(&db, &tipo, monto, descripcion.as_deref())
 }
 
 fn leer_sesion_por_id(conn: &rusqlite::Connection, id: i64) -> Result<Option<SesionCaja>, String> {
@@ -305,7 +329,7 @@ fn leer_sesion_por_id(conn: &rusqlite::Connection, id: i64) -> Result<Option<Ses
 /// Cierra la caja abierta comparando el efectivo esperado con el contado.
 #[tauri::command]
 pub fn cerrar_caja(
-    db: State<Database>,
+    db: State<'_, Database>,
     efectivo_contado: f64,
     notas: Option<String>,
 ) -> Result<SesionCaja, String> {
@@ -351,7 +375,7 @@ pub fn cerrar_caja(
 
 /// Historial de cierres de caja (los más recientes primero).
 #[tauri::command]
-pub fn listar_sesiones_caja(db: State<Database>, limite: Option<i64>) -> Result<Vec<SesionCaja>, String> {
+pub fn listar_sesiones_caja(db: State<'_, Database>, limite: Option<i64>) -> Result<Vec<SesionCaja>, String> {
     let lim = limite.unwrap_or(30).clamp(1, 200);
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
@@ -468,5 +492,101 @@ mod tests {
         assert_eq!(ventas_ef, 0.0);
         assert_eq!(cobros, 60.0);
         assert_eq!(esperado, 60.0);
+    }
+
+    fn db_caja(nombre: &str) -> (Database, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("vb_caja_{}_{}", nombre, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let db = Database::new(d.clone()).unwrap();
+        (db, d)
+    }
+
+    fn abrir_sesion_prueba(db: &Database) -> i64 {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO caja_sesiones (usuario, fondo_inicial, estado, abierta_at)
+             VALUES (?1, ?2, 'abierta', ?3)",
+            rusqlite::params!["cajero", 1000.0, "2026-01-01 08:00:00"],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn retiro_dentro_de_esperado_se_registra_y_actualiza() {
+        let (db, dir) = db_caja("retiro_ok");
+        let sesion_id = abrir_sesion_prueba(&db);
+        let out = registrar_movimiento_caja_inner(&db, "retiro", 500.0, Some("gasto menor")).unwrap();
+        assert_eq!(out.id, sesion_id);
+        assert!((out.esperado_actual - 500.0).abs() < 0.001);
+        let conn = db.conn.lock().unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM caja_movimientos WHERE sesion_id=?1",
+                rusqlite::params![sesion_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn retiro_que_excede_esperado_se_rechaza_sin_insertar() {
+        let (db, dir) = db_caja("retiro_excede");
+        let sesion_id = abrir_sesion_prueba(&db);
+        let res = registrar_movimiento_caja_inner(&db, "retiro", 1500.0, Some("demasiado"));
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("Efectivo insuficiente"));
+        let conn = db.conn.lock().unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM caja_movimientos WHERE sesion_id=?1",
+                rusqlite::params![sesion_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn gasto_exacto_al_esperado_se_permite() {
+        let (db, dir) = db_caja("gasto_tope");
+        let sesion_id = abrir_sesion_prueba(&db);
+        let out = registrar_movimiento_caja_inner(&db, "gasto", 1000.0, Some("tope")).unwrap();
+        assert!((out.esperado_actual).abs() < 0.001);
+        let conn = db.conn.lock().unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM caja_movimientos WHERE sesion_id=?1",
+                rusqlite::params![sesion_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ingreso_no_tiene_limite_de_esperado() {
+        let (db, dir) = db_caja("ingreso_libre");
+        let _sesion_id = abrir_sesion_prueba(&db);
+        let out = registrar_movimiento_caja_inner(&db, "ingreso", 5000.0, Some("abono")).unwrap();
+        assert!((out.esperado_actual - 6000.0).abs() < 0.001);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn movimiento_sin_caja_abierta_falla() {
+        let (db, dir) = db_caja("sin_caja");
+        let res = registrar_movimiento_caja_inner(&db, "retiro", 100.0, None);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("No hay una caja abierta"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

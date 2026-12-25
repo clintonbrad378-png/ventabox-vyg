@@ -141,6 +141,13 @@ pub fn activar_licencia(app: AppHandle, db: State<Database>, ruta: String) -> Re
 
     match validar_licencia_bytes(&contenido) {
         Ok(data) => {
+            // La vigencia se decide con la fecha efectiva del anti-rollback
+            // (max(hoy, max_anterior)): un archivo expirado, incluso por
+            // retroceso, no se instala.
+            if let Err(mensaje) = db.licencia.validar_vigencia_efectiva(&data) {
+                registrar_rechazo("vigencia", mensaje.clone());
+                return Ok(estado_error(&app_dir_log, mensaje));
+            }
             let destino = get_licencia_path(&app).map_err(|e| {
                 registrar_rechazo("ruta_destino", e.clone());
                 format!("No se pudo determinar la ruta de licencia: {}", e)

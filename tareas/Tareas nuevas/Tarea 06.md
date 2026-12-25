@@ -1,1 +1,0 @@
-6-Quiero que revises en el programa porque en la version mobile android en una tablet Lenovo TB-X505F , la app cuando la abro se me queda la pantalla en blanco y se queda asi permanentemente.

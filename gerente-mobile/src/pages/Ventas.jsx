@@ -61,7 +61,7 @@ function alinearCarrito(prev, inventario) {
 // POS móvil (Fase 1B): búsqueda + categorías + grilla táctil, carrito y cobro
 // en efectivo, por transferencia o fiado. Sin QR, impresión ni atajos.
 export default function Ventas() {
-  const { success, error } = useToast();
+  const { success, error, warning } = useToast();
   const { t } = useLang();
   // Solo lectura: miniatura de la foto local en la grilla de productos.
   const { fotos } = useFotosProductos();
@@ -81,7 +81,10 @@ export default function Ventas() {
   const [clienteId, setClienteId] = useState("");
 
   const [businessName, setBusinessName] = useState("");
-  const [transferenciaLimite, setTransferenciaLimite] = useState(1500);
+  // Cupo de transferencia de la PC. Se inicia en null: mientras no se obtenga,
+  // el cobro por transferencia queda bloqueado (nunca se asume 1500 a escondidas).
+  const [transferenciaLimite, setTransferenciaLimite] = useState(null);
+  const [transferenciaLimiteListo, setTransferenciaLimiteListo] = useState(false);
   const [configPagos, setConfigPagos] = useState({});
   const [configMoneda, setConfigMoneda] = useState({ moneda_base: "CUP" });
 
@@ -116,9 +119,18 @@ export default function Ventas() {
         setInventario(lista);
         setCategorias(Array.isArray(cats) ? cats : []);
         setClientes(Array.isArray(clis) ? clis : []);
-        setCarrito((prev) =>
-          prev.length === 0 ? prev : alinearCarrito(prev, lista).siguiente
-        );
+        setCarrito((prev) => {
+          if (prev.length === 0) return prev;
+          const { siguiente, ajustes } = alinearCarrito(prev, lista);
+          if (ajustes > 0) {
+            warning(
+              t("El carrito se ajustó al inventario: {n} ítem(es) retirados o modificados", {
+                n: ajustes,
+              })
+            );
+          }
+          return siguiente;
+        });
       } catch (e) {
         if (req !== cargaSeq.current) return;
         const msg = String(e?.message || e);
@@ -130,7 +142,7 @@ export default function Ventas() {
         if (req === cargaSeq.current) setLoading(false);
       }
     },
-    [error]
+    [error, warning]
   );
 
   useEffect(() => {
@@ -139,7 +151,18 @@ export default function Ventas() {
 
   useEffect(() => {
     invoke("get_business_name").then((v) => { if (v) setBusinessName(v); }).catch(() => {});
-    invoke("get_transferencia_limite").then((v) => setTransferenciaLimite(Number(v) || 0)).catch(() => {});
+    invoke("get_transferencia_limite")
+      .then((v) => {
+        setTransferenciaLimite(v == null ? null : Number(v));
+        setTransferenciaLimiteListo(true);
+      })
+      .catch(() => {
+        setTransferenciaLimite(null);
+        setTransferenciaLimiteListo(true);
+        error(
+          t("No se obtuvo el cupo de transferencia de la PC; el cobro por transferencia queda bloqueado hasta obtenerlo.")
+        );
+      });
     invoke("obtener_config_pagos").then((v) => { if (v) setConfigPagos(v); }).catch(() => {});
     invoke("obtener_config_moneda").then((v) => { if (v) setConfigMoneda(v); }).catch(() => {});
   }, []);
@@ -204,6 +227,7 @@ export default function Ventas() {
   const puedeCobrar =
     carrito.length > 0 &&
     !cobrando &&
+    !(modoPago === "transferencia" && transferenciaLimite == null) &&
     !(modoPago === "efectivo" && cambioInsuficiente) &&
     !(modoPago === "transferencia" && (tasaFaltante || referenciaFaltante)) &&
     !(modoPago === "credito" && (!clienteSel || limiteExcedido));
@@ -284,6 +308,8 @@ export default function Ventas() {
   function cobrar() {
     if (!puedeCobrar) {
       if (carrito.length === 0) error(t("La lista está vacía"));
+      else if (modoPago === "transferencia" && transferenciaLimite == null)
+        error(t("El cupo de transferencia aún no se obtuvo de la PC. Actualiza o configura el WiFi."));
       else if (modoPago === "efectivo" && cambioInsuficiente)
         error(t("El efectivo recibido es menor que el total"));
       else if (modoPago === "transferencia" && referenciaFaltante)
@@ -338,7 +364,13 @@ export default function Ventas() {
         input: {
           items,
           dependiente: null,
-          modo_pago: esFiado ? "credito" : esTransferencia ? "mixto" : "efectivo",
+          modo_pago: esFiado
+            ? "credito"
+            : esTransferencia && efectivoResto > 0.005
+              ? "mixto"
+              : esTransferencia
+                ? "transferencia"
+                : "efectivo",
           monto_transferencia: transferenciaActual,
           monto_efectivo: efectivoActual,
           cliente: esFiado ? clienteSel?.nombre ?? null : null,
@@ -675,6 +707,11 @@ export default function Ventas() {
               <span className="text-surface-400">{t("Monto a transferir")}</span>
               <span className="font-mono font-bold text-primary-400">${fmt2(transferenciaMonto)}</span>
             </div>
+            {transferenciaLimite == null && (
+              <p className="text-xs text-danger-400">
+                {t("Cupo de transferencia no obtenido de la PC; cobro por transferencia bloqueado.")}
+              </p>
+            )}
             {efectivoResto > 0 && (
               <div className="flex items-center justify-between text-sm">
                 <span className="text-surface-400">{t("Efectivo:")}</span>

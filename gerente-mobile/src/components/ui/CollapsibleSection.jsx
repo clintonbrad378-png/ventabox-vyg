@@ -10,6 +10,7 @@ export default function CollapsibleSection({
   defaultOpen = true,
   storageKey = null,
   action = null,
+  onToggle = null,
   className = "",
   contentClassName = "p-6",
   children,
@@ -25,13 +26,12 @@ export default function CollapsibleSection({
   });
 
   const alternar = () => {
-    setOpen((v) => {
-      const nuevo = !v;
-      if (storageKey) {
-        try { localStorage.setItem(storageKey, nuevo ? "1" : "0"); } catch { /* sin almacenamiento */ }
-      }
-      return nuevo;
-    });
+    const nuevo = !open;
+    setOpen(nuevo);
+    if (storageKey) {
+      try { localStorage.setItem(storageKey, nuevo ? "1" : "0"); } catch { /* sin almacenamiento */ }
+    }
+    onToggle?.(nuevo);
   };
 
   return (

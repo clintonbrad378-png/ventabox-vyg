@@ -1,7 +1,13 @@
+// Acepta espacios alrededor, signo opcional y un único separador decimal
+// (punto o coma), sin separadores de miles ni texto adicional. Si no cumple,
+// devuelve NaN (nunca trunca la entrada).
+const NUM_ESTRICTO = /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/;
+
 export function parseNum(v) {
   if (typeof v === "number") return isFinite(v) ? v : NaN;
-  const s = String(v ?? "").trim().replace(",", ".");
-  const n = parseFloat(s);
+  const s = String(v ?? "").trim();
+  if (!NUM_ESTRICTO.test(s)) return NaN;
+  const n = parseFloat(s.replace(",", "."));
   return isFinite(n) ? n : NaN;
 }
 

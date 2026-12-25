@@ -24,29 +24,40 @@ export function useEspejoOps({ toasts = true } = {}) {
 
   // Relee destino, espejo y cola. Cada sección es independiente: si una falla
   // (p. ej. la app aún no tiene espejo), las demás se muestran igual.
+  // Devuelve la foto recién leída para que quien sincroniza pueda usar los
+  // valores nuevos sin esperar al siguiente render.
   const refrescar = useCallback(async () => {
     const [dest, espejo, cola] = await Promise.allSettled([
       invoke("lan_obtener_servidor"),
       invoke("estado_espejo"),
       invoke("listar_ops_pendientes"),
     ]);
-    if (dest.status === "fulfilled") setDestino(dest.value);
+    let destinoNuevo = null;
+    const datosNuevos = {};
+    const actualizadoNuevo = {};
+    let opsNuevas = [];
+    if (dest.status === "fulfilled") {
+      destinoNuevo = dest.value;
+      setDestino(dest.value);
+    }
     if (espejo.status === "fulfilled") {
-      const d = {};
-      const a = {};
       for (const it of Array.isArray(espejo.value) ? espejo.value : []) {
         try {
-          d[it.clave] = it.json ? JSON.parse(it.json) : null;
+          datosNuevos[it.clave] = it.json ? JSON.parse(it.json) : null;
         } catch {
-          d[it.clave] = null;
+          datosNuevos[it.clave] = null;
         }
-        a[it.clave] = it.actualizado;
+        actualizadoNuevo[it.clave] = it.actualizado;
       }
-      setDatos(d);
-      setActualizado(a);
+      setDatos(datosNuevos);
+      setActualizado(actualizadoNuevo);
     }
-    if (cola.status === "fulfilled") setOps(Array.isArray(cola.value) ? cola.value : []);
+    if (cola.status === "fulfilled") {
+      opsNuevas = Array.isArray(cola.value) ? cola.value : [];
+      setOps(opsNuevas);
+    }
     setCargado(true);
+    return { destino: destinoNuevo, datos: datosNuevos, actualizado: actualizadoNuevo, ops: opsNuevas };
   }, []);
 
   useEffect(() => {
@@ -75,7 +86,9 @@ export function useEspejoOps({ toasts = true } = {}) {
   }
 
   // Descarga `/api/estado` y actualiza el espejo (config, caja, créditos, ventas).
-  async function sincronizarEstado(destinoObjeto = null) {
+  // `silencioso` evita el aviso de éxito cuando la sincronización precede a otra
+  // acción (verificar/cerrar caja); los errores se avisan siempre.
+  async function sincronizarEstado(destinoObjeto = null, { silencioso = false } = {}) {
     const objetivo = await destinoActual(destinoObjeto);
     if (!objetivo) {
       avisoSinDestino();
@@ -84,14 +97,14 @@ export function useEspejoOps({ toasts = true } = {}) {
     setSincronizando(true);
     try {
       const r = await invoke("lan_sincronizar_estado", { destino: objetivo });
-      await refrescar();
-      if (toasts) {
+      const foto = await refrescar();
+      if (toasts && !silencioso) {
         success(t("Estado de la PC actualizado: {creditos} crédito(s), {clientes} cliente(s) nuevo(s)", {
           creditos: r?.creditos ?? 0,
           clientes: r?.clientes_nuevos ?? 0,
         }));
       }
-      return r;
+      return { resumen: r, espejo: foto };
     } catch (e) {
       if (toasts) fallo(String(e));
       return null;
@@ -127,7 +140,11 @@ export function useEspejoOps({ toasts = true } = {}) {
       }
 
       const r = await invoke("lan_enviar_ops", { destino: objetivo });
-      await invoke("lan_sincronizar_estado", { destino: objetivo }).catch(() => {});
+      await invoke("lan_sincronizar_estado", { destino: objetivo }).catch((e) => {
+        warning(t("El espejo de la PC puede estar desactualizado: {error}", {
+          error: String(e?.message || e).slice(0, 120),
+        }));
+      });
       await refrescar();
 
       const opsN = Number(r?.enviadas) || 0;
@@ -180,7 +197,11 @@ export function useEspejoOps({ toasts = true } = {}) {
       if (toasts) {
         success(tipo === "caja_apertura" ? t("Turno abierto en la PC") : t("Turno cerrado en la PC"));
       }
-      await invoke("lan_sincronizar_estado", { destino: objetivo }).catch(() => {});
+      await invoke("lan_sincronizar_estado", { destino: objetivo }).catch((e) => {
+        warning(t("El espejo de la PC puede estar desactualizado: {error}", {
+          error: String(e?.message || e).slice(0, 120),
+        }));
+      });
       await refrescar();
       return r;
     } catch (e) {

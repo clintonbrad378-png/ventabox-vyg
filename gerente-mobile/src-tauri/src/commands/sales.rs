@@ -216,354 +216,419 @@ pub struct SaleResult {
     pub items: Vec<SaleItem>,
 }
 
+fn validar_items_venta(items: &[CartItem]) -> Result<(), String> {
+    if items.is_empty() {
+        return Err("El carrito está vacío".to_string());
+    }
+    let mut productos_vistos = std::collections::HashSet::new();
+    for item in items {
+        if !productos_vistos.insert(item.product_id) {
+            return Err(format!(
+                "El producto #{} aparece duplicado en la venta",
+                item.product_id
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn crear_venta(db: State<Database>, input: SaleInput) -> Result<SaleResult, String> {
     db.licencia.validar()?;
-    if input.items.is_empty() {
-        return Err("El carrito está vacío".to_string());
+    db.with_transaction(|conn| crear_venta_en(conn, input))
+}
+
+fn crear_venta_en(conn: &rusqlite::Connection, input: SaleInput) -> Result<SaleResult, String> {
+    validar_items_venta(&input.items)?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    crate::commands::history::capturar_inicio_dia(conn)?;
+    let dependiente = input.dependiente.unwrap_or_default();
+    let mut cliente = input.cliente.unwrap_or_default();
+    let mut cliente_id = input.cliente_id;
+
+    // En móviles las ventas entran a la cola de envío por WiFi hasta que
+    // el gerente las reciba en la computadora (subida_lan = 0). En
+    // escritorio el equipo solo recibe, así que quedan marcadas como
+    // enviadas (1) para no ensuciar la cola.
+    #[cfg(mobile)]
+    let subida_lan = 0;
+    #[cfg(not(mobile))]
+    let subida_lan = 1;
+
+    let mut total = 0.0;
+    let mut sale_items_data: Vec<(i64, f64, f64, f64, f64, f64, String)> = Vec::new();
+
+    for item in &input.items {
+        let cantidad = r2(item.cantidad);
+        if !(cantidad > 0.0) {
+            return Err("La cantidad debe ser mayor a 0".to_string());
+        }
+
+        let (nombre, precio_costo, precio_venta, stock_actual, um): (String, f64, f64, f64, String) = conn.query_row(
+            "SELECT p.nombre, p.precio_unitario, COALESCE(si.precio_venta, p.precio_unitario),
+                    COALESCE(si.cantidad, 0), COALESCE(si.unidad_medida, p.unidad_medida)
+             FROM products p
+             LEFT JOIN store_inventory si ON si.product_id = p.id
+             WHERE p.id=?1",
+            rusqlite::params![item.product_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        ).map_err(|_| format!("Producto con ID {} no encontrado", item.product_id))?;
+
+        if stock_actual < cantidad {
+            return Err(format!("Stock insuficiente de '{}': disponible {} {}, solicitado {}",
+                nombre, stock_actual, um, cantidad));
+        }
+
+        let subtotal = r2(precio_venta * cantidad);
+        let ganancia = r2((precio_venta - precio_costo) * cantidad);
+        total = r2(total + subtotal);
+
+        sale_items_data.push((item.product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia, nombre));
     }
 
-    db.with_transaction(|conn| {
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        crate::commands::history::capturar_inicio_dia(conn)?;
-        let dependiente = input.dependiente.unwrap_or_default();
-        let mut cliente = input.cliente.unwrap_or_default();
-        let mut cliente_id = input.cliente_id;
+    let modo_pago = input
+        .modo_pago
+        .unwrap_or_else(|| "efectivo".to_string())
+        .trim()
+        .to_lowercase();
+    if !["efectivo", "transferencia", "mixto", "credito"].contains(&modo_pago.as_str()) {
+        return Err("Modo de pago inválido".to_string());
+    }
 
-        // En móviles las ventas entran a la cola de envío por WiFi hasta que
-        // el gerente las reciba en la computadora (subida_lan = 0). En
-        // escritorio el equipo solo recibe, así que quedan marcadas como
-        // enviadas (1) para no ensuciar la cola.
-        #[cfg(mobile)]
-        let subida_lan = 0;
-        #[cfg(not(mobile))]
-        let subida_lan = 1;
-
-        let mut total = 0.0;
-        let mut sale_items_data: Vec<(i64, f64, f64, f64, f64, f64, String)> = Vec::new();
-
-        for item in &input.items {
-            let cantidad = r2(item.cantidad);
-            if !(cantidad > 0.0) {
-                return Err("La cantidad debe ser mayor a 0".to_string());
+    let (monto_transferencia, monto_efectivo, estado) = if modo_pago == "credito" {
+        // Resolver el cliente registrado (por id o por nombre) y validar
+        // su límite de crédito antes de descontar stock.
+        let revisar_limite = |conn: &rusqlite::Connection, cid: i64, limite: f64, nombre_cli: &str| -> Result<(), String> {
+            if limite <= 0.0 {
+                return Ok(());
             }
-
-            let (nombre, precio_costo, precio_venta, stock_actual, um): (String, f64, f64, f64, String) = conn.query_row(
-                "SELECT p.nombre, p.precio_unitario, COALESCE(si.precio_venta, p.precio_unitario),
-                        COALESCE(si.cantidad, 0), COALESCE(si.unidad_medida, p.unidad_medida)
-                 FROM products p
-                 LEFT JOIN store_inventory si ON si.product_id = p.id
-                 WHERE p.id=?1",
-                rusqlite::params![item.product_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            ).map_err(|_| format!("Producto con ID {} no encontrado", item.product_id))?;
-
-            if stock_actual < cantidad {
-                return Err(format!("Stock insuficiente de '{}': disponible {} {}, solicitado {}",
-                    nombre, stock_actual, um, cantidad));
-            }
-
-            let subtotal = r2(precio_venta * cantidad);
-            let ganancia = r2((precio_venta - precio_costo) * cantidad);
-            total = r2(total + subtotal);
-
-            sale_items_data.push((item.product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia, nombre));
-        }
-
-        let modo_pago = input
-            .modo_pago
-            .unwrap_or_else(|| "efectivo".to_string())
-            .trim()
-            .to_lowercase();
-        if !["efectivo", "transferencia", "mixto", "credito"].contains(&modo_pago.as_str()) {
-            return Err("Modo de pago inválido".to_string());
-        }
-
-        let (monto_transferencia, monto_efectivo, estado) = if modo_pago == "credito" {
-            // Resolver el cliente registrado (por id o por nombre) y validar
-            // su límite de crédito antes de descontar stock.
-            let revisar_limite = |conn: &rusqlite::Connection, cid: i64, limite: f64, nombre_cli: &str| -> Result<(), String> {
-                if limite <= 0.0 {
-                    return Ok(());
-                }
-                let deuda: f64 = conn
-                    .query_row(
-                        "SELECT COALESCE(SUM(total - COALESCE(monto_pagado,0)),0) FROM sales
-                         WHERE cliente_id=?1 AND COALESCE(estado,'completada')='pendiente'",
-                        rusqlite::params![cid],
-                        |row| row.get(0),
-                    )
-                    .map_err(|e| e.to_string())?;
-                if deuda + total > limite + 0.01 {
-                    return Err(format!(
-                        "El cliente '{}' supera su límite de crédito (${:.2}). Deuda actual: ${:.2}, esta venta: ${:.2}",
-                        nombre_cli, limite, deuda, total
-                    ));
-                }
-                Ok(())
-            };
-
-            if let Some(cid) = cliente_id {
-                let info: Option<(String, f64)> = conn
-                    .query_row(
-                        "SELECT nombre, COALESCE(limite_credito,0) FROM clientes WHERE id=?1 AND activo=1",
-                        rusqlite::params![cid],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(|e| e.to_string())?;
-                let Some((nombre_cli, limite)) = info else {
-                    return Err("El cliente seleccionado no existe o está inactivo".to_string());
-                };
-                if cliente.trim().is_empty() {
-                    cliente = nombre_cli;
-                }
-                revisar_limite(conn, cid, limite, cliente.trim())?;
-            } else if !cliente.trim().is_empty() {
-                let existente: Option<(i64, f64)> = conn
-                    .query_row(
-                        "SELECT id, COALESCE(limite_credito,0) FROM clientes
-                         WHERE lower(nombre)=lower(?1) AND activo=1 LIMIT 1",
-                        rusqlite::params![cliente.trim()],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(|e| e.to_string())?;
-                if let Some((cid, limite)) = existente {
-                    cliente_id = Some(cid);
-                    revisar_limite(conn, cid, limite, cliente.trim())?;
-                }
-            }
-            if cliente.trim().is_empty() {
-                return Err("El nombre del cliente es obligatorio para ventas a crédito".to_string());
-            }
-            (0.0, 0.0, "pendiente")
-        } else {
-            let mut monto_transferencia = r2(input.monto_transferencia.unwrap_or(0.0).max(0.0));
-            let mut monto_efectivo = r2(input.monto_efectivo.unwrap_or(0.0).max(0.0));
-
-            if input.monto_transferencia.is_some_and(|v| v < 0.0)
-                || input.monto_efectivo.is_some_and(|v| v < 0.0)
-            {
-                return Err("Los montos de pago no pueden ser negativos".to_string());
-            }
-
-            // Los clientes antiguos/LAN podían mandar 0 en ambos montos:
-            // se completa el monto correspondiente al modo de pago.
-            if monto_transferencia + monto_efectivo <= 0.005 {
-                match modo_pago.as_str() {
-                    "efectivo" => monto_efectivo = total,
-                    "transferencia" => monto_transferencia = total,
-                    _ => {}
-                }
-            }
-            let suma = r2(monto_transferencia + monto_efectivo);
-            if (suma - total).abs() > 0.01 {
+            let deuda: f64 = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(total - COALESCE(monto_pagado,0)),0) FROM sales
+                     WHERE cliente_id=?1 AND COALESCE(estado,'completada')='pendiente'",
+                    rusqlite::params![cid],
+                    |row| row.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if deuda + total > limite + 0.01 {
                 return Err(format!(
-                    "Los montos de pago ({:.2}) no coinciden con el total ({:.2})",
-                    suma, total
+                    "El cliente '{}' supera su límite de crédito (${:.2}). Deuda actual: ${:.2}, esta venta: ${:.2}",
+                    nombre_cli, limite, deuda, total
                 ));
             }
-            (monto_transferencia, monto_efectivo, "completada")
+            Ok(())
         };
 
-        let meta = resolver_datos_pago(
-            conn,
-            &modo_pago,
-            input.metodo_pago.as_deref(),
-            input.referencia_pago.as_deref(),
-            input.comision_pago,
-            monto_transferencia,
-        )?;
-
-        let cliente = cliente.trim().to_string();
-        let monto_pagado_inicial = if modo_pago == "credito" { 0.0 } else { total };
-        conn.execute(
-            "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, cliente_id, monto_pagado,
-                metodo_pago, referencia_pago, comision_pago, moneda_pago, tasa_cambio, monto_moneda_extranjera, created_at, subida_lan)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-            rusqlite::params![
-                total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, cliente_id, monto_pagado_inicial,
-                meta.metodo_pago, meta.referencia_pago, meta.comision_pago, meta.moneda_pago, meta.tasa_cambio, meta.monto_moneda_extranjera,
-                now, subida_lan
-            ],
-        ).map_err(|e| e.to_string())?;
-        let sale_id = conn.last_insert_rowid();
-
-        let mut items_result = Vec::new();
-
-        for (product_id, cantidad, precio, subtotal, precio_costo, ganancia, nombre) in &sale_items_data {
-            conn.execute(
-                "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                rusqlite::params![sale_id, product_id, cantidad, precio, subtotal, precio_costo, ganancia],
-            ).map_err(|e| e.to_string())?;
-
-            let item_id = conn.last_insert_rowid();
-
-            conn.execute(
-                "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
-                rusqlite::params![cantidad, now, product_id],
-            ).map_err(|e| e.to_string())?;
-
-            // Se conserva la fila aunque quede en 0 para no perder precio de
-            // venta, stock mínimo, unidad u origen. Los listados filtran > 0.
-
-            let descripcion = if modo_pago == "credito" {
-                format!("Venta a crédito #{}: se vendió {}x '{}' (ganancia: ${:.2}) - Cliente: {}", sale_id, cantidad, nombre, ganancia, cliente)
-            } else {
-                format!("Venta #{}: se vendió {}x '{}' (ganancia: ${:.2})", sale_id, cantidad, nombre, ganancia)
+        if let Some(cid) = cliente_id {
+            let info: Option<(String, f64)> = conn
+                .query_row(
+                    "SELECT nombre, COALESCE(limite_credito,0) FROM clientes WHERE id=?1 AND activo=1",
+                    rusqlite::params![cid],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some((nombre_cli, limite)) = info else {
+                return Err("El cliente seleccionado no existe o está inactivo".to_string());
             };
-            conn.execute(
-                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
-                 VALUES ('sale', ?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    descripcion,
-                    product_id, cantidad, sale_id, now
-                ],
-            ).map_err(|e| e.to_string())?;
+            if cliente.trim().is_empty() {
+                cliente = nombre_cli;
+            }
+            revisar_limite(conn, cid, limite, cliente.trim())?;
+        } else if !cliente.trim().is_empty() {
+            let existente: Option<(i64, f64)> = conn
+                .query_row(
+                    "SELECT id, COALESCE(limite_credito,0) FROM clientes
+                     WHERE lower(nombre)=lower(?1) AND activo=1 LIMIT 1",
+                    rusqlite::params![cliente.trim()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some((cid, limite)) = existente {
+                cliente_id = Some(cid);
+                revisar_limite(conn, cid, limite, cliente.trim())?;
+            }
+        }
+        if cliente.trim().is_empty() {
+            return Err("El nombre del cliente es obligatorio para ventas a crédito".to_string());
+        }
+        (0.0, 0.0, "pendiente")
+    } else {
+        let mut monto_transferencia = r2(input.monto_transferencia.unwrap_or(0.0).max(0.0));
+        let mut monto_efectivo = r2(input.monto_efectivo.unwrap_or(0.0).max(0.0));
 
-            items_result.push(SaleItem {
-                id: item_id,
-                sale_id,
-                product_id: *product_id,
-                nombre: nombre.clone(),
-                cantidad: *cantidad,
-                precio_unitario: *precio,
-                subtotal: *subtotal,
-                precio_costo: *precio_costo,
-                ganancia: *ganancia,
-            });
+        if input.monto_transferencia.is_some_and(|v| v < 0.0)
+            || input.monto_efectivo.is_some_and(|v| v < 0.0)
+        {
+            return Err("Los montos de pago no pueden ser negativos".to_string());
         }
 
-        Ok(SaleResult {
-            sale: Sale {
-                id: sale_id,
-                total,
-                dependiente,
-                created_at: now,
-                modo_pago,
-                monto_transferencia,
-                monto_efectivo,
-                metodo_pago: meta.metodo_pago,
-                referencia_pago: meta.referencia_pago,
-                comision_pago: meta.comision_pago,
-                moneda_pago: meta.moneda_pago,
-                tasa_cambio: meta.tasa_cambio,
-                monto_moneda_extranjera: meta.monto_moneda_extranjera,
-            },
-            items: items_result,
-        })
+        // Los clientes antiguos/LAN podían mandar 0 en ambos montos:
+        // se completa el monto correspondiente al modo de pago.
+        if monto_transferencia + monto_efectivo <= 0.005 {
+            match modo_pago.as_str() {
+                "efectivo" => monto_efectivo = total,
+                "transferencia" => monto_transferencia = total,
+                _ => {}
+            }
+        }
+        let suma = r2(monto_transferencia + monto_efectivo);
+        if (suma - total).abs() > 0.01 {
+            return Err(format!(
+                "Los montos de pago ({:.2}) no coinciden con el total ({:.2})",
+                suma, total
+            ));
+        }
+        (monto_transferencia, monto_efectivo, "completada")
+    };
+
+    let meta = resolver_datos_pago(
+        conn,
+        &modo_pago,
+        input.metodo_pago.as_deref(),
+        input.referencia_pago.as_deref(),
+        input.comision_pago,
+        monto_transferencia,
+    )?;
+
+    let cliente = cliente.trim().to_string();
+    let monto_pagado_inicial = if modo_pago == "credito" { 0.0 } else { total };
+    conn.execute(
+        "INSERT INTO sales (total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, cliente_id, monto_pagado,
+            metodo_pago, referencia_pago, comision_pago, moneda_pago, tasa_cambio, monto_moneda_extranjera, created_at, subida_lan)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        rusqlite::params![
+            total, dependiente, modo_pago, monto_transferencia, monto_efectivo, estado, cliente, cliente_id, monto_pagado_inicial,
+            meta.metodo_pago, meta.referencia_pago, meta.comision_pago, meta.moneda_pago, meta.tasa_cambio, meta.monto_moneda_extranjera,
+            now, subida_lan
+        ],
+    ).map_err(|e| e.to_string())?;
+    let sale_id = conn.last_insert_rowid();
+
+    let mut items_result = Vec::new();
+
+    for (product_id, cantidad, precio, subtotal, precio_costo, ganancia, nombre) in &sale_items_data {
+        conn.execute(
+            "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![sale_id, product_id, cantidad, precio, subtotal, precio_costo, ganancia],
+        ).map_err(|e| e.to_string())?;
+
+        let item_id = conn.last_insert_rowid();
+
+        let stock_actualizado = conn.execute(
+            "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
+            rusqlite::params![cantidad, now, product_id],
+        ).map_err(|e| e.to_string())?;
+        if stock_actualizado != 1 {
+            return Err(format!(
+                "No se pudo descontar el stock del producto '{}' (#{})",
+                nombre, product_id
+            ));
+        }
+
+        // Se conserva la fila aunque quede en 0 para no perder precio de
+        // venta, stock mínimo, unidad u origen. Los listados filtran > 0.
+
+        let descripcion = if modo_pago == "credito" {
+            format!("Venta a crédito #{}: se vendió {}x '{}' (ganancia: ${:.2}) - Cliente: {}", sale_id, cantidad, nombre, ganancia, cliente)
+        } else {
+            format!("Venta #{}: se vendió {}x '{}' (ganancia: ${:.2})", sale_id, cantidad, nombre, ganancia)
+        };
+        conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
+             VALUES ('sale', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                descripcion,
+                product_id, cantidad, sale_id, now
+            ],
+        ).map_err(|e| e.to_string())?;
+
+        items_result.push(SaleItem {
+            id: item_id,
+            sale_id,
+            product_id: *product_id,
+            nombre: nombre.clone(),
+            cantidad: *cantidad,
+            precio_unitario: *precio,
+            subtotal: *subtotal,
+            precio_costo: *precio_costo,
+            ganancia: *ganancia,
+        });
+    }
+
+    Ok(SaleResult {
+        sale: Sale {
+            id: sale_id,
+            total,
+            dependiente,
+            created_at: now,
+            modo_pago,
+            monto_transferencia,
+            monto_efectivo,
+            metodo_pago: meta.metodo_pago,
+            referencia_pago: meta.referencia_pago,
+            comision_pago: meta.comision_pago,
+            moneda_pago: meta.moneda_pago,
+            tasa_cambio: meta.tasa_cambio,
+            monto_moneda_extranjera: meta.monto_moneda_extranjera,
+        },
+        items: items_result,
     })
 }
 
 /// Deshace una venta concreta: restaura el stock de tienda de cada ítem,
 /// elimina la venta (y sus movimientos `sale`) y retira su total de los
 /// registros de caja. Deja un movement `undo` como auditoría.
-/// No permite deshacer ventas a crédito que ya han sido cobradas (estado = 'completada').
+/// No permite deshacer ventas a crédito (pendientes, cobradas o con
+/// abonos/deuda registrados).
 #[tauri::command]
 pub fn deshacer_venta(db: State<Database>, sale_id: i64) -> Result<String, String> {
     db.licencia.validar()?;
-    db.with_transaction(|conn| {
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        crate::commands::history::capturar_inicio_dia(conn)?;
+    db.with_transaction(|conn| deshacer_venta_en(conn, sale_id))
+}
 
-        let (total, created_at, modo_pago, estado): (f64, String, String, String) = conn.query_row(
-            "SELECT total, created_at, COALESCE(modo_pago, 'efectivo'), COALESCE(estado, 'completada') FROM sales WHERE id=?1",
+fn deshacer_venta_en(conn: &rusqlite::Connection, sale_id: i64) -> Result<String, String> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    crate::commands::history::capturar_inicio_dia(conn)?;
+
+    let (total, created_at, modo_pago, estado, monto_pagado): (f64, String, String, String, f64) = conn
+        .query_row(
+            "SELECT total, created_at, COALESCE(modo_pago, 'efectivo'), COALESCE(estado, 'completada'),
+                    COALESCE(monto_pagado, 0)
+             FROM sales WHERE id=?1",
             rusqlite::params![sale_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        ).map_err(|_| "La venta no existe o ya fue deshecha".to_string())?;
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .map_err(|_| "La venta no existe o ya fue deshecha".to_string())?;
 
-        // Bloquear deshacer ventas a crédito ya cobradas
-        if modo_pago == "credito" && estado == "completada" {
-            return Err("No se puede deshacer una venta a crédito ya cobrada. Use la función de cancelar crédito si está pendiente.".to_string());
-        }
-
-        let items: Vec<(i64, i64, f64, f64, String)> = {
-            let mut stmt = conn.prepare(
-                "SELECT si.id, si.product_id, si.cantidad, COALESCE(si.precio_unitario, 0), p.nombre
-                 FROM sale_items si
-                 JOIN products p ON p.id = si.product_id
-                 WHERE si.sale_id = ?1"
-            ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(rusqlite::params![sale_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-            }).map_err(|e| e.to_string())?;
-            rows.filter_map(|r| r.ok()).collect()
-        };
-
-        for (_, product_id, cantidad, precio_venta, nombre) in &items {
-            let restaurado = restaurar_stock_tienda(conn, *product_id, *cantidad, *precio_venta, &now)?;
-            if !restaurado {
-                let desc = format!(
-                    "No se pudo restaurar stock del producto '{}' (#{}) al deshacer la venta #{} (ya no existe en el inventario)",
-                    nombre, product_id, sale_id
-                );
-                conn.execute(
-                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, created_at) VALUES ('warning', ?1, ?2, ?3, ?4)",
-                    rusqlite::params![desc, product_id, cantidad, now],
-                ).map_err(|e| e.to_string())?;
-            }
-        }
-
-        let movement_ids: Vec<i64> = {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM movements WHERE tipo = 'sale' AND referencia_id = ?1"
-            ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(rusqlite::params![sale_id], |row| row.get(0))
-                .map_err(|e| e.to_string())?;
-            rows.filter_map(|r| r.ok()).collect()
-        };
-
-        conn.execute(
-            "DELETE FROM sale_items WHERE sale_id = ?1",
+    // Ningún abono de crédito puede borrarse en cascada al deshacer la venta:
+    // dejaría movimientos `credit_payment` huérfanos. Tampoco se deshacen
+    // ventas a crédito (pendientes o cobradas) ni ventas con deuda pendiente.
+    let abonos: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM credit_payments WHERE sale_id = ?1",
             rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if abonos > 0 {
+        return Err(format!(
+            "No se puede deshacer la venta #{}: tiene abonos de crédito registrados. Use la función de cancelar crédito si está pendiente.",
+            sale_id
+        ));
+    }
+    if modo_pago.trim().eq_ignore_ascii_case("credito")
+        || estado.trim().eq_ignore_ascii_case("pendiente")
+    {
+        return Err(format!(
+            "No se puede deshacer la venta #{}: es una venta a crédito. Use la función de cancelar crédito si está pendiente.",
+            sale_id
+        ));
+    }
+    // Cualquier importe pendiente (total > monto_pagado) es deuda: la venta
+    // no puede deshacerse mientras el cliente tenga saldo pendiente.
+    let tiene_deuda = (total - monto_pagado) > 0.005;
+    if tiene_deuda {
+        return Err(format!(
+            "No se puede deshacer la venta #{}: tiene deuda pendiente (${:.2} de ${:.2} cobrados). Use la función de cancelar crédito si está pendiente.",
+            sale_id, monto_pagado, total
+        ));
+    }
+
+    let items: Vec<(i64, i64, f64, f64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT si.id, si.product_id, si.cantidad, COALESCE(si.precio_unitario, 0), p.nombre
+             FROM sale_items si
+             JOIN products p ON p.id = si.product_id
+             WHERE si.sale_id = ?1"
         ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![sale_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        }).map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
 
-        conn.execute(
-            "DELETE FROM sales WHERE id = ?1",
-            rusqlite::params![sale_id],
-        ).map_err(|e| e.to_string())?;
-
-        conn.execute(
-            "DELETE FROM movements WHERE tipo = 'sale' AND referencia_id = ?1",
-            rusqlite::params![sale_id],
-        ).map_err(|e| e.to_string())?;
-
-        // La nube conserva lo que se borra localmente salvo que se registre el
-        // borrado. Se hace por fila concreta, nunca reemplazando la tabla.
-        for (item_id, _, _, _, _) in &items {
-            crate::sync::registrar_tombstone_id(conn, "sale_items", *item_id)?;
-        }
-        crate::sync::registrar_tombstone_id(conn, "sales", sale_id)?;
-        for movement_id in movement_ids {
-            crate::sync::registrar_tombstone_id(conn, "movements", movement_id)?;
-        }
-
-        // Si la venta era de hoy y el día estaba cerrado, se reabre para que
-        // los totales del día queden consistentes (igual que resetear_ventas_dia).
-        if created_at.starts_with(&Local::now().format("%Y-%m-%d").to_string()) {
-            let hoy = Local::now().format("%Y-%m-%d").to_string();
+    for (_, product_id, cantidad, precio_venta, nombre) in &items {
+        let restaurado = restaurar_stock_tienda(conn, *product_id, *cantidad, *precio_venta, &now)?;
+        if !restaurado {
+            let desc = format!(
+                "No se pudo restaurar stock del producto '{}' (#{}) al deshacer la venta #{} (ya no existe en el inventario)",
+                nombre, product_id, sale_id
+            );
             conn.execute(
-                "DELETE FROM day_closures WHERE fecha = ?1",
-                rusqlite::params![hoy],
+                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, created_at) VALUES ('warning', ?1, ?2, ?3, ?4)",
+                rusqlite::params![desc, product_id, cantidad, now],
             ).map_err(|e| e.to_string())?;
-            crate::sync::registrar_tombstone(conn, "day_closures", &hoy)?;
         }
+    }
 
-        conn.execute(
-            "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('undo', ?1, ?2)",
-            rusqlite::params![
-                format!("Se deshizo la venta #{}: se restauró el stock y se retiraron ${:.2} de la caja", sale_id, total),
-                now
-            ],
+    let movement_ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM movements WHERE tipo = 'sale' AND referencia_id = ?1"
         ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![sale_id], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
 
-        Ok(format!(
-            "Venta #{} deshecha: stock restaurado y ${:.2} retirados de la caja",
-            sale_id, total
-        ))
-    })
+    conn.execute(
+        "DELETE FROM sale_items WHERE sale_id = ?1",
+        rusqlite::params![sale_id],
+    ).map_err(|e| e.to_string())?;
+
+    conn.execute(
+        "DELETE FROM sales WHERE id = ?1",
+        rusqlite::params![sale_id],
+    ).map_err(|e| e.to_string())?;
+
+    conn.execute(
+        "DELETE FROM movements WHERE tipo = 'sale' AND referencia_id = ?1",
+        rusqlite::params![sale_id],
+    ).map_err(|e| e.to_string())?;
+
+    // La nube conserva lo que se borra localmente salvo que se registre el
+    // borrado. Se hace por fila concreta, nunca reemplazando la tabla.
+    for (item_id, _, _, _, _) in &items {
+        crate::sync::registrar_tombstone_id(conn, "sale_items", *item_id)?;
+    }
+    crate::sync::registrar_tombstone_id(conn, "sales", sale_id)?;
+    for movement_id in movement_ids {
+        crate::sync::registrar_tombstone_id(conn, "movements", movement_id)?;
+    }
+
+    // Si la venta era de hoy y el día estaba cerrado, se reabre para que
+    // los totales del día queden consistentes (igual que resetear_ventas_dia).
+    if created_at.starts_with(&Local::now().format("%Y-%m-%d").to_string()) {
+        let hoy = Local::now().format("%Y-%m-%d").to_string();
+        conn.execute(
+            "DELETE FROM day_closures WHERE fecha = ?1",
+            rusqlite::params![hoy],
+        ).map_err(|e| e.to_string())?;
+        crate::sync::registrar_tombstone(conn, "day_closures", &hoy)?;
+    }
+
+    conn.execute(
+        "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('undo', ?1, ?2)",
+        rusqlite::params![
+            format!("Se deshizo la venta #{}: se restauró el stock y se retiraron ${:.2} de la caja", sale_id, total),
+            now
+        ],
+    ).map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        "Venta #{} deshecha: stock restaurado y ${:.2} retirados de la caja",
+        sale_id, total
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -936,16 +1001,12 @@ pub struct EditarCreditoInput {
     pub items: Vec<EditarCreditoItem>,
 }
 
-/// Edita los items de una venta a crédito pendiente: restaura stock de items quitados,
-/// descuenta stock de items nuevos/actualizados, recalcula total.
-#[tauri::command]
-pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> Result<SaleResult, String> {
-    db.licencia.validar()?;
-    if input.items.is_empty() {
+fn validar_items_credito(items: &[EditarCreditoItem]) -> Result<(), String> {
+    if items.is_empty() {
         return Err("Debe haber al menos un item en la venta".to_string());
     }
     let mut productos_vistos = std::collections::HashSet::new();
-    for item in &input.items {
+    for item in items {
         if !productos_vistos.insert(item.product_id) {
             return Err(format!(
                 "El producto #{} aparece duplicado en la venta",
@@ -953,219 +1014,294 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
             ));
         }
     }
+    Ok(())
+}
 
-    db.with_transaction(|conn| {
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+/// Edita los items de una venta a crédito pendiente: restaura stock de items quitados,
+/// descuenta stock de items nuevos/actualizados, recalcula total.
+#[tauri::command]
+pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> Result<SaleResult, String> {
+    db.licencia.validar()?;
+    db.with_transaction(|conn| editar_venta_credito_en(conn, &input))
+}
 
-        let (estado, _cliente, dependiente, created_at, pagado): (String, String, String, String, f64) = conn.query_row(
-            "SELECT COALESCE(estado,'completada'), COALESCE(cliente, ''), COALESCE(dependiente, ''), created_at,
-                    COALESCE(monto_pagado, 0) FROM sales WHERE id=?1",
-            rusqlite::params![input.sale_id],
+fn editar_venta_credito_en(
+    conn: &rusqlite::Connection,
+    input: &EditarCreditoInput,
+) -> Result<SaleResult, String> {
+    validar_items_credito(&input.items)?;
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    let (estado, _cliente, dependiente, created_at, pagado): (String, String, String, String, f64) = conn.query_row(
+        "SELECT COALESCE(estado,'completada'), COALESCE(cliente, ''), COALESCE(dependiente, ''), created_at,
+                COALESCE(monto_pagado, 0) FROM sales WHERE id=?1",
+        rusqlite::params![input.sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).map_err(|_| "La venta no existe".to_string())?;
+
+    if estado != "pendiente" {
+        return Err("Solo se pueden editar ventas a crédito pendientes".to_string());
+    }
+    if pagado > 0.005 {
+        return Err("No se puede editar una venta a crédito que ya tiene abonos registrados".to_string());
+    }
+
+    let current_items: Vec<(i64, i64, f64, f64, f64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, product_id, cantidad, COALESCE(precio_unitario, 0), COALESCE(precio_costo, 0)
+             FROM sale_items WHERE sale_id = ?1"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![input.sale_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        }).map_err(|e| e.to_string())?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    };
+
+    // item_id, cantidad, precio_unitario, precio_costo
+    let mut current_map: std::collections::HashMap<i64, (i64, f64, f64, f64)> =
+        std::collections::HashMap::new();
+    for (item_id, product_id, cantidad, precio_unitario, precio_costo) in current_items {
+        current_map.insert(product_id, (item_id, cantidad, precio_unitario, precio_costo));
+    }
+
+    let mut new_items_data: Vec<(i64, f64, f64, f64, f64, f64, f64, String)> = Vec::new();
+    let mut total = 0.0;
+
+    for item in &input.items {
+        let cantidad = r2(item.cantidad);
+        if !(cantidad > 0.0) {
+            return Err("La cantidad debe ser mayor a 0".to_string());
+        }
+
+        let (nombre, costo_actual, precio_actual, stock_actual, um): (String, f64, f64, f64, String) = conn.query_row(
+            "SELECT p.nombre, p.precio_unitario, COALESCE(si.precio_venta, p.precio_unitario),
+                    COALESCE(si.cantidad, 0), COALESCE(si.unidad_medida, p.unidad_medida)
+             FROM products p
+             LEFT JOIN store_inventory si ON si.product_id = p.id
+             WHERE p.id=?1",
+            rusqlite::params![item.product_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-        ).map_err(|_| "La venta no existe".to_string())?;
+        ).map_err(|_| format!("Producto con ID {} no encontrado", item.product_id))?;
 
-        if estado != "pendiente" {
-            return Err("Solo se pueden editar ventas a crédito pendientes".to_string());
-        }
-        if pagado > 0.005 {
-            return Err("No se puede editar una venta a crédito que ya tiene abonos registrados".to_string());
+        let existing = current_map.remove(&item.product_id);
+        let cant_anterior = existing.map(|(_, c, _, _)| c).unwrap_or(0.0);
+        let diff = cantidad - cant_anterior;
+
+        if diff > 0.0 {
+            if stock_actual < diff {
+                return Err(format!("Stock insuficiente de '{}': disponible {} {}, necesitas {} más",
+                    nombre, stock_actual, um, diff));
+            }
         }
 
-        let current_items: Vec<(i64, i64, f64, f64, f64)> = {
-            let mut stmt = conn.prepare(
-                "SELECT id, product_id, cantidad, COALESCE(precio_unitario, 0), COALESCE(precio_costo, 0)
-                 FROM sale_items WHERE sale_id = ?1"
-            ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(rusqlite::params![input.sale_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-            }).map_err(|e| e.to_string())?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
+        // Conservar el precio pactado original del crédito; solo los
+        // productos nuevos usan el precio actual de la tienda.
+        let (precio_venta, precio_costo) = match existing {
+            Some((_, _, precio, costo)) => (precio, costo),
+            None => (precio_actual, costo_actual),
         };
 
-        // item_id, cantidad, precio_unitario, precio_costo
-        let mut current_map: std::collections::HashMap<i64, (i64, f64, f64, f64)> =
-            std::collections::HashMap::new();
-        for (item_id, product_id, cantidad, precio_unitario, precio_costo) in current_items {
-            current_map.insert(product_id, (item_id, cantidad, precio_unitario, precio_costo));
-        }
+        let subtotal = r2(precio_venta * cantidad);
+        let ganancia = r2((precio_venta - precio_costo) * cantidad);
+        total = r2(total + subtotal);
 
-        let mut new_items_data: Vec<(i64, f64, f64, f64, f64, f64, f64, String)> = Vec::new();
-        let mut total = 0.0;
+        // Store: product_id, cantidad_nueva, precio_venta, subtotal, precio_costo, ganancia, diff, nombre
+        new_items_data.push((item.product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia, diff, nombre));
+    }
 
-        for item in &input.items {
-            let cantidad = r2(item.cantidad);
-            if !(cantidad > 0.0) {
-                return Err("La cantidad debe ser mayor a 0".to_string());
-            }
-
-            let (nombre, costo_actual, precio_actual, stock_actual, um): (String, f64, f64, f64, String) = conn.query_row(
-                "SELECT p.nombre, p.precio_unitario, COALESCE(si.precio_venta, p.precio_unitario),
-                        COALESCE(si.cantidad, 0), COALESCE(si.unidad_medida, p.unidad_medida)
-                 FROM products p
-                 LEFT JOIN store_inventory si ON si.product_id = p.id
-                 WHERE p.id=?1",
-                rusqlite::params![item.product_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            ).map_err(|_| format!("Producto con ID {} no encontrado", item.product_id))?;
-
-            let existing = current_map.remove(&item.product_id);
-            let cant_anterior = existing.map(|(_, c, _, _)| c).unwrap_or(0.0);
-            let diff = cantidad - cant_anterior;
-
-            if diff > 0.0 {
-                if stock_actual < diff {
-                    return Err(format!("Stock insuficiente de '{}': disponible {} {}, necesitas {} más",
-                        nombre, stock_actual, um, diff));
-                }
-            }
-
-            // Conservar el precio pactado original del crédito; solo los
-            // productos nuevos usan el precio actual de la tienda.
-            let (precio_venta, precio_costo) = match existing {
-                Some((_, _, precio, costo)) => (precio, costo),
-                None => (precio_actual, costo_actual),
-            };
-
-            let subtotal = r2(precio_venta * cantidad);
-            let ganancia = r2((precio_venta - precio_costo) * cantidad);
-            total = r2(total + subtotal);
-
-            // Store: product_id, cantidad_nueva, precio_venta, subtotal, precio_costo, ganancia, diff, nombre
-            new_items_data.push((item.product_id, cantidad, precio_venta, subtotal, precio_costo, ganancia, diff, nombre));
-        }
-
-        for (product_id, (item_id, cant_anterior, precio_venta, _costo)) in current_map {
-            let (nombre,): (String,) = conn.query_row(
+    for (product_id, (item_id, cant_anterior, precio_venta, _costo)) in current_map {
+        let nombre: String = conn
+            .query_row(
                 "SELECT p.nombre FROM products p WHERE p.id=?1",
                 rusqlite::params![product_id],
-                |row| Ok((row.get(0)?,)),
-            ).unwrap_or_else(|_| (format!("Producto #{}", product_id),));
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_else(|| format!("Producto #{}", product_id));
 
-            restaurar_stock_tienda(conn, product_id, cant_anterior, precio_venta, &now)?;
-
-            conn.execute(
-                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
-                 VALUES ('credit_edit_restore', ?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    format!("Edición crédito #{}: se devolvió {}x '{}' al stock", input.sale_id, cant_anterior, nombre),
-                    product_id, cant_anterior, input.sale_id, now
-                ],
-            ).map_err(|e| e.to_string())?;
-
-            conn.execute(
-                "DELETE FROM sale_items WHERE id = ?1",
-                rusqlite::params![item_id],
-            ).map_err(|e| e.to_string())?;
-        }
-
-        for (product_id, cantidad_nueva, precio, subtotal, precio_costo, ganancia, diff, nombre) in &new_items_data {
-            let existing = conn.query_row(
-                "SELECT id FROM sale_items WHERE sale_id=?1 AND product_id=?2",
-                rusqlite::params![input.sale_id, product_id],
-                |row| row.get::<_, i64>(0),
-            ).ok();
-
-            if let Some(item_id) = existing {
-                conn.execute(
-                    "UPDATE sale_items SET cantidad=?1, precio_unitario=?2, subtotal=?3, precio_costo=?4, ganancia=?5 WHERE id=?6",
-                    rusqlite::params![cantidad_nueva, precio, subtotal, precio_costo, ganancia, item_id],
-                ).map_err(|e| e.to_string())?;
-
-                // Only adjust stock by the delta (diff), not the full quantity
-                if *diff != 0.0 {
-                    conn.execute(
-                        "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
-                        rusqlite::params![diff, now, product_id],
-                    ).map_err(|e| e.to_string())?;
-                }
-
-                let action_desc = if *diff > 0.0 {
-                    format!("Edición crédito #{}: aumentado {}x '{}' (total: {})", input.sale_id, diff, nombre, cantidad_nueva)
-                } else if *diff < 0.0 {
-                    format!("Edición crédito #{}: reducido {}x '{}' (total: {})", input.sale_id, diff.abs(), nombre, cantidad_nueva)
-                } else {
-                    format!("Edición crédito #{}: sin cambio en cantidad '{}' (total: {})", input.sale_id, nombre, cantidad_nueva)
-                };
-                conn.execute(
-                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
-                     VALUES ('credit_edit', ?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        action_desc,
-                        product_id, diff, input.sale_id, now
-                    ],
-                ).map_err(|e| e.to_string())?;
-            } else {
-                conn.execute(
-                    "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    rusqlite::params![input.sale_id, product_id, cantidad_nueva, precio, subtotal, precio_costo, ganancia],
-                ).map_err(|e| e.to_string())?;
-
-                // New item: subtract full quantity
-                conn.execute(
-                    "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
-                    rusqlite::params![cantidad_nueva, now, product_id],
-                ).map_err(|e| e.to_string())?;
-
-                conn.execute(
-                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
-                     VALUES ('credit_edit', ?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        format!("Edición crédito #{}: agregado {}x '{}'", input.sale_id, cantidad_nueva, nombre),
-                        product_id, cantidad_nueva, input.sale_id, now
-                    ],
-                ).map_err(|e| e.to_string())?;
-            }
+        let restaurado = restaurar_stock_tienda(conn, product_id, cant_anterior, precio_venta, &now)?;
+        if !restaurado {
+            return Err(format!(
+                "No se pudo restaurar el stock del producto '{}' (#{}) al editar la venta a crédito #{}",
+                nombre, product_id, input.sale_id
+            ));
         }
 
         conn.execute(
-            "UPDATE sales SET total = ?1 WHERE id = ?2",
-            rusqlite::params![total, input.sale_id],
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
+             VALUES ('credit_edit_restore', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Edición crédito #{}: se devolvió {}x '{}' al stock", input.sale_id, cant_anterior, nombre),
+                product_id, cant_anterior, input.sale_id, now
+            ],
         ).map_err(|e| e.to_string())?;
 
-        let items_result: Vec<SaleItem> = {
-            let mut stmt = conn.prepare(
-                "SELECT si.id, si.product_id, p.nombre, si.cantidad, si.precio_unitario, si.subtotal,
-                        COALESCE(si.precio_costo, 0), COALESCE(si.ganancia, 0)
-                 FROM sale_items si
-                 JOIN products p ON p.id = si.product_id
-                 WHERE si.sale_id = ?1"
-            ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(rusqlite::params![input.sale_id], |row| {
-                Ok(SaleItem {
-                    id: row.get(0)?,
-                    sale_id: input.sale_id,
-                    product_id: row.get(1)?,
-                    nombre: row.get(2)?,
-                    cantidad: row.get(3)?,
-                    precio_unitario: row.get(4)?,
-                    subtotal: row.get(5)?,
-                    precio_costo: row.get(6)?,
-                    ganancia: row.get(7)?,
-                })
-            }).map_err(|e| e.to_string())?;
-            rows.filter_map(|r| r.ok()).collect()
-        };
+        let eliminados = conn
+            .execute(
+                "DELETE FROM sale_items WHERE id = ?1",
+                rusqlite::params![item_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if eliminados != 1 {
+            return Err(format!(
+                "No se pudo eliminar el ítem #{} (producto '{}') de la venta a crédito #{}",
+                item_id, nombre, input.sale_id
+            ));
+        }
+        crate::sync::registrar_tombstone_id(conn, "sale_items", item_id)?;
+    }
 
-        Ok(SaleResult {
-            sale: Sale {
-                id: input.sale_id,
-                total,
-                dependiente,
-                created_at,
-                modo_pago: "credito".to_string(),
-                monto_transferencia: 0.0,
-                monto_efectivo: 0.0,
-                metodo_pago: String::new(),
-                referencia_pago: String::new(),
-                comision_pago: 0.0,
-                moneda_pago: String::new(),
-                tasa_cambio: 0.0,
-                monto_moneda_extranjera: 0.0,
-            },
-            items: items_result,
-        })
+    for (product_id, cantidad_nueva, precio, subtotal, precio_costo, ganancia, diff, nombre) in &new_items_data {
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM sale_items WHERE sale_id=?1 AND product_id=?2",
+                rusqlite::params![input.sale_id, product_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some(item_id) = existing {
+            let actualizados = conn
+                .execute(
+                    "UPDATE sale_items SET cantidad=?1, precio_unitario=?2, subtotal=?3, precio_costo=?4, ganancia=?5 WHERE id=?6",
+                    rusqlite::params![cantidad_nueva, precio, subtotal, precio_costo, ganancia, item_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if actualizados != 1 {
+                return Err(format!(
+                    "No se pudo actualizar el ítem #{} (producto '{}') de la venta a crédito #{}",
+                    item_id, nombre, input.sale_id
+                ));
+            }
+
+            // Only adjust stock by the delta (diff), not the full quantity
+            if *diff != 0.0 {
+                let stock_actualizado = conn
+                    .execute(
+                        "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
+                        rusqlite::params![diff, now, product_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                if stock_actualizado != 1 {
+                    return Err(format!(
+                        "No se pudo actualizar el stock del producto '{}' (#{}) al editar la venta a crédito #{}",
+                        nombre, product_id, input.sale_id
+                    ));
+                }
+            }
+
+            let action_desc = if *diff > 0.0 {
+                format!("Edición crédito #{}: aumentado {}x '{}' (total: {})", input.sale_id, diff, nombre, cantidad_nueva)
+            } else if *diff < 0.0 {
+                format!("Edición crédito #{}: reducido {}x '{}' (total: {})", input.sale_id, diff.abs(), nombre, cantidad_nueva)
+            } else {
+                format!("Edición crédito #{}: sin cambio en cantidad '{}' (total: {})", input.sale_id, nombre, cantidad_nueva)
+            };
+            conn.execute(
+                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
+                 VALUES ('credit_edit', ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    action_desc,
+                    product_id, diff, input.sale_id, now
+                ],
+            ).map_err(|e| e.to_string())?;
+        } else {
+            let insertados = conn
+                .execute(
+                    "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    rusqlite::params![input.sale_id, product_id, cantidad_nueva, precio, subtotal, precio_costo, ganancia],
+                )
+                .map_err(|e| e.to_string())?;
+            if insertados != 1 {
+                return Err(format!(
+                    "No se pudo agregar el producto '{}' (#{}) a la venta a crédito #{}",
+                    nombre, product_id, input.sale_id
+                ));
+            }
+
+            // New item: subtract full quantity
+            let stock_actualizado = conn
+                .execute(
+                    "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
+                    rusqlite::params![cantidad_nueva, now, product_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if stock_actualizado != 1 {
+                return Err(format!(
+                    "No se pudo descontar el stock del producto '{}' (#{}) al editar la venta a crédito #{}",
+                    nombre, product_id, input.sale_id
+                ));
+            }
+
+            conn.execute(
+                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
+                 VALUES ('credit_edit', ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    format!("Edición crédito #{}: agregado {}x '{}'", input.sale_id, cantidad_nueva, nombre),
+                    product_id, cantidad_nueva, input.sale_id, now
+                ],
+            ).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let venta_actualizada = conn
+        .execute(
+            "UPDATE sales SET total = ?1 WHERE id = ?2",
+            rusqlite::params![total, input.sale_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if venta_actualizada != 1 {
+        return Err(format!(
+            "No se pudo actualizar el total de la venta a crédito #{}",
+            input.sale_id
+        ));
+    }
+
+    let items_result: Vec<SaleItem> = {
+        let mut stmt = conn.prepare(
+            "SELECT si.id, si.product_id, p.nombre, si.cantidad, si.precio_unitario, si.subtotal,
+                    COALESCE(si.precio_costo, 0), COALESCE(si.ganancia, 0)
+             FROM sale_items si
+             JOIN products p ON p.id = si.product_id
+             WHERE si.sale_id = ?1"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![input.sale_id], |row| {
+            Ok(SaleItem {
+                id: row.get(0)?,
+                sale_id: input.sale_id,
+                product_id: row.get(1)?,
+                nombre: row.get(2)?,
+                cantidad: row.get(3)?,
+                precio_unitario: row.get(4)?,
+                subtotal: row.get(5)?,
+                precio_costo: row.get(6)?,
+                ganancia: row.get(7)?,
+            })
+        }).map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+
+    Ok(SaleResult {
+        sale: Sale {
+            id: input.sale_id,
+            total,
+            dependiente,
+            created_at,
+            modo_pago: "credito".to_string(),
+            monto_transferencia: 0.0,
+            monto_efectivo: 0.0,
+            metodo_pago: String::new(),
+            referencia_pago: String::new(),
+            comision_pago: 0.0,
+            moneda_pago: String::new(),
+            tasa_cambio: 0.0,
+            monto_moneda_extranjera: 0.0,
+        },
+        items: items_result,
     })
 }
 
@@ -1174,94 +1310,130 @@ pub fn editar_venta_credito(db: State<Database>, input: EditarCreditoInput) -> R
 #[tauri::command]
 pub fn cancelar_venta_credito(db: State<Database>, sale_id: i64) -> Result<String, String> {
     db.licencia.validar()?;
-    db.with_transaction(|conn| {
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(|conn| cancelar_venta_credito_en(conn, sale_id))
+}
 
-        let (estado, cliente, total, pagado): (String, String, f64, f64) = conn.query_row(
-            "SELECT COALESCE(estado, 'completada'), COALESCE(cliente, ''), total, COALESCE(monto_pagado,0)
-             FROM sales WHERE id=?1",
-            rusqlite::params![sale_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        ).map_err(|_| "La venta no existe".to_string())?;
+fn cancelar_venta_credito_en(
+    conn: &rusqlite::Connection,
+    sale_id: i64,
+) -> Result<String, String> {
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
 
-        if estado != "pendiente" {
-            return Err("Solo se pueden cancelar ventas a crédito pendientes".to_string());
+    let (estado, cliente, total, pagado): (String, String, f64, f64) = conn.query_row(
+        "SELECT COALESCE(estado, 'completada'), COALESCE(cliente, ''), total, COALESCE(monto_pagado,0)
+         FROM sales WHERE id=?1",
+        rusqlite::params![sale_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).map_err(|_| "La venta no existe".to_string())?;
+
+    if estado != "pendiente" {
+        return Err("Solo se pueden cancelar ventas a crédito pendientes".to_string());
+    }
+    if pagado > 0.005 {
+        return Err("No se puede cancelar una venta a crédito que ya tiene abonos registrados".to_string());
+    }
+
+    let items: Vec<(i64, i64, f64, f64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT si.id, si.product_id, si.cantidad, COALESCE(si.precio_unitario, 0), p.nombre
+             FROM sale_items si
+             JOIN products p ON p.id = si.product_id
+             WHERE si.sale_id = ?1"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![sale_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        }).map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+
+    for (_, product_id, cantidad, precio_venta, nombre) in &items {
+        let restaurado = restaurar_stock_tienda(conn, *product_id, *cantidad, *precio_venta, &now)?;
+        if !restaurado {
+            return Err(format!(
+                "No se pudo restaurar el stock del producto '{}' (#{}) al cancelar la venta a crédito #{}",
+                nombre, product_id, sale_id
+            ));
         }
-        if pagado > 0.005 {
-            return Err("No se puede cancelar una venta a crédito que ya tiene abonos registrados".to_string());
-        }
-
-        let items: Vec<(i64, i64, f64, f64, String)> = {
-            let mut stmt = conn.prepare(
-                "SELECT si.id, si.product_id, si.cantidad, COALESCE(si.precio_unitario, 0), p.nombre
-                 FROM sale_items si
-                 JOIN products p ON p.id = si.product_id
-                 WHERE si.sale_id = ?1"
-            ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(rusqlite::params![sale_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-            }).map_err(|e| e.to_string())?;
-            rows.filter_map(|r| r.ok()).collect()
-        };
-
-        for (_, product_id, cantidad, precio_venta, nombre) in &items {
-            restaurar_stock_tienda(conn, *product_id, *cantidad, *precio_venta, &now)?;
-
-            conn.execute(
-                "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
-                 VALUES ('credit_cancel', ?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![
-                    format!("Cancelación crédito #{}: se restauró {}x '{}' al stock", sale_id, cantidad, nombre),
-                    product_id, cantidad, sale_id, now
-                ],
-            ).map_err(|e| e.to_string())?;
-        }
-
-        let movement_ids: Vec<i64> = {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM movements WHERE tipo = 'sale' AND referencia_id = ?1"
-            ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(rusqlite::params![sale_id], |row| row.get(0))
-                .map_err(|e| e.to_string())?;
-            rows.filter_map(|r| r.ok()).collect()
-        };
 
         conn.execute(
+            "INSERT INTO movements (tipo, descripcion, product_id, cantidad, referencia_id, created_at)
+             VALUES ('credit_cancel', ?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                format!("Cancelación crédito #{}: se restauró {}x '{}' al stock", sale_id, cantidad, nombre),
+                product_id, cantidad, sale_id, now
+            ],
+        ).map_err(|e| e.to_string())?;
+    }
+
+    let movement_ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM movements WHERE tipo = 'sale' AND referencia_id = ?1"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![sale_id], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+
+    let items_eliminados = conn
+        .execute(
             "DELETE FROM sale_items WHERE sale_id = ?1",
             rusqlite::params![sale_id],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
+    if items_eliminados != items.len() {
+        return Err(format!(
+            "No se pudieron eliminar todos los ítems de la venta a crédito #{} (esperados {}, eliminados {})",
+            sale_id, items.len(), items_eliminados
+        ));
+    }
 
-        conn.execute(
+    let venta_eliminada = conn
+        .execute(
             "DELETE FROM sales WHERE id = ?1",
             rusqlite::params![sale_id],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
+    if venta_eliminada != 1 {
+        return Err(format!(
+            "No se pudo eliminar la venta a crédito #{}",
+            sale_id
+        ));
+    }
 
-        conn.execute(
+    let movimientos_eliminados = conn
+        .execute(
             "DELETE FROM movements WHERE tipo = 'sale' AND referencia_id = ?1",
             rusqlite::params![sale_id],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
+    if movimientos_eliminados != movement_ids.len() {
+        return Err(format!(
+            "No se pudieron eliminar todos los movimientos de la venta a crédito #{} (esperados {}, eliminados {})",
+            sale_id, movement_ids.len(), movimientos_eliminados
+        ));
+    }
 
-        for (item_id, _, _, _, _) in &items {
-            crate::sync::registrar_tombstone_id(conn, "sale_items", *item_id)?;
-        }
-        crate::sync::registrar_tombstone_id(conn, "sales", sale_id)?;
-        for movement_id in movement_ids {
-            crate::sync::registrar_tombstone_id(conn, "movements", movement_id)?;
-        }
+    for (item_id, _, _, _, _) in &items {
+        crate::sync::registrar_tombstone_id(conn, "sale_items", *item_id)?;
+    }
+    crate::sync::registrar_tombstone_id(conn, "sales", sale_id)?;
+    for movement_id in movement_ids {
+        crate::sync::registrar_tombstone_id(conn, "movements", movement_id)?;
+    }
 
-        let desc = if cliente.is_empty() {
-            format!("Venta a crédito #{} cancelada: stock restaurado (${:.2})", sale_id, total)
-        } else {
-            format!("Venta a crédito #{} (Cliente: {}) cancelada: stock restaurado (${:.2})", sale_id, cliente, total)
-        };
-        conn.execute(
-            "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('credit_cancel', ?1, ?2)",
-            rusqlite::params![desc, now],
-        ).map_err(|e| e.to_string())?;
+    let desc = if cliente.is_empty() {
+        format!("Venta a crédito #{} cancelada: stock restaurado (${:.2})", sale_id, total)
+    } else {
+        format!("Venta a crédito #{} (Cliente: {}) cancelada: stock restaurado (${:.2})", sale_id, cliente, total)
+    };
+    conn.execute(
+        "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('credit_cancel', ?1, ?2)",
+        rusqlite::params![desc, now],
+    ).map_err(|e| e.to_string())?;
 
-        Ok(format!("Venta a crédito #{} cancelada: stock restaurado (${:.2})", sale_id, total))
-    })
+    Ok(format!("Venta a crédito #{} cancelada: stock restaurado (${:.2})", sale_id, total))
 }
+
 #[cfg(test)]
 mod tests_pagos {
     use super::*;
@@ -1414,5 +1586,343 @@ mod tests_credito {
 
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+#[cfg(test)]
+mod tests_ventas {
+    use super::*;
+    use crate::database::Database;
+    use rusqlite::Connection;
+
+    fn db_temporal(nombre: &str) -> (Database, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "vb_ventas_{}_{}",
+            nombre,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::new(dir.clone()).unwrap();
+        (db, dir)
+    }
+
+    fn insertar_producto(conn: &Connection, nombre: &str, stock: f64) -> i64 {
+        conn.execute(
+            "INSERT INTO products (nombre, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+             VALUES (?1, 10.0, 0, 'Unidades', 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00')",
+            rusqlite::params![nombre],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO store_inventory (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at)
+             VALUES (?1, ?2, 0, 10.0, 'Unidades', '2026-01-01 00:00:00')",
+            rusqlite::params![id, stock],
+        )
+        .unwrap();
+        id
+    }
+
+    fn insertar_venta(
+        conn: &Connection,
+        total: f64,
+        modo_pago: &str,
+        estado: &str,
+        monto_pagado: f64,
+        cliente: &str,
+    ) -> i64 {
+        conn.execute(
+            "INSERT INTO sales (total, modo_pago, estado, cliente, monto_pagado, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                total,
+                modo_pago,
+                estado,
+                cliente,
+                monto_pagado,
+                "2026-01-01 10:00:00"
+            ],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn validar_items_venta_rechaza_duplicados_y_vacios() {
+        let vacios: Vec<CartItem> = Vec::new();
+        assert!(validar_items_venta(&vacios).is_err());
+        let items = vec![
+            CartItem {
+                product_id: 1,
+                cantidad: 1.0,
+            },
+            CartItem {
+                product_id: 1,
+                cantidad: 2.0,
+            },
+        ];
+        let err = validar_items_venta(&items)
+            .expect_err("debe rechazar el producto duplicado");
+        assert!(err.contains("duplicado"));
+        let items = vec![
+            CartItem {
+                product_id: 1,
+                cantidad: 1.0,
+            },
+            CartItem {
+                product_id: 2,
+                cantidad: 1.0,
+            },
+        ];
+        assert!(validar_items_venta(&items).is_ok());
+    }
+
+    #[test]
+    fn crear_venta_rechaza_productos_duplicados_en_la_misma_venta() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let input = SaleInput {
+            items: vec![
+                CartItem {
+                    product_id: 1,
+                    cantidad: 1.0,
+                },
+                CartItem {
+                    product_id: 1,
+                    cantidad: 2.0,
+                },
+            ],
+            dependiente: None,
+            modo_pago: None,
+            monto_transferencia: None,
+            monto_efectivo: None,
+            cliente: None,
+            cliente_id: None,
+            metodo_pago: None,
+            referencia_pago: None,
+            comision_pago: None,
+        };
+        let err = crear_venta_en(&conn, input)
+            .expect_err("debe rechazar la venta con productos duplicados");
+        assert!(err.contains("duplicado"));
+    }
+
+    #[test]
+    fn crear_venta_rechaza_stock_insuficiente() {
+        let (db, dir) = db_temporal("crear_stock");
+        let conn = db.conn.lock().unwrap();
+        let product_id = insertar_producto(&conn, "Producto A", 5.0);
+        let input = SaleInput {
+            items: vec![CartItem {
+                product_id,
+                cantidad: 10.0,
+            }],
+            dependiente: None,
+            modo_pago: None,
+            monto_transferencia: None,
+            monto_efectivo: Some(100.0),
+            cliente: None,
+            cliente_id: None,
+            metodo_pago: None,
+            referencia_pago: None,
+            comision_pago: None,
+        };
+        let err = crear_venta_en(&conn, input)
+            .expect_err("debe rechazar por stock insuficiente");
+        assert!(err.contains("Stock insuficiente"));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deshacer_venta_rechaza_si_hay_abonos_de_credito() {
+        let (db, dir) = db_temporal("deshacer_abonos");
+        let conn = db.conn.lock().unwrap();
+        let sale_id = insertar_venta(&conn, 50.0, "efectivo", "completada", 50.0, "");
+        conn.execute(
+            "INSERT INTO credit_payments (sale_id, monto, created_at) VALUES (?1, 10.0, '2026-01-01 10:00:00')",
+            rusqlite::params![sale_id],
+        )
+        .unwrap();
+        let err = deshacer_venta_en(&conn, sale_id)
+            .expect_err("debe rechazar");
+        assert!(err.contains("abonos"));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deshacer_venta_rechaza_ventas_a_credito() {
+        let (db, dir) = db_temporal("deshacer_credito");
+        let conn = db.conn.lock().unwrap();
+        let pendiente = insertar_venta(&conn, 50.0, "credito", "pendiente", 0.0, "Ana");
+        let err = deshacer_venta_en(&conn, pendiente)
+            .expect_err("debe rechazar la venta pendiente a crédito");
+        assert!(err.contains("es una venta a crédito"));
+
+        let completada = insertar_venta(&conn, 50.0, "credito", "completada", 50.0, "Ana");
+        let err = deshacer_venta_en(&conn, completada)
+            .expect_err("debe rechazar la venta completada a crédito");
+        assert!(err.contains("es una venta a crédito"));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deshacer_venta_rechaza_venta_con_deuda_pendiente() {
+        let (db, dir) = db_temporal("deshacer_deuda");
+        let conn = db.conn.lock().unwrap();
+        let sale_id = insertar_venta(&conn, 100.0, "efectivo", "completada", 30.0, "Ana");
+        let err = deshacer_venta_en(&conn, sale_id)
+            .expect_err("debe rechazar por deuda pendiente");
+        assert!(err.contains("tiene deuda"));
+
+        // También aplica cuando no hay cliente registrado.
+        let sale_id2 = insertar_venta(&conn, 100.0, "efectivo", "completada", 0.0, "");
+        let err = deshacer_venta_en(&conn, sale_id2)
+            .expect_err("debe rechazar por deuda pendiente");
+        assert!(err.contains("tiene deuda"));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deshacer_venta_permitido_si_esta_completamente_pagada() {
+        let (db, dir) = db_temporal("deshacer_ok");
+        let conn = db.conn.lock().unwrap();
+        let sale_id = insertar_venta(&conn, 50.0, "efectivo", "completada", 50.0, "");
+        let res = deshacer_venta_en(&conn, sale_id);
+        assert!(
+            res.is_ok(),
+            "la venta completada y totalmente pagada debe poder deshacerse"
+        );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editar_venta_credito_registra_tombstone_para_item_quitado() {
+        let (db, dir) = db_temporal("editar_tombstone");
+        let conn = db.conn.lock().unwrap();
+
+        let p1 = insertar_producto(&conn, "Producto A", 8.0);
+        let p2 = insertar_producto(&conn, "Producto B", 7.0);
+        let sale_id = insertar_venta(&conn, 50.0, "credito", "pendiente", 0.0, "Ana");
+
+        conn.execute(
+            "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
+             VALUES (?1, ?2, 2.0, 10.0, 20.0, 5.0, 10.0)",
+            rusqlite::params![sale_id, p1],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
+             VALUES (?1, ?2, 3.0, 10.0, 30.0, 5.0, 15.0)",
+            rusqlite::params![sale_id, p2],
+        )
+        .unwrap();
+        let item_p2 = conn.last_insert_rowid();
+
+        // Se conserva p1 (x2) y se quita p2.
+        let input = EditarCreditoInput {
+            sale_id,
+            items: vec![EditarCreditoItem {
+                product_id: p1,
+                cantidad: 2.0,
+            }],
+        };
+        let result = editar_venta_credito_en(&conn, &input)
+            .expect("la edición debe tener éxito");
+        assert_eq!(result.sale.total, 20.0);
+        assert_eq!(result.items.len(), 1);
+
+        // p2 ya no está en los items de la venta.
+        let n_p2: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sale_items WHERE sale_id=?1 AND product_id=?2",
+            rusqlite::params![sale_id, p2],
+            |row| row.get(0),
+        )
+        .unwrap();
+        assert_eq!(n_p2, 0);
+
+        // El ítem quitado tiene tombstone de sync.
+        let n_tomb: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sync_tombstones WHERE tabla='sale_items' AND clave=?1",
+            rusqlite::params![item_p2.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+        assert_eq!(n_tomb, 1);
+
+        // El stock de p2 se restauró (7 + 3 = 10).
+        let stock_p2: f64 = conn.query_row(
+            "SELECT cantidad FROM store_inventory WHERE product_id=?1",
+            rusqlite::params![p2],
+            |row| row.get(0),
+        )
+        .unwrap();
+        assert_eq!(stock_p2, 10.0);
+
+        // El ítem de p1 sigue existiendo.
+        let n_p1: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sale_items WHERE sale_id=?1 AND product_id=?2",
+            rusqlite::params![sale_id, p1],
+            |row| row.get(0),
+        )
+        .unwrap();
+        assert_eq!(n_p1, 1);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editar_venta_credito_error_al_recuperar_stock_hereda_rollback() {
+        let (db, dir) = db_temporal("editar_rollback");
+        let p1;
+        let sale_id;
+        {
+            let conn = db.conn.lock().unwrap();
+            // Se desactiva el FK para poder insertar un sale_item cuyo
+            // producto no existe (fallo de restaurar_stock_tienda).
+            conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+            p1 = insertar_producto(&conn, "Producto A", 5.0);
+            sale_id = insertar_venta(&conn, 10.0, "credito", "pendiente", 0.0, "Ana");
+            conn.execute(
+                "INSERT INTO sale_items (sale_id, product_id, cantidad, precio_unitario, subtotal, precio_costo, ganancia)
+                 VALUES (?1, 999, 2.0, 5.0, 10.0, 1.0, 8.0)",
+                rusqlite::params![sale_id],
+            )
+            .unwrap();
+        }
+        let input = EditarCreditoInput {
+            sale_id,
+            items: vec![EditarCreditoItem {
+                product_id: p1,
+                cantidad: 1.0,
+            }],
+        };
+        let result = db.with_transaction(|conn| editar_venta_credito_en(conn, &input));
+        let err = result
+            .expect_err("la edición debe fallar al no poder restaurar el stock");
+        assert!(err.contains("No se pudo restaurar el stock"));
+
+        // El rollback debe dejar la venta y su item original intactos.
+        let conn = db.conn.lock().unwrap();
+        let n_items: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sale_items WHERE sale_id=?1",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+        assert_eq!(n_items, 1);
+        let n_tombstones: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sync_tombstones WHERE tabla='sale_items'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+        assert_eq!(n_tombstones, 0);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

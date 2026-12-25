@@ -1,1 +1,0 @@
-1-Quiero que incorpores a la seccion MiCaja una miniseccion que sea de Contabilidad de billetes para cuadrar con el dinero fisico de la venta si coincide con el dinero venta de Ventabox el Cuadre esta correcto, dar notificacion si falta dinero o si sobra. 

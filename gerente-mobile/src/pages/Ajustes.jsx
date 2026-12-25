@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { HardDrive, Images, KeyRound, RefreshCw, Settings, Trash2 } from "lucide-react";
-import { Badge, Button, ConfirmDialog, PageHeader, SectionCard } from "../components/ui";
+import { HardDrive, Images, RefreshCw, Settings, Trash2 } from "lucide-react";
+import { Button, ConfirmDialog, PageHeader, SectionCard } from "../components/ui";
 import { useToast } from "../hooks/useToast";
 import { useLang } from "../i18n";
 import WifiAjustesCard from "./components/WifiAjustesCard";
 import SyncOpsCard from "./components/SyncOpsCard";
+import LicenciaCard from "./components/LicenciaCard";
 
 // Tamaño legible para el resumen de fotos (KB/MB).
 function tamanoLegible(bytes) {
@@ -15,8 +16,8 @@ function tamanoLegible(bytes) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// Ajustes del mini app: sincronización WiFi (lado cliente), licencia (Fase 4)
-// y gestión de las fotos guardadas en el dispositivo. Las fotos son locales:
+// Ajustes del mini app: sincronización WiFi (lado cliente), licencia del
+// dispositivo y gestión de las fotos guardadas. Las fotos son locales:
 // nunca viajan por WiFi ni forman parte de los comprobantes.
 export default function Ajustes() {
   const { t } = useLang();
@@ -89,19 +90,7 @@ export default function Ajustes() {
 
       <SyncOpsCard />
 
-      <SectionCard
-        title={t("Licencia")}
-        icon={KeyRound}
-        action={
-          <Badge variant="warning" size="sm">
-            {t("Disponible en la Fase 4")}
-          </Badge>
-        }
-      >
-        <p className="text-sm text-surface-400">
-          {t("Activación y estado de la licencia de este dispositivo.")}
-        </p>
-      </SectionCard>
+      <LicenciaCard />
 
       <SectionCard
         title={t("Fotos de productos")}

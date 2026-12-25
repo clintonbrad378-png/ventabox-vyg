@@ -50,7 +50,7 @@ pub fn get_password_enabled(db: State<Database>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn set_password_enabled(db: State<Database>, enabled: bool) -> Result<(), String> {
+pub fn set_password_enabled(db: State<'_, Database>, enabled: bool) -> Result<(), String> {
     db.licencia.validar()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
@@ -72,7 +72,7 @@ pub fn has_password(db: State<Database>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn set_password(db: State<Database>, password: String) -> Result<(), String> {
+pub fn set_password(db: State<'_, Database>, password: String) -> Result<(), String> {
     db.licencia.validar()?;
     if password.len() < 4 {
         return Err("La contraseña debe tener al menos 4 caracteres".to_string());
@@ -89,8 +89,8 @@ pub fn set_password(db: State<Database>, password: String) -> Result<(), String>
     Ok(())
 }
 
-#[tauri::command]
-pub fn verify_password(db: State<Database>, password: String) -> Result<bool, String> {
+#[tauri::command(async)]
+pub async fn verify_password(db: State<'_, Database>, password: String) -> Result<bool, String> {
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let stored: Option<String> = conn.query_row(
         "SELECT value FROM app_config WHERE key='password_hash'",
@@ -123,7 +123,7 @@ pub fn get_tarjeta_codigo(db: State<Database>) -> Result<Option<String>, String>
 }
 
 #[tauri::command]
-pub fn set_tarjeta_codigo(db: State<Database>, codigo: String) -> Result<(), String> {
+pub fn set_tarjeta_codigo(db: State<'_, Database>, codigo: String) -> Result<(), String> {
     db.licencia.validar()?;
     if codigo.trim().is_empty() {
         return Err("El código de tarjeta no puede estar vacío".to_string());
@@ -140,7 +140,7 @@ pub fn get_transferencia_limite(db: State<Database>) -> Result<i64, String> {
 }
 
 #[tauri::command]
-pub fn set_transferencia_limite(db: State<Database>, limite: i64) -> Result<(), String> {
+pub fn set_transferencia_limite(db: State<'_, Database>, limite: i64) -> Result<(), String> {
     db.licencia.validar()?;
     if limite < 0 {
         return Err("El límite no puede ser negativo".to_string());
@@ -156,7 +156,7 @@ pub fn get_business_name(db: State<Database>) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn set_business_name(db: State<Database>, name: String) -> Result<(), String> {
+pub fn set_business_name(db: State<'_, Database>, name: String) -> Result<(), String> {
     db.licencia.validar()?;
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -178,7 +178,7 @@ pub fn get_ticket_logo(db: State<Database>) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn set_ticket_logo(db: State<Database>, logo: Option<String>) -> Result<(), String> {
+pub fn set_ticket_logo(db: State<'_, Database>, logo: Option<String>) -> Result<(), String> {
     db.licencia.validar()?;
     let b64 = match logo {
         Some(s) => {
@@ -226,7 +226,7 @@ pub fn get_print_width(db: State<Database>) -> Result<i64, String> {
 }
 
 #[tauri::command]
-pub fn set_print_width(db: State<Database>, width: i64) -> Result<(), String> {
+pub fn set_print_width(db: State<'_, Database>, width: i64) -> Result<(), String> {
     db.licencia.validar()?;
     if width != 58 && width != 80 {
         return Err("El ancho del papel debe ser 58mm u 80mm".to_string());
@@ -366,7 +366,7 @@ pub fn obtener_config_pagos(db: State<Database>) -> Result<ConfigPagos, String> 
 }
 
 #[tauri::command]
-pub fn guardar_config_pagos(db: State<Database>, config: ConfigPagos) -> Result<ConfigPagos, String> {
+pub fn guardar_config_pagos(db: State<'_, Database>, config: ConfigPagos) -> Result<ConfigPagos, String> {
     db.licencia.validar()?;
     let config = ConfigPagos {
         comision_transferencia: validar_comision("transferencia", config.comision_transferencia)?,
@@ -391,7 +391,7 @@ pub fn obtener_config_moneda(db: State<Database>) -> Result<ConfigMoneda, String
 }
 
 #[tauri::command]
-pub fn guardar_config_moneda(db: State<Database>, config: ConfigMoneda) -> Result<ConfigMoneda, String> {
+pub fn guardar_config_moneda(db: State<'_, Database>, config: ConfigMoneda) -> Result<ConfigMoneda, String> {
     db.licencia.validar()?;
     let base = config.moneda_base.trim().to_uppercase();
     if !["CUP", "USD", "MLC", "EUR"].contains(&base.as_str()) {

@@ -9,7 +9,9 @@ app de escritorio cuando corre en el mismo equipo.
 
 No es una segunda app de escritorio: es un shell Tauri pequeño (ventana de
 420×860 por defecto) con la interfaz mobile-first, una sola pantalla sin router y
-barra inferior de pestañas.
+barra inferior de pestañas. Al arrancar comprueba la licencia del dispositivo: sin
+una licencia válida muestra la pantalla de activación (archivo `.lic` o demo de
+7 días) y no deja entrar a las pestañas.
 
 ## Stack
 
@@ -35,8 +37,9 @@ gerente-mobile/
 │   │   ├── ErrorBoundary.jsx
 │   │   └── ui/              Button, Inputs, Badge, Modal, KpiCard, Table…
 │   ├── hooks/               useToast (avisos), useFotosProductos (fotos locales),
-│   │                        useLanWifi (cliente WiFi: destino, envío y catálogo)
-│   │                        y useEspejoOps (espejo del estado de la PC + cola)
+│   │                        useLanWifi (cliente WiFi: destino, envío y catálogo),
+│   │                        useEspejoOps (espejo del estado de la PC + cola) y
+│   │                        useLicencia (estado y activación de la licencia)
 │   ├── i18n/                t()/tr() y diccionarios es (implícito), en, pt
 │   ├── pages/
 │   │   ├── Ventas.jsx       POS móvil: catálogo, carrito y cobro
@@ -45,9 +48,10 @@ gerente-mobile/
 │   │   ├── MiCaja.jsx       Turno de la PC (espejo), movimientos en cola,
 │   │   │                    arqueo, historial y existencias
 │   │   ├── Ajustes.jsx      WiFi, estado/operaciones, licencia y fotos locales
+│   │   ├── ActivacionLicencia.jsx  Gate de licencia: huella, archivo .lic y demo
 │   │   └── components/      Subcomponentes por pantalla (ConteoDenominaciones,
 │   │                        MetodoPagoElectronico, ComprobanteModal, Wifi*,
-│   │                        SyncOpsCard)
+│   │                        SyncOpsCard, LicenciaCard, LicenciaHuella)
 │   └── utils/               numbers, date, pagos, ops, theme, errorLog
 └── src-tauri/               Backend Rust/Tauri y base de datos
 ```
@@ -118,8 +122,10 @@ npm run build      # genera dist/
   envío, sincronización de catálogo y envío automático con intervalo), la tarjeta
   «Estado de la PC y operaciones» (`SyncOpsCard`: última actualización por
   sección del espejo, cola de operaciones con tipo/fecha/estado/error y botones
-  para descartar, actualizar el estado y enviar operaciones), la tarjeta de la
-  licencia («Disponible en la Fase 4») y gestión de las fotos de producto:
+  para descartar, actualizar el estado y enviar operaciones), la tarjeta
+  «Licencia» (`obtener_estado_licencia` + `obtener_fingerprint`: estado, cliente,
+  vencimiento, días restantes y huella copiable, con botón para cargar o renovar
+  el archivo `.lic` vía `activar_licencia`) y gestión de las fotos de producto:
   resumen de cantidad y espacio usado (`resumen_fotos`, en KB/MB) y borrado total
   con confirmación (recorre `listar_fotos_productos` y llama
   `eliminar_foto_producto` por cada foto).
@@ -167,7 +173,7 @@ llena con `POST /api/estado` al llamar `lan_sincronizar_estado`.
 | 1B · Ventas (POS), Crédito y clientes | Hecha |
 | 1B · Fotos locales de producto (miniatura, asignar/cambiar y borrar) | Hecha |
 | 2 · Sincronización WiFi con la app grande | Hecha (UI cliente en el teléfono; el servidor vive en la app de escritorio) |
-| 3 · Ajustes, licencia y nombre del negocio | Hecha (UI; la licencia llega en la Fase 4) |
+| 3 · Ajustes, licencia y nombre del negocio | Hecha (licencia: activación por `.lic`, estado y renovación) |
 | 3 · Estado de la PC (espejo), operaciones y caja remota | Hecha (UI) |
 | 4 · Impresión Bluetooth y detalle de producto | Pendiente |
 
@@ -176,7 +182,11 @@ llena con `POST /api/estado` al llamar `lan_sincronizar_estado`.
 Cada dispositivo tiene su **propia licencia Ed25519**: el archivo de licencia está
 firmado para el fingerprint de hardware de ese equipo y se valida localmente con
 la llave pública incluida en la app. La llave privada nunca sale del equipo del
-desarrollador. Sin licencia válida la app no abre.
+desarrollador. Sin licencia válida la app no abre: se muestra la pantalla de
+activación con la huella del equipo, selección del archivo `.lic` (en Android el
+selector devuelve un URI `content://` que se pasa tal cual al backend) y demo de
+7 días si está disponible. Desde Ajustes → Licencia se consulta el estado y se
+renueva el archivo. Las licencias se emiten con **VentaBox Licencias**.
 
 ## Paridad de esquema y datos
 

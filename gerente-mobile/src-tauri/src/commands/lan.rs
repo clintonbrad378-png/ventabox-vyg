@@ -24,7 +24,9 @@
 //! apoyándose en `crate::sync_ops`.
 
 use std::collections::HashSet;
-use std::net::UdpSocket;
+use std::io::Read;
+use std::net::{IpAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -149,6 +151,33 @@ fn capitalizar(s: &str) -> String {
 const TIMEOUT_CONEXION: Duration = Duration::from_secs(6);
 const TIMEOUT_ENVIO: Duration = Duration::from_secs(90);
 
+/// Tope propio para cualquier cuerpo de respuesta HTTP (éxito o error).
+const MAX_CUERPO_RESPUESTA: usize = 4 * 1024 * 1024;
+/// Límites de los datos de identificación enviados a la PC.
+const MAX_PIN_CHARS: usize = 128;
+const MAX_OP_ID_CHARS: usize = 128;
+
+/// Lee un cuerpo completo con un tope de bytes. Devuelve error si lo excede,
+/// sin llegar a materializar una respuesta arbitrariamente grande.
+fn leer_cuerpo_con_tope<R: Read>(lector: R, max: usize) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    let mut limitado = lector.take(max as u64 + 1);
+    limitado
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Respuesta ilegible: {}", e))?;
+    if bytes.len() > max {
+        return Err(format!(
+            "La respuesta del servidor excede el tamaño máximo permitido ({} bytes)",
+            max
+        ));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn leer_cuerpo_limitado<R: Read>(lector: R) -> Result<String, String> {
+    leer_cuerpo_con_tope(lector, MAX_CUERPO_RESPUESTA)
+}
+
 /// Mensaje de error HTTP del cliente LAN.
 ///
 /// - `error` y `codigo` en el cuerpo: `El servidor respondió {code} [{codigo}]: {error}`.
@@ -185,15 +214,16 @@ fn http_post_json(
     }
     let response = peticion.send_json(body.clone()).map_err(|e| match e {
         ureq::Error::Status(code, resp) => {
-            let cuerpo = resp.into_string().unwrap_or_default();
-            let valor = serde_json::from_str::<Value>(&cuerpo).ok();
+            // También los cuerpos de error están sujetos al tope: nunca se
+            // llama a `into_string()` sin cota.
+            let valor = leer_cuerpo_limitado(resp.into_reader())
+                .ok()
+                .and_then(|cuerpo| serde_json::from_str::<Value>(&cuerpo).ok());
             mensaje_error_http(code, valor.as_ref())
         }
         otro => format!("No se pudo conectar: {}", otro),
     })?;
-    let texto = response
-        .into_string()
-        .map_err(|e| format!("Respuesta ilegible: {}", e))?;
+    let texto = leer_cuerpo_limitado(response.into_reader())?;
     let valor = serde_json::from_str::<Value>(&texto)
         .map_err(|e| format!("La respuesta no es JSON válido: {}", e))?;
     // Un 200 con ok:false también es un fallo: conservar código y mensaje.
@@ -228,43 +258,121 @@ pub struct ServidorDestino {
 }
 
 fn validar_destino(destino: &ServidorDestino) -> Result<(), String> {
-    if destino.ip.trim().is_empty() {
+    let ip = destino.ip.trim();
+    if ip.is_empty() {
         return Err("La IP del servidor está vacía".to_string());
     }
+    // Solo direcciones IP literales (IPv4 o IPv6): rechaza hostnames, URLs,
+    // puertos embebidos y cualquier carácter extraño que pueda inyectarse en
+    // la URL.
+    ip.parse::<IpAddr>()
+        .map_err(|_| "La IP del servidor no es válida".to_string())?;
+    // `puerto` es u16, así que el rango válido es 1..=65535 (solo falta 0).
     if destino.puerto == 0 {
         return Err("El puerto es inválido".to_string());
     }
-    if destino.pin.trim().is_empty() {
+    let pin = destino.pin.trim();
+    if pin.is_empty() {
         return Err("El PIN está vacío".to_string());
+    }
+    if pin.chars().count() > MAX_PIN_CHARS {
+        return Err(format!(
+            "El PIN es demasiado largo (máximo {} caracteres)",
+            MAX_PIN_CHARS
+        ));
+    }
+    if pin
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("El PIN contiene caracteres no permitidos".to_string());
     }
     Ok(())
 }
 
-fn guardar_destino(conn: &rusqlite::Connection, destino: &ServidorDestino) -> Result<(), String> {
+/// Construye la URL base de una ruta de la API usando la IP ya validada y
+/// normalizada por `IpAddr` (con corchetes para IPv6), sin concatenar nunca
+/// texto arbitrario del usuario en el host.
+fn url_destino(destino: &ServidorDestino, ruta: &str) -> Result<String, String> {
+    validar_destino(destino)?;
+    let ip: IpAddr = destino
+        .ip
+        .trim()
+        .parse()
+        .map_err(|_| "La IP del servidor no es válida".to_string())?;
+    let host = match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{}]", v6),
+    };
+    if !ruta.starts_with('/')
+        || ruta
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("La ruta de la API no es válida".to_string());
+    }
+    Ok(format!("http://{}:{}{}", host, destino.puerto, ruta))
+}
+
+/// Resuelve el `op_id` de una operación en vivo: opcional; si se envía se
+/// reutiliza tal cual (idempotente), si falta se genera uno nuevo.
+fn resolver_op_id(op_id: Option<String>) -> Result<String, String> {
+    match op_id {
+        Some(id) => {
+            let id = id.trim().to_string();
+            validar_op_id(&id)?;
+            Ok(id)
+        }
+        None => Ok(sync_ops::generar_op_id()),
+    }
+}
+
+fn validar_op_id(op_id: &str) -> Result<(), String> {
+    if op_id.is_empty() {
+        return Err("El op_id no puede estar vacío".to_string());
+    }
+    if op_id.chars().count() > MAX_OP_ID_CHARS {
+        return Err(format!(
+            "El op_id es demasiado largo (máximo {} caracteres)",
+            MAX_OP_ID_CHARS
+        ));
+    }
+    if !op_id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("El op_id contiene caracteres no permitidos".to_string());
+    }
+    Ok(())
+}
+
+fn guardar_destino(db: &Database, destino: &ServidorDestino) -> Result<(), String> {
     let destino = ServidorDestino {
         ip: destino.ip.trim().to_string(),
         puerto: destino.puerto,
         pin: destino.pin.trim().to_string(),
     };
     validar_destino(&destino)?;
-    for (key, valor) in [
-        ("lan_cliente_ip", destino.ip.clone()),
-        ("lan_cliente_puerto", destino.puerto.to_string()),
-        ("lan_cliente_pin", destino.pin.clone()),
-    ] {
-        conn.execute(
-            "INSERT OR REPLACE INTO app_config (key, value) VALUES (?1, ?2)",
-            rusqlite::params![key, valor],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    db.with_transaction(|conn| {
+        for (key, valor) in [
+            ("lan_cliente_ip", destino.ip.clone()),
+            ("lan_cliente_puerto", destino.puerto.to_string()),
+            ("lan_cliente_pin", destino.pin.clone()),
+        ] {
+            conn.execute(
+                "INSERT OR REPLACE INTO app_config (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, valor],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
 }
 
 #[tauri::command]
 pub fn lan_guardar_servidor(db: State<Database>, destino: ServidorDestino) -> Result<(), String> {
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    guardar_destino(&conn, &destino)
+    db.licencia.validar()?;
+    guardar_destino(&db, &destino)
 }
 
 fn leer_destino_guardado(conn: &rusqlite::Connection) -> Option<ServidorDestino> {
@@ -289,6 +397,7 @@ fn leer_destino_guardado(conn: &rusqlite::Connection) -> Option<ServidorDestino>
 
 #[tauri::command]
 pub fn lan_obtener_servidor(db: State<Database>) -> Result<Option<ServidorDestino>, String> {
+    db.licencia.validar()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     Ok(leer_destino_guardado(&conn))
 }
@@ -326,8 +435,7 @@ fn ping_destino(
     destino: &ServidorDestino,
     extras: &[(&str, String)],
 ) -> Result<PingResultado, String> {
-    validar_destino(destino)?;
-    let url = format!("http://{}:{}/api/ping", destino.ip.trim(), destino.puerto);
+    let url = url_destino(destino, "/api/ping")?;
     let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), extras)?;
     let ok = respuesta
         .get("ok")
@@ -361,11 +469,12 @@ fn ping_destino(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lan_probar_conexion(
     db: State<Database>,
     destino: ServidorDestino,
 ) -> Result<PingResultado, String> {
+    db.licencia.validar()?;
     let extras = encabezados_dispositivo(&db);
     ping_destino(&destino, &extras)
 }
@@ -507,6 +616,7 @@ fn recoger_pendientes(db: &Database) -> Result<VentasPendientes, String> {
 
 #[tauri::command]
 pub fn lan_ventas_pendientes(db: State<Database>) -> Result<VentasPendientes, String> {
+    db.licencia.validar()?;
     recoger_pendientes(&db)
 }
 
@@ -518,11 +628,12 @@ pub struct EnvioResultado {
     pub detalles: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lan_enviar_ventas(
     db: State<Database>,
     destino: ServidorDestino,
 ) -> Result<EnvioResultado, String> {
+    db.licencia.validar()?;
     validar_destino(&destino)?;
     enviar_ventas_interno(&db, &destino)
 }
@@ -535,7 +646,10 @@ fn enviar_ventas_interno(
     db: &Database,
     destino: &ServidorDestino,
 ) -> Result<EnvioResultado, String> {
-    validar_destino(&destino)?;
+    // Serializa el envío de ventas: dos ciclos concurrentes no pueden leer
+    // el mismo lote y aplicar los resultados dos veces.
+    let _guard = GuardEnvioVentas::tomar()?;
+    validar_destino(destino)?;
     let dispositivo_local = dispositivo_id(db)?;
     let pendientes = recoger_pendientes(db)?;
     if pendientes.cantidad == 0 {
@@ -587,18 +701,18 @@ fn enviar_ventas_interno(
         }).collect::<Vec<_>>(),
     });
 
-    let url = format!("http://{}:{}/api/ventas", destino.ip.trim(), destino.puerto);
+    let url = url_destino(destino, "/api/ventas")?;
     let respuesta = http_post_json(&url, destino.pin.trim(), &payload, &extras)?;
     let resultados = respuesta
         .get("resultados")
         .and_then(|r| r.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| "El servidor no devolvió los resultados del envío de ventas".to_string())?;
 
-    let (enviadas, fallidas, ya_importadas, detalles) = {
-        let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        aplicar_resultados_envio(&conn, &resultados)?
-    };
+    let lote: HashSet<i64> = pendientes.ventas.iter().map(|venta| venta.id).collect();
+    validar_resultados_envio(resultados, &lote)?;
+
+    let (enviadas, fallidas, ya_importadas, detalles) =
+        db.with_transaction(|conn| aplicar_resultados_envio(conn, resultados))?;
 
     Ok(EnvioResultado {
         enviadas,
@@ -608,9 +722,80 @@ fn enviar_ventas_interno(
     })
 }
 
+/// Verifica que la respuesta cubra exactamente el lote enviado: sin folios
+/// inventados, sin duplicados y sin ventas del lote a las que les falte
+/// resultado. Evita que una respuesta incompleta se reporte como éxito 0/0.
+fn validar_resultados_envio(resultados: &[Value], lote: &HashSet<i64>) -> Result<(), String> {
+    if resultados.is_empty() {
+        return Err("El servidor no devolvió los resultados del envío de ventas".to_string());
+    }
+    let mut vistos: HashSet<i64> = HashSet::new();
+    for resultado in resultados {
+        let folio = resultado
+            .get("folio")
+            .and_then(|f| f.as_str())
+            .and_then(|f| f.parse::<i64>().ok())
+            .ok_or_else(|| "El servidor devolvió un resultado sin folio válido".to_string())?;
+        if !lote.contains(&folio) {
+            return Err(format!(
+                "El servidor devolvió un resultado para una venta que no pertenece al lote enviado (#{})",
+                folio
+            ));
+        }
+        if !vistos.insert(folio) {
+            return Err(format!(
+                "El servidor devolvió resultados duplicados para la venta #{}",
+                folio
+            ));
+        }
+    }
+    if vistos.len() != lote.len() {
+        return Err(format!(
+            "El servidor no devolvió el resultado de {} venta(s) del lote enviado",
+            lote.len() - vistos.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Verifica que la respuesta de `/api/ops` cubra exactamente el lote enviado:
+/// sin `op_id` inválidos, sin duplicados y sin operaciones del lote a las que
+/// les falte resultado. Igual que `validar_resultados_envio` para ventas.
+fn validar_resultados_ops(resultados: &[Value], lote: &HashSet<String>) -> Result<(), String> {
+    if resultados.is_empty() {
+        return Err("El servidor no devolvió los resultados de las operaciones".to_string());
+    }
+    let mut vistos: HashSet<String> = HashSet::new();
+    for resultado in resultados {
+        let op_id = resultado
+            .get("op_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "El servidor devolvió un resultado sin op_id válido".to_string())?;
+        if !lote.contains(op_id) {
+            return Err(format!(
+                "El servidor devolvió un resultado para una operación que no pertenece al lote enviado ({})",
+                op_id
+            ));
+        }
+        if !vistos.insert(op_id.to_string()) {
+            return Err(format!(
+                "El servidor devolvió resultados duplicados para la operación {}",
+                op_id
+            ));
+        }
+    }
+    if vistos.len() != lote.len() {
+        return Err(format!(
+            "El servidor no devolvió el resultado de {} operación(es) del lote enviado",
+            lote.len() - vistos.len()
+        ));
+    }
+    Ok(())
+}
+
 /// Aplica a la cola local los resultados por venta devueltos por la
 /// computadora: solo las confirmadas (`ok`) salen de la cola
-/// (`subida_lan = 1`). Las fallidas quedan pendientes para reenviarse y sus
+/// (`subida_lan = 1`). Las fallidas quedan pendientes para reenviar y sus
 /// detalles incluyen el código de la API cuando existe.
 fn aplicar_resultados_envio(
     conn: &rusqlite::Connection,
@@ -1391,20 +1576,16 @@ fn sincronizar_catalogo_interno(
     destino: &ServidorDestino,
     app: Option<&AppHandle>,
 ) -> Result<SincroResultado, String> {
-    validar_destino(&destino)?;
+    validar_destino(destino)?;
 
     // 1) Primero van las ventas pendientes: así la computadora ya descuntó de
     //    su stock lo vendido en el teléfono y el catálogo que baja no puede
     //    "revivir" mercancía ya vendida.
-    let envio = enviar_ventas_interno(db, &destino)
+    let envio = enviar_ventas_interno(db, destino)
         .map_err(|e| format!("No se pudo sincronizar (falló el envío de ventas): {}", e))?;
 
     // 2) Descarga del catálogo de la computadora.
-    let url = format!(
-        "http://{}:{}/api/catalogo",
-        destino.ip.trim(),
-        destino.puerto
-    );
+    let url = url_destino(destino, "/api/catalogo")?;
     let extras = encabezados_dispositivo(db);
     let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), &extras)?;
     // `http_post_json` ya convierte un 200 con ok:false en error, pero un
@@ -1488,12 +1669,13 @@ fn sincronizar_catalogo_interno(
     Ok(res)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lan_sincronizar_catalogo(
     app: AppHandle,
     db: State<Database>,
     destino: ServidorDestino,
 ) -> Result<SincroResultado, String> {
+    db.licencia.validar()?;
     sincronizar_catalogo_interno(&db, &destino, Some(&app))
 }
 
@@ -1508,6 +1690,40 @@ pub struct ServidorDescubierto {
     pub puerto: u16,
     pub pin: String,
     pub negocio: String,
+}
+
+/// Convierte una respuesta UDP de descubrimiento en un servidor utilizable.
+/// Descarta puertos fuera de rango (sin truncar a `u16`), IP/PIN inválidos y
+/// avisos que no sean `ok: true`.
+fn interpretar_aviso_descubrimiento(ip: IpAddr, aviso: &Value) -> Option<ServidorDescubierto> {
+    if aviso.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let puerto_u64 = aviso.get("puerto").and_then(|p| p.as_u64())?;
+    let puerto = u16::try_from(puerto_u64).ok()?;
+    let pin = aviso
+        .get("pin")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let ip = ip.to_string();
+    validar_destino(&ServidorDestino {
+        ip: ip.clone(),
+        puerto,
+        pin: pin.clone(),
+    })
+    .ok()?;
+    let negocio = aviso
+        .get("negocio")
+        .and_then(|v| v.as_str())
+        .unwrap_or("VentaBox")
+        .to_string();
+    Some(ServidorDescubierto {
+        ip,
+        puerto,
+        pin,
+        negocio,
+    })
 }
 
 fn descubrir_servidores(duracion_ms: u64) -> Vec<ServidorDescubierto> {
@@ -1532,31 +1748,16 @@ fn descubrir_servidores(duracion_ms: u64) -> Vec<ServidorDescubierto> {
                 let Ok(aviso) = serde_json::from_slice::<Value>(&buf[..n]) else {
                     continue;
                 };
-                if aviso.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                let Some(servidor) = interpretar_aviso_descubrimiento(src.ip(), &aviso) else {
+                    continue;
+                };
+                if encontrados
+                    .iter()
+                    .any(|s| s.ip == servidor.ip && s.puerto == servidor.puerto)
+                {
                     continue;
                 }
-                let puerto = aviso.get("puerto").and_then(|p| p.as_u64()).unwrap_or(0) as u16;
-                if puerto == 0 {
-                    continue;
-                }
-                let ip = src.ip().to_string();
-                if encontrados.iter().any(|s| s.ip == ip && s.puerto == puerto) {
-                    continue;
-                }
-                encontrados.push(ServidorDescubierto {
-                    ip,
-                    puerto,
-                    pin: aviso
-                        .get("pin")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    negocio: aviso
-                        .get("negocio")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("VentaBox")
-                        .to_string(),
-                });
+                encontrados.push(servidor);
             }
             Err(ref e)
                 if e.kind() == std::io::ErrorKind::WouldBlock
@@ -1570,10 +1771,12 @@ fn descubrir_servidores(duracion_ms: u64) -> Vec<ServidorDescubierto> {
     encontrados
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lan_descubrir_servidor(
+    db: State<Database>,
     duracion_ms: Option<u64>,
 ) -> Result<Vec<ServidorDescubierto>, String> {
+    db.licencia.validar()?;
     Ok(descubrir_servidores(duracion_ms.unwrap_or(1500)))
 }
 
@@ -1616,27 +1819,30 @@ fn leer_auto(conn: &rusqlite::Connection) -> AutoEnvioConfig {
 
 #[tauri::command]
 pub fn lan_obtener_auto(db: State<Database>) -> Result<AutoEnvioConfig, String> {
+    db.licencia.validar()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     Ok(leer_auto(&conn))
 }
 
 #[tauri::command]
 pub fn lan_guardar_auto(db: State<Database>, config: AutoEnvioConfig) -> Result<(), String> {
+    db.licencia.validar()?;
     if !(1..=1440).contains(&config.intervalo) {
         return Err("El intervalo debe estar entre 1 y 1440 minutos".to_string());
     }
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT OR REPLACE INTO app_config (key, value) VALUES ('lan_auto', ?1)",
-        rusqlite::params![if config.activo { "true" } else { "false" }],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "INSERT OR REPLACE INTO app_config (key, value) VALUES ('lan_auto_intervalo', ?1)",
-        rusqlite::params![config.intervalo.to_string()],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    db.with_transaction(|conn| {
+        conn.execute(
+            "INSERT OR REPLACE INTO app_config (key, value) VALUES ('lan_auto', ?1)",
+            rusqlite::params![if config.activo { "true" } else { "false" }],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_config (key, value) VALUES ('lan_auto_intervalo', ?1)",
+            rusqlite::params![config.intervalo.to_string()],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1675,6 +1881,15 @@ pub fn bucle_auto_envio(app: AppHandle) {
     loop {
         std::thread::sleep(Duration::from_secs(30));
 
+        // Gate de licencia en cada ciclo, antes de cualquier red o
+        // sincronización automática.
+        {
+            let db = app.state::<Database>();
+            if db.licencia.validar().is_err() {
+                continue;
+            }
+        }
+
         // Config + destino guardado, bloqueando la BD el mínimo tiempo.
         let (cfg, destino_guardado) = {
             let db = app.state::<Database>();
@@ -1710,29 +1925,16 @@ pub fn bucle_auto_envio(app: AppHandle) {
                     }
                     continue;
                 }
-                let aviso = servidores[0].clone();
-                let destino = ServidorDestino {
+                // El descubrimiento automático solo usa el servidor para este
+                // ciclo: NO se autoguarda el destino ni se emite un evento que
+                // afirme que quedó guardado (guardarlo es decisión explícita
+                // del usuario desde la UI).
+                let aviso = &servidores[0];
+                ServidorDestino {
                     ip: aviso.ip.clone(),
                     puerto: aviso.puerto,
                     pin: aviso.pin.clone(),
-                };
-                {
-                    let db = app.state::<Database>();
-                    if let Ok(conn) = db.conn.lock() {
-                        let _ = guardar_destino(&conn, &destino);
-                    };
                 }
-                emitir(
-                    &app,
-                    "lan-servidor-encontrado",
-                    json!({
-                        "ip": aviso.ip,
-                        "puerto": aviso.puerto,
-                        "pin": aviso.pin,
-                        "negocio": aviso.negocio,
-                    }),
-                );
-                destino
             }
         };
 
@@ -1838,10 +2040,6 @@ pub struct EnvioOpsResultado {
     pub pendientes: usize,
 }
 
-fn url_api(destino: &ServidorDestino, ruta: &str) -> String {
-    format!("http://{}:{}{}", destino.ip.trim(), destino.puerto, ruta)
-}
-
 fn nombre_negocio_local(db: &Database) -> String {
     let Ok(conn) = db.conn.lock() else {
         return "VentaBox".to_string();
@@ -1856,116 +2054,221 @@ fn nombre_negocio_local(db: &Database) -> String {
 
 /// Descarga la foto del estado de la PC (`/api/estado`) y la aplica al espejo
 /// local (`config`, `caja`, `creditos`, `ventas_hoy`) y a la tabla `clientes`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lan_sincronizar_estado(
     db: State<Database>,
     destino: ServidorDestino,
 ) -> Result<sync_ops::ResumenEspejo, String> {
-    validar_destino(&destino)?;
-    let url = url_api(&destino, "/api/estado");
+    db.licencia.validar()?;
+    let url = url_destino(&destino, "/api/estado")?;
     let extras = encabezados_dispositivo(&db);
     let respuesta = http_post_json(&url, destino.pin.trim(), &json!({}), &extras)?;
     sync_ops::aplicar_estado_valor(&db, &respuesta)
 }
 
-/// Marca en la cola local el resultado que devolvió la PC para cada op.
+/// Marca en la cola local el resultado que devolvió la PC para cada op, en
+/// una transacción. Solo cuenta las filas que realmente se actualizaron
+/// (estado pendiente/error); resultados de ops ya enviadas o inexistentes se
+/// ignoran.
 fn aplicar_resultados_ops(
     db: &Database,
     resultados: &[Value],
 ) -> Result<(usize, usize), String> {
     let cuando = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let mut enviadas = 0usize;
-    let mut fallidas = 0usize;
-    for resultado in resultados {
-        let Some(op_id) = resultado.get("op_id").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let ok = resultado
-            .get("ok")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if ok {
-            sync_ops::marcar_resultado(&conn, op_id, true, None, &cuando)
-                .map_err(|e| e.to_string())?;
-            enviadas += 1;
-        } else {
-            let error = resultado
-                .get("error")
-                .and_then(|e| e.as_str())
-                .unwrap_or("desconocido");
-            let mensaje = match resultado.get("codigo").and_then(|c| c.as_str()) {
-                Some(codigo) => format!("[{}]: {}", codigo, error),
-                None => error.to_string(),
+    db.with_transaction(|conn| {
+        let mut enviadas = 0usize;
+        let mut fallidas = 0usize;
+        for resultado in resultados {
+            let Some(op_id) = resultado.get("op_id").and_then(|v| v.as_str()) else {
+                continue;
             };
-            sync_ops::marcar_resultado(&conn, op_id, false, Some(&mensaje), &cuando)
-                .map_err(|e| e.to_string())?;
-            fallidas += 1;
+            let ok = resultado
+                .get("ok")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let filas = if ok {
+                sync_ops::marcar_resultado(conn, op_id, true, None, &cuando)
+                    .map_err(|e| e.to_string())?
+            } else {
+                let error = resultado
+                    .get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("desconocido");
+                let mensaje = match resultado.get("codigo").and_then(|c| c.as_str()) {
+                    Some(codigo) => format!("[{}]: {}", codigo, error),
+                    None => error.to_string(),
+                };
+                sync_ops::marcar_resultado(conn, op_id, false, Some(&mensaje), &cuando)
+                    .map_err(|e| e.to_string())?
+            };
+            if filas > 0 {
+                if ok {
+                    enviadas += 1;
+                } else {
+                    fallidas += 1;
+                }
+            }
         }
+        Ok((enviadas, fallidas))
+    })
+}
+
+/// Serializa un envío de ops a la vez: evita que dos invocaciones concurrentes
+/// manden el mismo lote y apliquen resultados dos veces.
+static ENVIO_OPS_EN_CURSO: AtomicBool = AtomicBool::new(false);
+
+struct GuardEnvioOps;
+
+impl GuardEnvioOps {
+    fn tomar() -> Result<Self, String> {
+        ENVIO_OPS_EN_CURSO
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| GuardEnvioOps)
+            .map_err(|_| "Ya hay un envío de operaciones en curso".to_string())
     }
-    Ok((enviadas, fallidas))
+}
+
+impl Drop for GuardEnvioOps {
+    fn drop(&mut self) {
+        ENVIO_OPS_EN_CURSO.store(false, Ordering::Release);
+    }
+}
+
+/// Serializa el envío de ventas pendientes a la vez: evita que dos
+/// invocaciones concurrentes manden el mismo lote y apliquen los resultados
+/// dos veces.
+static ENVIO_VENTAS_EN_CURSO: AtomicBool = AtomicBool::new(false);
+
+struct GuardEnvioVentas;
+
+impl GuardEnvioVentas {
+    fn tomar() -> Result<Self, String> {
+        ENVIO_VENTAS_EN_CURSO
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| GuardEnvioVentas)
+            .map_err(|_| "Ya hay un envío de ventas en curso".to_string())
+    }
+}
+
+impl Drop for GuardEnvioVentas {
+    fn drop(&mut self) {
+        ENVIO_VENTAS_EN_CURSO.store(false, Ordering::Release);
+    }
 }
 
 /// Envía la cola de operaciones pendientes/fallidas a la PC (`/api/ops`).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lan_enviar_ops(
     db: State<Database>,
     destino: ServidorDestino,
 ) -> Result<EnvioOpsResultado, String> {
+    db.licencia.validar()?;
     validar_destino(&destino)?;
-    let ops = sync_ops::listar_ops_interno(&db)?;
+    let _guard = GuardEnvioOps::tomar()?;
+    let ops = sync_ops::listar_ops_para_envio(&db, sync_ops::MAX_OPS_POR_ENVIO)?;
     if ops.is_empty() {
         return Ok(EnvioOpsResultado::default());
     }
+
+    let mut lote: Vec<Value> = Vec::with_capacity(ops.len());
+    let mut lote_ids: HashSet<String> = HashSet::new();
+    let mut corruptas: Vec<(String, String)> = Vec::new();
+    for op in &ops {
+        match serde_json::from_str::<Value>(&op.datos) {
+            Ok(datos) if datos.is_object() => {
+                lote_ids.insert(op.op_id.clone());
+                lote.push(json!({
+                    "op_id": op.op_id,
+                    "tipo": op.tipo,
+                    "fecha": op.created_at,
+                    "datos": datos,
+                }))
+            }
+            Ok(_) => corruptas.push((
+                op.op_id.clone(),
+                "Los datos de la operación no son un objeto JSON".to_string(),
+            )),
+            Err(e) => corruptas.push((
+                op.op_id.clone(),
+                format!("Datos JSON inválidos: {}", e),
+            )),
+        }
+    }
+
+    // Una fila con `datos` corrupto se marca como error y no bloquea al resto
+    // del lote.
+    let mut fallidas_corruptas = 0usize;
+    if !corruptas.is_empty() {
+        let cuando = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        fallidas_corruptas = db.with_transaction(|conn| {
+            let mut n = 0usize;
+            for (op_id, mensaje) in &corruptas {
+                let filas = sync_ops::marcar_resultado(conn, op_id, false, Some(mensaje), &cuando)
+                    .map_err(|e| e.to_string())?;
+                if filas > 0 {
+                    n += 1;
+                }
+            }
+            Ok(n)
+        })?;
+    }
+
+    if lote.is_empty() {
+        let pendientes = {
+            let conn = db.conn.lock().map_err(|e| e.to_string())?;
+            sync_ops::contar_pendientes(&conn).map_err(|e| e.to_string())?
+        };
+        return Ok(EnvioOpsResultado {
+            enviadas: 0,
+            fallidas: fallidas_corruptas,
+            pendientes: pendientes.max(0) as usize,
+        });
+    }
+
     let dispositivo_local = dispositivo_id(&db)?;
     let negocio = nombre_negocio_local(&db);
     let extras = vec![
         ("X-Vb-Device", dispositivo_local.clone()),
         ("X-Vb-Nombre", negocio.clone()),
     ];
-    let mut lote: Vec<Value> = Vec::with_capacity(ops.len());
-    for op in &ops {
-        let datos: Value = serde_json::from_str(&op.datos)
-            .map_err(|e| format!("Operación {} con datos inválidos: {}", op.op_id, e))?;
-        lote.push(json!({
-            "op_id": op.op_id,
-            "tipo": op.tipo,
-            "fecha": op.created_at,
-            "datos": datos,
-        }));
-    }
     let payload = json!({
         "dispositivo": negocio,
         "dispositivo_id": dispositivo_local,
         "ops": lote,
     });
-    let url = url_api(&destino, "/api/ops");
+    let url = url_destino(&destino, "/api/ops")?;
     let respuesta = http_post_json(&url, destino.pin.trim(), &payload, &extras)?;
     let resultados = respuesta
         .get("resultados")
         .and_then(|r| r.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let (enviadas, fallidas) = aplicar_resultados_ops(&db, &resultados)?;
+        .ok_or_else(|| "El servidor no devolvió los resultados de las operaciones".to_string())?;
+    validar_resultados_ops(resultados, &lote_ids)?;
+    let (enviadas, fallidas) = aplicar_resultados_ops(&db, resultados)?;
     let pendientes = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
         sync_ops::contar_pendientes(&conn).map_err(|e| e.to_string())?
     };
     Ok(EnvioOpsResultado {
         enviadas,
-        fallidas,
+        fallidas: fallidas + fallidas_corruptas,
         pendientes: pendientes.max(0) as usize,
     })
 }
 
 /// Envía UNA operación de caja en vivo (apertura/cierre), sin encolarla.
-#[tauri::command]
+///
+/// `op_id` es opcional (en JS: `opId`): si el cliente lo envía se reutiliza
+/// tal cual (para reintentos idempotentes); si falta se genera uno nuevo. El
+/// `ResultadoOp` devuelto siempre lleva el `op_id` efectivamente usado.
+#[tauri::command(async)]
 pub fn lan_operar_caja(
     db: State<Database>,
     destino: ServidorDestino,
     tipo: String,
     datos: String,
+    op_id: Option<String>,
 ) -> Result<ResultadoOp, String> {
+    db.licencia.validar()?;
     validar_destino(&destino)?;
     if !matches!(tipo.as_str(), "caja_apertura" | "caja_cierre") {
         return Err("Tipo de operación no permitido en vivo".to_string());
@@ -1975,7 +2278,7 @@ pub fn lan_operar_caja(
     if !datos_valor.is_object() {
         return Err("Los datos deben ser un objeto JSON".to_string());
     }
-    let op_id = sync_ops::generar_op_id();
+    let op_id = resolver_op_id(op_id)?;
     let dispositivo_local = dispositivo_id(&db)?;
     let negocio = nombre_negocio_local(&db);
     let extras = vec![
@@ -1992,20 +2295,20 @@ pub fn lan_operar_caja(
             "datos": datos_valor,
         }],
     });
-    let url = url_api(&destino, "/api/ops");
+    let url = url_destino(&destino, "/api/ops")?;
     let respuesta = http_post_json(&url, destino.pin.trim(), &payload, &extras)?;
     let resultados = respuesta
         .get("resultados")
         .and_then(|r| r.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .ok_or_else(|| "El servidor no devolvió los resultados de la operación".to_string())?;
     let resultado = resultados
         .iter()
         .find(|r| r.get("op_id").and_then(|v| v.as_str()) == Some(op_id.as_str()))
         .cloned()
         .ok_or_else(|| "El servidor no devolvió el resultado de la operación".to_string())?;
-    let resultado: ResultadoOp = serde_json::from_value(resultado)
+    let mut resultado: ResultadoOp = serde_json::from_value(resultado)
         .map_err(|e| format!("Resultado inválido del servidor: {}", e))?;
+    resultado.op_id = op_id;
     if !resultado.ok {
         let mensaje = match (&resultado.codigo, &resultado.error) {
             (Some(codigo), Some(error)) => format!("El servidor respondió [{}]: {}", codigo, error),
@@ -3076,5 +3379,344 @@ mod tests {
             assert_eq!(crate::sync_ops::contar_pendientes(&conn).unwrap(), 2);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn destino_de(ip: &str, puerto: u16, pin: &str) -> ServidorDestino {
+        ServidorDestino {
+            ip: ip.to_string(),
+            puerto,
+            pin: pin.to_string(),
+        }
+    }
+
+    #[test]
+    fn validar_destino_acepta_privadas_y_localhost_y_rechaza_invalidas() {
+        for (ip, puerto, pin) in [
+            ("192.168.1.10", 8080, "1234"),
+            ("127.0.0.1", 14553, "ABC-123"),
+            ("10.0.0.5", 80, "clave"),
+            ("172.16.0.1", 65535, "9999"),
+            ("::1", 8080, "1234"),
+            ("fe80::1", 8080, "1234"),
+        ] {
+            assert!(
+                validar_destino(&destino_de(ip, puerto, pin)).is_ok(),
+                "debe aceptar {}:{}",
+                ip,
+                puerto
+            );
+        }
+
+        for ip in [
+            "",
+            "   ",
+            "192.168.1.999",
+            "192.168.1.1/evil",
+            "http://192.168.1.1",
+            "192.168.1.1:80",
+            "192.168.1.1\r\nX-Evil: 1",
+            "localhost",
+            "no-es-ip",
+        ] {
+            assert!(
+                validar_destino(&destino_de(ip, 8080, "1234")).is_err(),
+                "debe rechazar IP {:?}",
+                ip
+            );
+        }
+
+        assert!(validar_destino(&destino_de("192.168.1.10", 0, "1234")).is_err());
+        assert!(validar_destino(&destino_de("192.168.1.10", 8080, "")).is_err());
+        assert!(validar_destino(&destino_de("192.168.1.10", 8080, "   ")).is_err());
+        assert!(validar_destino(&destino_de("192.168.1.10", 8080, "12\n34")).is_err());
+        assert!(validar_destino(&destino_de("192.168.1.10", 8080, "12\r\nX: 1")).is_err());
+        assert!(validar_destino(&destino_de("192.168.1.10", 8080, "12\u{7}34")).is_err());
+        let pin_largo = "9".repeat(MAX_PIN_CHARS + 1);
+        assert!(validar_destino(&destino_de("192.168.1.10", 8080, &pin_largo)).is_err());
+    }
+
+    #[test]
+    fn url_destino_normaliza_ip_y_rechaza_inyeccion() {
+        let ok = url_destino(&destino_de(" 192.168.1.10 ", 8080, "1234"), "/api/ping").unwrap();
+        assert_eq!(ok, "http://192.168.1.10:8080/api/ping");
+
+        let ipv6 = url_destino(&destino_de("::1", 9000, "1234"), "/api/estado").unwrap();
+        assert_eq!(ipv6, "http://[::1]:9000/api/estado");
+
+        assert!(url_destino(&destino_de("192.168.1.10/api", 8080, "1234"), "/api/ping").is_err());
+        assert!(url_destino(&destino_de("127.0.0.1", 8080, "1234"), "/api/x\r\ny").is_err());
+        assert!(url_destino(&destino_de("127.0.0.1", 8080, "1234"), "api/sin-slash").is_err());
+    }
+
+    #[test]
+    fn descubrimiento_rechaza_puerto_fuera_de_u16_y_pin_invalido() {
+        let ip: IpAddr = "192.168.1.50".parse().unwrap();
+        let valido = json!({"ok": true, "puerto": 14553, "pin": "1234", "negocio": "Tienda"});
+        let servidor = interpretar_aviso_descubrimiento(ip, &valido).unwrap();
+        assert_eq!(servidor.puerto, 14553);
+        assert_eq!(servidor.ip, "192.168.1.50");
+        assert_eq!(servidor.pin, "1234");
+        assert_eq!(servidor.negocio, "Tienda");
+
+        // Antes `as u16` truncaba 70000 a 4464.
+        for puerto in [0u64, 65536, 70000, 1 << 40] {
+            let aviso = json!({"ok": true, "puerto": puerto, "pin": "1234"});
+            assert!(
+                interpretar_aviso_descubrimiento(ip, &aviso).is_none(),
+                "puerto {} debe descartarse",
+                puerto
+            );
+        }
+        assert!(interpretar_aviso_descubrimiento(
+            ip,
+            &json!({"ok": false, "puerto": 14553, "pin": "1234"})
+        )
+        .is_none());
+        assert!(interpretar_aviso_descubrimiento(
+            ip,
+            &json!({"ok": true, "puerto": 14553, "pin": ""})
+        )
+        .is_none());
+        assert!(interpretar_aviso_descubrimiento(
+            ip,
+            &json!({"ok": true, "puerto": 14553, "pin": "12\n34"})
+        )
+        .is_none());
+        assert!(interpretar_aviso_descubrimiento(
+            ip,
+            &json!({"ok": true, "puerto": 14553})
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn leer_cuerpo_respeta_el_tope_y_no_trunca() {
+        use std::io::Cursor;
+        let exacto = leer_cuerpo_con_tope(Cursor::new(b"12345".to_vec()), 5).unwrap();
+        assert_eq!(exacto, "12345");
+        let excedido = leer_cuerpo_con_tope(Cursor::new(b"123456".to_vec()), 5).unwrap_err();
+        assert!(excedido.contains("excede"), "error: {}", excedido);
+    }
+
+    #[test]
+    fn guardar_destino_escribe_las_tres_claves_en_transaccion() {
+        let (db, dir) = db_temp("guardar_destino");
+        guardar_destino(&db, &destino_de(" 192.168.1.20 ", 8080, " 4321 ")).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            let valores: Vec<(String, String)> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT key, value FROM app_config
+                         WHERE key IN ('lan_cliente_ip','lan_cliente_puerto','lan_cliente_pin')
+                         ORDER BY key",
+                    )
+                    .unwrap();
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .map(|r| r.unwrap())
+                    .collect()
+            };
+            assert_eq!(
+                valores,
+                vec![
+                    ("lan_cliente_ip".to_string(), "192.168.1.20".to_string()),
+                    ("lan_cliente_pin".to_string(), "4321".to_string()),
+                    ("lan_cliente_puerto".to_string(), "8080".to_string()),
+                ]
+            );
+        }
+
+        assert!(guardar_destino(&db, &destino_de("invalida", 8080, "4321")).is_err());
+        {
+            let conn = db.conn.lock().unwrap();
+            let ip: String = conn
+                .query_row(
+                    "SELECT value FROM app_config WHERE key='lan_cliente_ip'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(ip, "192.168.1.20", "un destino inválido no pisa el guardado");
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn validar_resultados_envio_exige_cubrir_el_lote_enviado() {
+        let lote: HashSet<i64> = [1i64, 2].into_iter().collect();
+        assert!(validar_resultados_envio(&[], &lote).is_err());
+        assert!(validar_resultados_envio(
+            &[json!({"folio": "1", "ok": true})],
+            &lote
+        )
+        .is_err());
+        assert!(validar_resultados_envio(
+            &[
+                json!({"folio": "1", "ok": true}),
+                json!({"folio": "3", "ok": false})
+            ],
+            &lote
+        )
+        .is_err());
+        assert!(validar_resultados_envio(
+            &[
+                json!({"folio": "1", "ok": true}),
+                json!({"folio": "1", "ok": true})
+            ],
+            &lote
+        )
+        .is_err());
+        assert!(validar_resultados_envio(
+            &[
+                json!({"folio": "1", "ok": true}),
+                json!({"folio": "2", "ok": false, "error": "x"})
+            ],
+            &lote
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn resultados_de_ops_cuentan_solo_filas_realmente_actualizadas() {
+        let (db, dir) = db_temp("ops_actualizadas");
+        {
+            let conn = db.conn.lock().unwrap();
+            crate::sync_ops::asegurar_tablas(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO sync_ops (op_id, tipo, datos, estado, error, created_at, enviada_at)
+                 VALUES ('op-p','abono','{}','pendiente',NULL,'t',NULL),
+                        ('op-e','abono','{}','enviada',NULL,'t','viejo'),
+                        ('op-x','abono','{}','error','previo','t',NULL)",
+                [],
+            )
+            .unwrap();
+        }
+        let resultados = vec![
+            json!({"op_id": "op-p", "ok": true}),
+            json!({"op_id": "op-e", "ok": true}),
+            json!({"op_id": "op-x", "ok": false, "error": "nuevo fallo"}),
+            json!({"op_id": "op-inexistente", "ok": true}),
+        ];
+        let (enviadas, fallidas) = aplicar_resultados_ops(&db, &resultados).unwrap();
+        assert_eq!((enviadas, fallidas), (1, 1));
+        {
+            let conn = db.conn.lock().unwrap();
+            let (estado_p, _): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT estado, error FROM sync_ops WHERE op_id='op-p'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(estado_p, "enviada");
+            let (estado_e, enviada_at_e): (String, String) = conn
+                .query_row(
+                    "SELECT estado, enviada_at FROM sync_ops WHERE op_id='op-e'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(estado_e, "enviada");
+            assert_eq!(enviada_at_e, "viejo", "una fila ya enviada no se reescribe");
+            let (estado_x, error_x): (String, String) = conn
+                .query_row(
+                    "SELECT estado, error FROM sync_ops WHERE op_id='op-x'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(estado_x, "error");
+            assert_eq!(error_x, "nuevo fallo");
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn validar_op_id_rechaza_vacios_y_caracteres_raros() {
+        assert!(validar_op_id("550e8400-e29b-41d4-a716-446655440000").is_ok());
+        assert!(validar_op_id("op_manual-1").is_ok());
+        assert!(validar_op_id("").is_err());
+        assert!(validar_op_id("  ").is_err());
+        assert!(validar_op_id("abc/def").is_err());
+        assert!(validar_op_id("abc\ndef").is_err());
+        assert!(validar_op_id(&"a".repeat(MAX_OP_ID_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn resolver_op_id_genera_o_reutiliza() {
+        // Sin op_id se genera uno nuevo (y distinto en llamadas sucesivas).
+        let a = resolver_op_id(None).unwrap();
+        let b = resolver_op_id(None).unwrap();
+        assert!(!a.is_empty());
+        assert_ne!(a, b);
+        // Con op_id se reutiliza tal cual (trimado).
+        assert_eq!(resolver_op_id(Some("op-1".to_string())).unwrap(), "op-1");
+        assert_eq!(
+            resolver_op_id(Some("  op-1  ".to_string())).unwrap(),
+            "op-1"
+        );
+        // Op_id inválido se rechaza.
+        assert!(resolver_op_id(Some("".to_string())).is_err());
+        assert!(resolver_op_id(Some("   ".to_string())).is_err());
+        assert!(resolver_op_id(Some("bad/id".to_string())).is_err());
+        assert!(resolver_op_id(Some("a".repeat(MAX_OP_ID_CHARS + 1))).is_err());
+    }
+
+    #[test]
+    fn validar_resultados_ops_exige_cubrir_el_lote() {
+        let lote: HashSet<String> = ["op-1", "op-2"].into_iter().map(|s| s.to_string()).collect();
+        assert!(validar_resultados_ops(&[], &lote).is_err());
+        assert!(validar_resultados_ops(&[json!({"ok": true})], &lote).is_err());
+        assert!(validar_resultados_ops(
+            &[json!({"op_id": "op-1", "ok": true})],
+            &lote
+        )
+        .is_err());
+        assert!(validar_resultados_ops(
+            &[
+                json!({"op_id": "op-1", "ok": true}),
+                json!({"op_id": "op-1", "ok": true}),
+                json!({"op_id": "op-2", "ok": true})
+            ],
+            &lote
+        )
+        .is_err());
+        assert!(validar_resultados_ops(
+            &[json!({"op_id": "op-1", "ok": true})],
+            &lote
+        )
+        .is_err());
+        // Lote completo y sin duplicados: ok.
+        assert!(validar_resultados_ops(
+            &[
+                json!({"op_id": "op-1", "ok": true}),
+                json!({"op_id": "op-2", "ok": false, "error": "x"})
+            ],
+            &lote
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn enviar_ventas_interno_rechaza_envio_concurrente() {
+        let (db, dir) = db_temp("guard_ventas");
+        let destino = destino_de("192.168.1.10", 8080, "1234");
+        // Mientras el guard está tomado, cualquier envío de ventas falla sin
+        // llegar a tocar red ni BD.
+        let _guard = GuardEnvioVentas::tomar().unwrap();
+        let err = enviar_ventas_interno(&db, &destino).unwrap_err();
+        assert!(
+            err.contains("Ya hay un envío de ventas en curso"),
+            "error: {}",
+            err
+        );
+        drop(_guard);
+        // Sin ventas pendientes el envío es Ok (el guard quedó liberado).
+        match enviar_ventas_interno(&db, &destino) {
+            Ok(r) => assert_eq!(r.enviadas, 0),
+            Err(e) => panic!("error: {}", e),
+        }
+        fs::remove_dir_all(&dir).ok();
     }
 }

@@ -10,7 +10,7 @@ import "./index.css";
 // Último recurso visual: si el árbol de React aún no montó, pinta el error con
 // DOM plano y estilos inline (no depende de Tailwind, que en WebView viejos
 // puede no aplicarse). Nunca debe lanzar ni pisar una app ya montada.
-function ErrorArranque({ error }) {
+function ErrorArranque({ error, retry }) {
   return (
     <div
       style={{
@@ -27,6 +27,23 @@ function ErrorArranque({ error }) {
       <p style={{ margin: 0, fontSize: 13, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
         {String((error && error.message) || error || "Error desconocido")}
       </p>
+      <button
+        type="button"
+        onClick={retry}
+        style={{
+          marginTop: 12,
+          padding: "8px 14px",
+          borderRadius: 8,
+          border: "1px solid #475569",
+          background: "#1e293b",
+          color: "#e2e8f0",
+          fontSize: 13,
+          fontWeight: 600,
+          cursor: "pointer",
+        }}
+      >
+        Reintentar
+      </button>
     </div>
   );
 }
@@ -35,7 +52,7 @@ inicializarTema();
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>
-    <ErrorBoundary fallback={(error) => <ErrorArranque error={error} />}>
+    <ErrorBoundary fallback={(error, retry) => <ErrorArranque error={error} retry={retry} />}>
       <LanguageProvider>
         <ToastProvider>
           <App />
