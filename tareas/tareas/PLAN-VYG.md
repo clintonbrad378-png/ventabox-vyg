@@ -3,7 +3,7 @@
 | Fase | Estado | Commit |
 |---|---|---|
 | 1. Plan | aprobada | |
-| 2. Datos y puntos | pendiente | |
+| 2. Datos y puntos | implementada (pendiente de aprobación) | |
 | 3. Ventas y anulaciones | pendiente | |
 | 4. Canje, permisos y avisos | pendiente | |
 | 5. Pantallas | pendiente | |
@@ -69,6 +69,22 @@
 - **Módulo y panel del dueño (de `AGENTS.md`)**: activar o desactivar el módulo y editar su nombre; con el módulo desactivado la app se comporta igual que antes. Panel: clientes que volvieron y clientes por vencer, puntos sin canjear y máximo a deber en premios, efectivo y transferencia por separado, pérdida estimada, avisos pendientes de revisión y configuración del módulo.
 - **Integridad (de `AGENTS.md`)**: venta y puntos en la misma transacción; índice único `(venta_id, tipo)`; cada movimiento (suma, canje, vencimiento, reversión, corrección) guarda fecha y usuario; tablas `vyg_*` sin FK hacia `sales`; migraciones con control propio `vyg_migraciones`.
 - **Flujo de trabajo**: el plan vive en `tareas/tareas/`; no se programa en `main`; la implementación se hace en el worktree `parche/vuelve-y-gana`; `tauri.vyg-dev.conf.json` se crea en fase 2.
+
+## Avance Fase 2 (implementada, pendiente de aprobación)
+
+- **Archivos nuevos**: `src-tauri/src/vuelve_y_gana/{mod.rs,migraciones.rs,config.rs,clientes.rs,puntos.rs}` y `src-tauri/tauri.vyg-dev.conf.json` (`identifier` de desarrollo `com.jrr.ventabox.vygdev`, sin tocar `tauri.conf.json` ni `tauri.macos.conf.json`).
+- **Enganches mínimos en código existente**: `src-tauri/src/lib.rs` declara `mod vuelve_y_gana;`; `src-tauri/src/database.rs` llama `crate::vuelve_y_gana::migrar(&conn)?` al final de `Database::migrate()`. Sin comandos Tauri nuevos, sin cambios en `initialize`, `EXPECTED_TABLES` ni `schema_migrations`, y sin enganche a ventas ni pantallas.
+- **Tablas `vyg_` (v1 en `vyg_migraciones`)**: `vyg_clientes` (índice único `idx_vyg_clientes_telefono`), `vyg_movimientos` (índice único `idx_vyg_movimientos_venta_tipo` sobre `(venta_id, tipo)` e índice por cliente), `vyg_productos_sin_puntos`, `vyg_premios` y `vyg_avisos`. Sin claves foráneas hacia `sales` ni tablas existentes. Semillas: premios 100 (activo), 250 y 500 (inactivos).
+- **Configuración**: en la tabla existente `app_config` con claves `vyg_modulo_activo` (false), `vyg_modulo_nombre` (`Vuelve y gana`), `vyg_fecha_activacion` (vacío) y `vyg_porcentaje_perdida` (25), sembradas con `INSERT OR IGNORE`. Helpers de lectura/escritura en `config.rs`.
+- **API interna (`pub(crate)`)**: en `clientes`, `config` y `puntos` las funciones de datos NO abren transacciones propias y reciben `&Connection` para usarse dentro de `Database::with_transaction` (no reentrante). `migrar` es la excepción: gestiona su propia transacción (`unchecked_transaction`) y NO debe invocarse dentro de una transacción activa (se llama desde `Database::migrate`). Incluye configuración (`modulo_activo`, `nombre_modulo`, `porcentaje_perdida`, `fecha_activacion` y setters), clientes (`ClienteVyg`, `crear_cliente`, `buscar_cliente_por_telefono`, `obtener_cliente`), `calcular_puntos`, productos sin puntos (`marcar_producto_sin_puntos`, `quitar_producto_sin_puntos`, `productos_sin_puntos`), vencimiento (`procesar_vencimiento_cliente`, `procesar_vencimientos`), `sumar_puntos` (solo `puntos >= 0`; devuelve `ResultadoSuma`) y `registrar_compra`. `set_fecha_activacion` valida/normaliza fechas `YYYY-MM-DD HH:MM:SS` (vacío permitido).
+- **Decisiones**: configuración en `app_config` con prefijo `vyg_`; migraciones atómicas con `unchecked_transaction` y control propio `vyg_migraciones` (v1), idempotentes al reabrir; vencimiento a los 15 días exactos considerando vencido cuando `fecha_actual >= vencen_en`; los vencidos se registran como movimiento (`venta_id NULL`, `puntos = -saldo`) antes de sumar; cada compra reinicia el plazo aunque dé 0 puntos si quedan puntos vigentes; mismo cálculo en efectivo y transferencia; redondeo en centavos sobre la suma de productos que sí suman. `sumar_puntos` no resta: canje/reversión/corrección usarán sus propios movimientos en fases posteriores.
+- **Tests nuevos (18, inline, base temporal con `Database::new` y limpieza)**: cálculo de puntos y redondeo sobre la suma, exclusión y marcado idempotente de productos sin puntos, vencimiento a 15 días, vencimiento previo a la suma, reinicio del plazo, vencimientos masivos, índice único `(venta_id, tipo)` con vencimientos `venta_id NULL`, teléfono único, migración v1 sobre base con datos, reapertura idempotente sin pisar configuración/premios/datos, configuración por defecto con módulo desactivado, validación de `set_fecha_activacion` y constantes/CHECK de tipos de movimiento.
+- **Validación**: `cargo check` OK; `cargo test` 181 passed / 0 failed (163 previos + 18 nuevos); `cargo clippy` sin advertencias en el módulo nuevo (71 advertencias preexistentes en otros módulos).
+- **Pendiente / decisiones para Fase 3 (enganche a ventas y anulaciones)**:
+  - (a) Idempotencia cuando una venta da 0 puntos: hoy `sumar_puntos` no inserta movimiento `suma` si `puntos == 0`, por lo que el índice único `(venta_id, tipo)` no bloquea una segunda llamada con la misma `venta_id`. Revisar y resolverlo al enganchar `crear_venta`/anulaciones.
+  - (b) `sumar_puntos` con `venta_id = None` y `puntos > 0` no queda protegido por el índice único `(venta_id, tipo)`. Mantenerlo en cuenta para no crear sumas duplicadas sin venta.
+  - (c) `procesar_vencimientos` solo selecciona clientes con `saldo_puntos > 0`; un saldo residual `<= 0` con `vencen_en` presente solo se limpia al llamar a `procesar_vencimiento_cliente` (no en el barrido masivo). Revisar cuando existan reversiones/correcciones con saldo negativo.
+  - Fases 3-6 restantes: enganche a ventas/anulaciones/reset, canje, permisos del dueño, avisos, pantallas, verificación de respaldo/sync y prueba piloto. No se crearon comandos Tauri ni pantallas.
 
 ## Riesgos
 

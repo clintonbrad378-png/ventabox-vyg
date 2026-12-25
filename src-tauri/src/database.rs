@@ -1703,6 +1703,10 @@ impl Database {
             })?;
         }
 
+        // Migraciones propias del módulo opcional «Vuelve y gana» (control
+        // `vyg_migraciones`, sin tocar `schema_migrations`). Idempotentes.
+        crate::vuelve_y_gana::migrar(&conn)?;
+
         Ok(())
     }
 

@@ -9,6 +9,7 @@ mod pdf;
 mod plan;
 mod sync;
 mod util;
+mod vuelve_y_gana;
 
 use database::Database;
 use sync::{new_manager, spawn_scheduler};
