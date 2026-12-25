@@ -196,118 +196,155 @@ pub fn cerrar_dia(db: State<Database>) -> Result<(), String> {
 #[tauri::command]
 pub fn resetear_ventas_dia(db: State<Database>) -> Result<String, String> {
     db.licencia.validar()?;
-    db.with_transaction(|conn| {
-        crate::commands::history::capturar_inicio_dia(conn)?;
-        let hoy = Local::now().format("%Y-%m-%d").to_string();
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    db.with_transaction(resetear_ventas_dia_en)
+}
 
-        let ventas_ids: Vec<i64> = {
+/// Lógica de `resetear_ventas_dia` sobre una conexión/transacción ya abierta.
+pub(crate) fn resetear_ventas_dia_en(conn: &rusqlite::Connection) -> Result<String, String> {
+    crate::commands::history::capturar_inicio_dia(conn)?;
+    let hoy = Local::now().format("%Y-%m-%d").to_string();
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+
+    let ventas: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, COALESCE(dependiente, '') FROM sales WHERE DATE(created_at) = ?1 AND COALESCE(estado, 'completada') = 'completada'"
+        ).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(rusqlite::params![hoy], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        }).map_err(|e| e.to_string())?;
+        rows.filter_map(|r| r.ok()).collect()
+    };
+
+    if ventas.is_empty() {
+        return Err("No hay ventas hoy para resetear".to_string());
+    }
+    let ventas_ids: Vec<i64> = ventas.iter().map(|(id, _)| *id).collect();
+
+    let mut item_ids: Vec<i64> = Vec::new();
+    let mut movement_ids: Vec<i64> = Vec::new();
+    let mut avisos_pendientes: Vec<i64> = Vec::new();
+
+    for (sale_id, dependiente) in &ventas {
+        // Revertir puntos «Vuelve y gana» como una anulación, antes de borrar
+        // la venta. Con el módulo desactivado la propia función no hace nada.
+        let usuario_vyg = if dependiente.trim().is_empty() {
+            "sistema"
+        } else {
+            dependiente.trim()
+        };
+        if let Some(reversion) = crate::vuelve_y_gana::ventas::revertir_puntos_venta(
+            conn, *sale_id, usuario_vyg, &now,
+        )? {
+            if let Some(aviso_id) = reversion.aviso_id {
+                avisos_pendientes.push(aviso_id);
+            }
+        }
+
+        let items: Vec<(i64, i64, f64, f64)> = {
             let mut stmt = conn.prepare(
-                "SELECT id FROM sales WHERE DATE(created_at) = ?1 AND COALESCE(estado, 'completada') = 'completada'"
+                "SELECT id, product_id, cantidad, COALESCE(precio_unitario, 0)
+                 FROM sale_items WHERE sale_id = ?1"
             ).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(rusqlite::params![hoy], |row| {
-                row.get::<_, i64>(0)
+            let rows = stmt.query_map(rusqlite::params![sale_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             }).map_err(|e| e.to_string())?;
             rows.filter_map(|r| r.ok()).collect()
         };
 
-        if ventas_ids.is_empty() {
-            return Err("No hay ventas hoy para resetear".to_string());
-        }
-
-        let mut item_ids: Vec<i64> = Vec::new();
-        let mut movement_ids: Vec<i64> = Vec::new();
-
-        for sale_id in &ventas_ids {
-            let items: Vec<(i64, i64, f64, f64)> = {
-                let mut stmt = conn.prepare(
-                    "SELECT id, product_id, cantidad, COALESCE(precio_unitario, 0)
-                     FROM sale_items WHERE sale_id = ?1"
+        for (item_id, product_id, cantidad, precio_venta) in &items {
+            item_ids.push(*item_id);
+            let restaurado = crate::commands::sales::restaurar_stock_tienda(
+                conn, *product_id, *cantidad, *precio_venta, &now,
+            )?;
+            if !restaurado {
+                let desc = format!(
+                    "No se pudo restaurar stock del producto #{} al resetear ventas (ya no existe en el inventario)",
+                    product_id
+                );
+                conn.execute(
+                    "INSERT INTO movements (tipo, descripcion, product_id, cantidad, created_at) VALUES ('warning', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![desc, product_id, cantidad, now],
                 ).map_err(|e| e.to_string())?;
-                let rows = stmt.query_map(rusqlite::params![sale_id], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                }).map_err(|e| e.to_string())?;
-                rows.filter_map(|r| r.ok()).collect()
-            };
-
-            for (item_id, product_id, cantidad, precio_venta) in &items {
-                item_ids.push(*item_id);
-                let restaurado = crate::commands::sales::restaurar_stock_tienda(
-                    conn, *product_id, *cantidad, *precio_venta, &now,
-                )?;
-                if !restaurado {
-                    let desc = format!(
-                        "No se pudo restaurar stock del producto #{} al resetear ventas (ya no existe en el inventario)",
-                        product_id
-                    );
-                    conn.execute(
-                        "INSERT INTO movements (tipo, descripcion, product_id, cantidad, created_at) VALUES ('warning', ?1, ?2, ?3, ?4)",
-                        rusqlite::params![desc, product_id, cantidad, now],
-                    ).map_err(|e| e.to_string())?;
-                }
             }
+        }
 
-            let movs: Vec<i64> = {
-                let mut stmt = conn.prepare(
-                    "SELECT id FROM movements WHERE tipo = 'sale' AND referencia_id = ?1"
-                ).map_err(|e| e.to_string())?;
-                let rows = stmt.query_map(rusqlite::params![sale_id], |row| row.get(0))
-                    .map_err(|e| e.to_string())?;
-                rows.filter_map(|r| r.ok()).collect()
-            };
-            movement_ids.extend(movs);
-
-            // wifi_imports tiene cascada desde v34; se limpia también aquí
-            // para bases antiguas que aún no la tengan.
-            conn.execute(
-                "DELETE FROM wifi_imports WHERE sale_id = ?1",
-                rusqlite::params![sale_id],
+        let movs: Vec<i64> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM movements WHERE tipo = 'sale' AND referencia_id = ?1"
             ).map_err(|e| e.to_string())?;
-            conn.execute(
-                "DELETE FROM sale_items WHERE sale_id = ?1",
-                rusqlite::params![sale_id],
-            ).map_err(|e| e.to_string())?;
-        }
+            let rows = stmt.query_map(rusqlite::params![sale_id], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        movement_ids.extend(movs);
 
-        let placeholders = ventas_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let mut params = Vec::new();
-        for id in &ventas_ids {
-            params.push(rusqlite::types::Value::Integer(*id));
-        }
+        // wifi_imports tiene cascada desde v34; se limpia también aquí
+        // para bases antiguas que aún no la tengan.
         conn.execute(
-            &format!("DELETE FROM sales WHERE id IN ({})", placeholders),
-            rusqlite::params_from_iter(params),
+            "DELETE FROM wifi_imports WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
         ).map_err(|e| e.to_string())?;
-
-        for movement_id in &movement_ids {
-            conn.execute(
-                "DELETE FROM movements WHERE id = ?1",
-                rusqlite::params![movement_id],
-            ).map_err(|e| e.to_string())?;
-        }
-
-        // Propagar los borrados a la nube fila por fila.
-        for item_id in &item_ids {
-            crate::sync::registrar_tombstone_id(conn, "sale_items", *item_id)?;
-        }
-        for sale_id in &ventas_ids {
-            crate::sync::registrar_tombstone_id(conn, "sales", *sale_id)?;
-        }
-        for movement_id in &movement_ids {
-            crate::sync::registrar_tombstone_id(conn, "movements", *movement_id)?;
-        }
-
         conn.execute(
-            "DELETE FROM day_closures WHERE fecha = ?1",
-            rusqlite::params![hoy],
+            "DELETE FROM sale_items WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
         ).map_err(|e| e.to_string())?;
-        crate::sync::registrar_tombstone(conn, "day_closures", &hoy)?;
+    }
 
+    let placeholders = ventas_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let mut params = Vec::new();
+    for id in &ventas_ids {
+        params.push(rusqlite::types::Value::Integer(*id));
+    }
+    conn.execute(
+        &format!("DELETE FROM sales WHERE id IN ({})", placeholders),
+        rusqlite::params_from_iter(params),
+    ).map_err(|e| e.to_string())?;
+
+    for movement_id in &movement_ids {
         conn.execute(
-            "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('reset', ?1, ?2)",
-            rusqlite::params![format!("Se resetearon {} ventas del día {}", ventas_ids.len(), hoy), now],
+            "DELETE FROM movements WHERE id = ?1",
+            rusqlite::params![movement_id],
         ).map_err(|e| e.to_string())?;
+    }
 
-        Ok(format!("Se resetearon {} ventas y se restauró el inventario de tienda", ventas_ids.len()))
-    })
+    // Propagar los borrados a la nube fila por fila.
+    for item_id in &item_ids {
+        crate::sync::registrar_tombstone_id(conn, "sale_items", *item_id)?;
+    }
+    for sale_id in &ventas_ids {
+        crate::sync::registrar_tombstone_id(conn, "sales", *sale_id)?;
+    }
+    for movement_id in &movement_ids {
+        crate::sync::registrar_tombstone_id(conn, "movements", *movement_id)?;
+    }
+
+    conn.execute(
+        "DELETE FROM day_closures WHERE fecha = ?1",
+        rusqlite::params![hoy],
+    ).map_err(|e| e.to_string())?;
+    crate::sync::registrar_tombstone(conn, "day_closures", &hoy)?;
+
+    conn.execute(
+        "INSERT INTO movements (tipo, descripcion, created_at) VALUES ('reset', ?1, ?2)",
+        rusqlite::params![format!("Se resetearon {} ventas del día {}", ventas_ids.len(), hoy), now],
+    ).map_err(|e| e.to_string())?;
+
+    let mut mensaje = format!(
+        "Se resetearon {} ventas y se restauró el inventario de tienda",
+        ventas_ids.len()
+    );
+    if avisos_pendientes.len() == 1 {
+        mensaje.push_str(&format!(
+            " (aviso #{} pendiente de revisión)",
+            avisos_pendientes[0]
+        ));
+    } else if !avisos_pendientes.is_empty() {
+        let ids = avisos_pendientes
+            .iter()
+            .map(|id| format!("#{}", id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        mensaje.push_str(&format!(" (avisos pendientes: {})", ids));
+    }
+    Ok(mensaje)
 }

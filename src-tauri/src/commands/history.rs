@@ -171,47 +171,52 @@ pub fn listar_ventas_hoy(db: State<Database>) -> Result<Vec<TodaySaleItem>, Stri
 #[tauri::command]
 pub fn limpiar_historial_ventas(db: State<Database>) -> Result<String, String> {
     db.licencia.validar()?;
-    db.with_transaction(|conn| {
-        // Todo o nada: antes se borraban sale_items y luego podía fallar
-        // sales por la FK de wifi_imports, dejando ventas sin detalle.
-        let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        // Registrar los borrados en la nube antes de eliminar las filas
-        // locales: el sync los aplicará sin reemplazar tablas completas.
-        conn.execute(
-            "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
-             SELECT 'sale_items', CAST(id AS TEXT), ?1 FROM sale_items",
-            rusqlite::params![now],
-        ).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
-             SELECT 'sales', CAST(id AS TEXT), ?1 FROM sales",
-            rusqlite::params![now],
-        ).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
-             SELECT 'day_closures', fecha, ?1 FROM day_closures",
-            rusqlite::params![now],
-        ).map_err(|e| e.to_string())?;
+    db.with_transaction(limpiar_historial_ventas_en)
+}
 
-        let wifi = conn
-            .execute("DELETE FROM wifi_imports", [])
-            .map_err(|e| e.to_string())?;
-        let items = conn
-            .execute("DELETE FROM sale_items", [])
-            .map_err(|e| e.to_string())?;
-        let sales = conn
-            .execute("DELETE FROM sales", [])
-            .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM day_closures", [])
-            .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM stock_snapshots", [])
-            .map_err(|e| e.to_string())?;
-        Ok(format!(
-            "Historial de ventas limpiado ({} ventas y {} líneas eliminadas)",
-            sales,
-            items + wifi
-        ))
-    })
+/// Lógica de `limpiar_historial_ventas` sobre una conexión/transacción ya
+/// abierta. Es limpieza: NO revierte ni toca los puntos `vyg_*` (se
+/// conservan el saldo y los movimientos).
+pub(crate) fn limpiar_historial_ventas_en(conn: &rusqlite::Connection) -> Result<String, String> {
+    // Todo o nada: antes se borraban sale_items y luego podía fallar
+    // sales por la FK de wifi_imports, dejando ventas sin detalle.
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    // Registrar los borrados en la nube antes de eliminar las filas
+    // locales: el sync los aplicará sin reemplazar tablas completas.
+    conn.execute(
+        "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
+         SELECT 'sale_items', CAST(id AS TEXT), ?1 FROM sale_items",
+        rusqlite::params![now],
+    ).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
+         SELECT 'sales', CAST(id AS TEXT), ?1 FROM sales",
+        rusqlite::params![now],
+    ).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT OR IGNORE INTO sync_tombstones (tabla, clave, created_at)
+         SELECT 'day_closures', fecha, ?1 FROM day_closures",
+        rusqlite::params![now],
+    ).map_err(|e| e.to_string())?;
+
+    let wifi = conn
+        .execute("DELETE FROM wifi_imports", [])
+        .map_err(|e| e.to_string())?;
+    let items = conn
+        .execute("DELETE FROM sale_items", [])
+        .map_err(|e| e.to_string())?;
+    let sales = conn
+        .execute("DELETE FROM sales", [])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM day_closures", [])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM stock_snapshots", [])
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Historial de ventas limpiado ({} ventas y {} líneas eliminadas)",
+        sales,
+        items + wifi
+    ))
 }
 
 // ---------------------------------------------------------------------------
