@@ -190,10 +190,12 @@ jobs:
 
       - name: Subir artefactos del workflow
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: ventabox-gerente-apk-v${{ env.VERSION }}
           path: apks/VentaBoxGerente-*.apk
           if-no-files-found: error
+          retention-days: 3
 
       - name: Publicar release borrador con los APK
         if: ${{ inputs.publicar_release }}
