@@ -110,7 +110,7 @@ jobs:
             exit 0
           fi
           if ! grep -q 'Solo red local: la app habla por http' "$GRADLE"; then
-            sed -i '/getByName("release") {/a\            # Solo red local: la app habla por http:// con la PC en WiFi (sin TLS).' "$GRADLE"
+            sed -i '/getByName("release") {/a\            // Solo red local: la app habla por http:// con la PC en WiFi (sin TLS).' "$GRADLE"
             sed -i '/Solo red local: la app habla por http/a\            manifestPlaceholders["usesCleartextTraffic"] = "true"' "$GRADLE"
           fi
           if grep -A4 'getByName("release")' "$GRADLE" | grep -q 'usesCleartextTraffic.*"true"'; then
