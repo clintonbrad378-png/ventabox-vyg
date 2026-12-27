@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock, Check, Banknote, Smartphone, CreditCard as CreditCardIcon, ExternalLink, AlertCircle } from "lucide-react";
+import { ShoppingCart, Search, Minus, Plus, X, User, RefreshCw, CreditCard, Printer, Lock, Unlock, Check, Banknote, Smartphone, CreditCard as CreditCardIcon, ExternalLink, AlertCircle, AlertTriangle, Gift, UserPlus } from "lucide-react";
 import { useToast } from "@hooks/useToast";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useLang } from "../i18n";
@@ -17,6 +17,16 @@ import {
   comisionPct,
 } from "../utils/pagos";
 import { useNavigate } from "react-router-dom";
+import { useVygConfig } from "../features/vuelve-y-gana/VygConfigContext";
+import VygCanjeModal from "../features/vuelve-y-gana/components/VygCanjeModal";
+import {
+  diasHastaVencimiento,
+  estadoPuntosCliente,
+  etiquetaDiasRestantes,
+  estaVencido,
+  formatearFechaVyg,
+  formatearPuntos,
+} from "../features/vuelve-y-gana/utils";
 
 function calcularPago(total, limite, modo, metodo = "transferencia") {
   if (modo === "efectivo") {
@@ -69,6 +79,7 @@ export default function Ventas() {
   const { success, error, info } = useToast();
   const { t } = useLang();
   const navigate = useNavigate();
+  const { moduloActivo } = useVygConfig();
   const [inventario, setInventario] = useState([]);
   const [carrito, setCarrito] = useState([]);
   const [busqueda, setBusqueda] = useState("");
@@ -108,6 +119,19 @@ export default function Ventas() {
   const processingRef = useRef(false);
   const [cantDraft, setCantDraft] = useState({});
 
+  // Estado propio del módulo «Vuelve y gana» (independiente del cliente de fiado).
+  const [vygTelefono, setVygTelefono] = useState("");
+  const [vygCliente, setVygCliente] = useState(null);
+  const [vygNombre, setVygNombre] = useState("");
+  const [vygResultados, setVygResultados] = useState([]);
+  const [vygBuscandoNombre, setVygBuscandoNombre] = useState(false);
+  const [vygRegistrando, setVygRegistrando] = useState(false);
+  const [vygNoEncontrado, setVygNoEncontrado] = useState(false);
+  const [vygErrorCliente, setVygErrorCliente] = useState("");
+  const [vygProductosSinPuntos, setVygProductosSinPuntos] = useState([]);
+  const [vygCanjeAbierto, setVygCanjeAbierto] = useState(false);
+  const [vygResultadoVenta, setVygResultadoVenta] = useState(null);
+
   const total = carrito.reduce((sum, p) => sum + a2((p.precio_unitario ?? 0) * (p.cantidad ?? 0)), 0);
   const pago = useMemo(() => calcularPago(total, transferenciaLimite, modoPago, metodoPago), [total, transferenciaLimite, modoPago, metodoPago]);
   const monedaBaseActual = monedaBase(configMoneda);
@@ -133,6 +157,20 @@ export default function Ventas() {
   const cambio = efectivoNum === null ? null : redondear(efectivoNum - total);
   const cambioInsuficiente = cambio !== null && cambio < 0;
   const carritoCount = carrito.reduce((s, p) => s + (p.cantidad || 0), 0);
+
+  const esVentaCredito = modoPago === "credito";
+  const vygProductosSinPuntosSet = useMemo(
+    () => new Set((vygProductosSinPuntos || []).map(Number)),
+    [vygProductosSinPuntos]
+  );
+  const vygSinPuntosEnCarrito = useMemo(() => {
+    if (!moduloActivo || vygProductosSinPuntosSet.size === 0) return [];
+    return carrito.filter((p) => vygProductosSinPuntosSet.has(Number(p.product_id)));
+  }, [moduloActivo, vygProductosSinPuntosSet, carrito]);
+  const vygSaldo = Number(vygCliente?.saldo_puntos) || 0;
+  const vygEstado = vygCliente ? estadoPuntosCliente(vygCliente) : null;
+  const vygVencido = vygEstado === "vencido";
+  const vygDias = vygCliente?.vencen_en ? diasHastaVencimiento(vygCliente.vencen_en) : null;
 
   const cargaEnCurso = useRef(false);
 
@@ -187,6 +225,37 @@ export default function Ventas() {
 
   useEffect(() => { cargar(); }, [cargar]);
 
+  // «Vuelve y gana»: productos sin puntos y limpieza al desactivar el módulo.
+  useEffect(() => {
+    if (!moduloActivo) {
+      setVygProductosSinPuntos([]);
+      setVygTelefono("");
+      setVygCliente(null);
+      setVygNombre("");
+      setVygResultados([]);
+      setVygNoEncontrado(false);
+      setVygErrorCliente("");
+      setVygCanjeAbierto(false);
+      setVygResultadoVenta(null);
+      return;
+    }
+    let vivo = true;
+    invoke("vyg_listar_productos_sin_puntos")
+      .then((ids) => {
+        if (vivo) setVygProductosSinPuntos(Array.isArray(ids) ? ids : []);
+      })
+      .catch(() => {
+        if (vivo) setVygProductosSinPuntos([]);
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [moduloActivo]);
+
+  useEffect(() => {
+    if (esVentaCredito) setVygCanjeAbierto(false);
+  }, [esVentaCredito]);
+
   // Actualización instantánea por WiFi:
   // - En la computadora: llega una venta desde un teléfono (stock, caja e
   //   historial ya cambiaron) → refrescar el punto de venta al instante.
@@ -218,6 +287,7 @@ export default function Ventas() {
   });
 
   function agregarAlCarrito(item) {
+    setVygResultadoVenta(null);
     setCarrito((prev) => {
       const existe = prev.find((p) => p.product_id === item.product_id);
       if (existe) {
@@ -296,6 +366,95 @@ export default function Ventas() {
     setClienteId(encontrado ? encontrado.id : null);
   }
 
+  async function buscarClienteVyg() {
+    const nombre = vygNombre.trim();
+    setVygErrorCliente("");
+    if (!nombre) {
+      error(t("El nombre es obligatorio"));
+      return;
+    }
+    setVygBuscandoNombre(true);
+    try {
+      const res = await invoke("vyg_buscar_clientes_por_nombre", { texto: nombre });
+      setVygResultados(Array.isArray(res) ? res : []);
+      if (Array.isArray(res) && res.length === 1) {
+        seleccionarClienteVyg(res[0]);
+      } else if (Array.isArray(res) && res.length === 0) {
+        setVygCliente(null);
+        setVygNoEncontrado(true);
+      }
+    } catch (e) {
+      const msg = String(e?.message || e);
+      setVygErrorCliente(msg);
+      error(msg);
+      setVygResultados([]);
+    } finally {
+      setVygBuscandoNombre(false);
+    }
+  }
+
+  function seleccionarClienteVyg(cliente) {
+    setVygCliente(cliente);
+    setVygNombre(cliente.nombre);
+    setVygTelefono(cliente.telefono);
+    setVygResultados([]);
+    setVygNoEncontrado(false);
+    setVygErrorCliente("");
+  }
+
+  async function registrarClienteVyg() {
+    const telefono = vygTelefono.trim();
+    const nombre = vygNombre.trim();
+    setVygErrorCliente("");
+    if (!telefono) {
+      error(t("El teléfono es obligatorio"));
+      return;
+    }
+    if (!nombre) {
+      error(t("El nombre es obligatorio"));
+      return;
+    }
+    setVygRegistrando(true);
+    try {
+      const res = await invoke("vyg_registrar_cliente", { telefono, nombre });
+      success(t("Cliente registrado: {nombre}", { nombre: res?.nombre || nombre }));
+      setVygCliente(res);
+      setVygNoEncontrado(false);
+      setVygNombre("");
+      setVygTelefono(String(res?.telefono ?? telefono));
+    } catch (e) {
+      const msg = String(e);
+      setVygErrorCliente(msg);
+      error(msg);
+    } finally {
+      setVygRegistrando(false);
+    }
+  }
+
+  function quitarClienteVyg() {
+    setVygCliente(null);
+    setVygTelefono("");
+    setVygNombre("");
+    setVygResultados([]);
+    setVygNoEncontrado(false);
+    setVygErrorCliente("");
+    setVygCanjeAbierto(false);
+  }
+
+  function manejarCanjeadoVyg(res) {
+    setVygCliente((prev) => {
+      if (!prev) return prev;
+      const siguiente = { ...prev };
+      if (res?.saldo_final !== undefined && res?.saldo_final !== null) {
+        siguiente.saldo_puntos = res.saldo_final;
+      }
+      if (res?.vencen_en !== undefined) {
+        siguiente.vencen_en = res.vencen_en;
+      }
+      return siguiente;
+    });
+  }
+
   async function cobrar() {
     if (carrito.length === 0 || processingRef.current) return;
     if (modoPago === "mixto" && !pagoRecibido) {
@@ -324,6 +483,10 @@ export default function Ventas() {
     }
     processingRef.current = true;
     setProcessing(true);
+    // Se guarda el cliente VYG usado: la limpieza de abajo borra el estado
+    // y tras cobrar hace falta el teléfono para consultar los puntos nuevos.
+    const vygClienteVenta =
+      moduloActivo && modoPago !== "credito" && vygCliente ? vygCliente : null;
     try {
       const items = carrito.map((p) => ({ product_id: p.product_id, cantidad: p.cantidad }));
       const result = await invoke("crear_venta", {
@@ -337,6 +500,7 @@ export default function Ventas() {
           cliente_id: modoPago === "credito" ? clienteId : null,
           metodo_pago: esPagoElectronico ? metodoPago : null,
           referencia_pago: esPagoElectronico ? (referenciaPago.trim() || null) : null,
+          vyg_cliente_id: vygClienteVenta ? vygClienteVenta.id : null,
         }
       });
       if (modoPago === "credito") {
@@ -359,8 +523,41 @@ export default function Ventas() {
       setReferenciaPago("");
       setCliente("");
       setClienteId(null);
+      setVygTelefono("");
+      setVygCliente(null);
+      setVygNombre("");
+      setVygResultados([]);
+      setVygNoEncontrado(false);
+      setVygErrorCliente("");
+      setVygCanjeAbierto(false);
       if (!dependienteFijo) setDependiente("");
       cargar();
+      if (vygClienteVenta) {
+        const telefonoVenta = vygClienteVenta.telefono;
+        const nombreVenta = vygClienteVenta.nombre;
+        // La venta ya quedó cobrada: un fallo de esta consulta no la afecta.
+        (async () => {
+          try {
+            const actualizado = await invoke("vyg_buscar_cliente", {
+              telefono: telefonoVenta,
+            });
+            if (actualizado) {
+              const saldoActual = Number(actualizado.saldo_puntos) || 0;
+              const vencenEn = actualizado.vencen_en || null;
+              const vencidoActual = saldoActual > 0 && vencenEn ? estaVencido(vencenEn) : false;
+              setVygResultadoVenta({
+                nombre: actualizado.nombre || nombreVenta,
+                telefono: actualizado.telefono || telefonoVenta,
+                saldo_puntos: saldoActual,
+                vencen_en: vencenEn,
+                vigente: saldoActual > 0 && !vencidoActual,
+              });
+            }
+          } catch (_) {
+            // Sin datos actualizados: la venta sigue siendo válida.
+          }
+        })();
+      }
       return result;
     } catch (e) {
       error(String(e));
@@ -535,6 +732,276 @@ export default function Ventas() {
           <Badge variant={carrito.length ? "primary" : "secondary"} size="sm">{carritoCount} {t("items")}</Badge>
         </div>
 
+        {moduloActivo && vygResultadoVenta && (
+          <div className="mb-3 flex items-start justify-between gap-2 rounded-xl border border-success-500/30 bg-success-500/10 px-3 py-2 text-xs text-success-400">
+            <div className="flex items-start gap-2 min-w-0">
+              <Check size={14} className="mt-0.5 shrink-0" />
+              <p className="min-w-0 break-words">
+                {!vygResultadoVenta.vigente
+                  ? t("Cliente: {nombre} · Sin puntos vigentes", { nombre: vygResultadoVenta.nombre })
+                  : vygResultadoVenta.vencen_en
+                  ? t("Cliente: {nombre} · Saldo: {saldo} puntos · Vencen: {fecha}", {
+                      nombre: vygResultadoVenta.nombre,
+                      saldo: formatearPuntos(vygResultadoVenta.saldo_puntos),
+                      fecha: formatearFechaVyg(vygResultadoVenta.vencen_en),
+                    })
+                  : t("Cliente: {nombre} · Saldo: {saldo} puntos", {
+                      nombre: vygResultadoVenta.nombre,
+                      saldo: formatearPuntos(vygResultadoVenta.saldo_puntos),
+                    })}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVygResultadoVenta(null)}
+              aria-label={t("Cerrar")}
+              className="p-1 text-success-400 hover:text-success-300 shrink-0"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {moduloActivo && (
+          <div className="mb-3 rounded-xl border border-surface-700 bg-surface-800/40 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-surface-200 flex items-center gap-1.5">
+                <Gift size={14} className="text-primary-500" /> {t("Vuelve y gana")}
+              </p>
+              {!esVentaCredito && (
+                <span className="text-[11px] text-surface-500 text-right">
+                  {t("Los puntos son iguales en efectivo y transferencia")}
+                </span>
+              )}
+            </div>
+
+            {esVentaCredito ? (
+              <p className="text-xs text-warning-400 flex items-center gap-1.5">
+                <AlertCircle size={13} className="shrink-0" />
+                {t("Las ventas a crédito no dan puntos")}
+              </p>
+            ) : vygCliente ? (
+              <div className="rounded-lg border border-surface-700 bg-surface-900/60 p-2.5 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-surface-100 truncate">{vygCliente.nombre}</p>
+                    <p className="text-xs text-surface-400 font-mono">{vygCliente.telefono}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={quitarClienteVyg}
+                    aria-label={t("Quitar cliente")}
+                    className="p-1.5 text-surface-400 hover:text-surface-100 shrink-0"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  <span className="text-surface-400">
+                    {t("Saldo actual")}:{" "}
+                    <span className={`font-mono font-bold ${vygSaldo < 0 ? "text-danger-400" : "text-surface-100"}`}>
+                      {formatearPuntos(vygSaldo)} {t("puntos")}
+                    </span>
+                  </span>
+                  {vygCliente.vencen_en && (
+                    <span className="text-surface-400">
+                      {t("Vencimiento")}:{" "}
+                      <span className="text-surface-200">{formatearFechaVyg(vygCliente.vencen_en)}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={
+                      vygEstado === "vencido"
+                        ? "danger"
+                        : vygEstado === "por_vencer"
+                        ? "warning"
+                        : vygEstado === "sin_puntos"
+                        ? "secondary"
+                        : "success"
+                    }
+                    size="sm"
+                  >
+                    {vygEstado === "vencido"
+                      ? t("Vencido")
+                      : vygEstado === "por_vencer"
+                      ? t("Por vencer")
+                      : vygEstado === "sin_puntos"
+                      ? t("Sin puntos")
+                      : t("Vigente")}
+                  </Badge>
+                  {vygEstado === "por_vencer" && vygDias !== null && (
+                    <span className="text-[11px] text-warning-400 flex items-center gap-1">
+                      <AlertTriangle size={12} /> {etiquetaDiasRestantes(vygDias, t)}
+                    </span>
+                  )}
+                  {vygVencido && (
+                    <span className="text-[11px] text-danger-400 flex items-center gap-1">
+                      <AlertCircle size={12} /> {t("Los puntos de este cliente están vencidos.")}
+                    </span>
+                  )}
+                </div>
+                {vygSaldo >= 100 ? (
+                  <Button
+                    size="sm"
+                    variant="success"
+                    icon={Gift}
+                    className="w-full justify-center"
+                    disabled={vygVencido}
+                    title={vygVencido ? t("Los puntos de este cliente están vencidos.") : undefined}
+                    onClick={() => setVygCanjeAbierto(true)}
+                  >
+                    {t("Canjear premio")}
+                  </Button>
+                ) : (
+                  <p className="text-[11px] text-surface-500">{t("Mínimo 100 puntos")}</p>
+                )}
+              </div>
+            ) : vygNoEncontrado ? (
+              <div className="space-y-2">
+                <p className="text-xs text-surface-400">
+                  {t("No se encontró ningún cliente con ese nombre. Regístralo para sumar puntos.")}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <div className="flex-1 min-w-0">
+                    <Input
+                      label={t("Teléfono")}
+                      value={vygTelefono}
+                      onChange={(e) => {
+                        setVygTelefono(e.target.value);
+                        if (vygErrorCliente) setVygErrorCliente("");
+                      }}
+                      inputMode="tel"
+                      placeholder={t("Teléfono")}
+                      aria-label={t("Teléfono")}
+                      disabled={vygRegistrando}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <Input
+                      label={t("Nombre")}
+                      value={vygNombre}
+                      onChange={(e) => setVygNombre(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (!vygRegistrando) registrarClienteVyg();
+                        }
+                      }}
+                      placeholder={t("Nombre")}
+                      aria-label={t("Nombre")}
+                      disabled={vygRegistrando}
+                      autoFocus
+                      error={vygErrorCliente || undefined}
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    icon={UserPlus}
+                    onClick={registrarClienteVyg}
+                    isLoading={vygRegistrando}
+                    disabled={vygRegistrando}
+                  >
+                    {t("Registrar cliente")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={vygRegistrando}
+                    onClick={() => {
+                      setVygNoEncontrado(false);
+                      setVygNombre("");
+                      setVygTelefono("");
+                      setVygResultados([]);
+                      setVygErrorCliente("");
+                    }}
+                  >
+                    {t("Cancelar")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-end gap-2">
+                  <div className="flex-1 min-w-0 relative">
+                    <Input
+                      value={vygNombre}
+                      onChange={(e) => {
+                        setVygNombre(e.target.value);
+                        if (vygErrorCliente) setVygErrorCliente("");
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (!vygBuscandoNombre) buscarClienteVyg();
+                        }
+                      }}
+                      placeholder={t("Buscar cliente por nombre")}
+                      aria-label={t("Buscar cliente por nombre")}
+                      disabled={vygBuscandoNombre}
+                    />
+                    {vygResultados.length > 0 && !vygBuscandoNombre && (
+                      <div className="absolute z-10 w-full mt-1 rounded-xl border border-surface-600 bg-surface-900 shadow-lg max-h-48 overflow-y-auto">
+                        {vygResultados.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => seleccionarClienteVyg(c)}
+                            className="w-full text-left px-4 py-2 text-sm hover:bg-surface-800 border-b border-surface-700/50 last:border-0"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-medium text-surface-100 truncate">
+                                {c.nombre}
+                              </span>
+                              <span className="text-xs text-surface-500 font-mono shrink-0">
+                                {c.telefono}
+                              </span>
+                            </div>
+                            <p className="text-xs text-surface-400 mt-0.5">
+                              {t("Saldo: {n} puntos", { n: formatearPuntos(Number(c.saldo_puntos) || 0) })}
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={Search}
+                    onClick={buscarClienteVyg}
+                    isLoading={vygBuscandoNombre}
+                    disabled={vygBuscandoNombre}
+                    className="shrink-0"
+                  >
+                    {t("Buscar")}
+                  </Button>
+                </div>
+                {vygErrorCliente && <p className="text-xs text-danger-400">{vygErrorCliente}</p>}
+                {vygResultados.length > 0 && !vygCliente && !vygNoEncontrado && (
+                  <p className="text-xs text-surface-400">
+                    {t("Seleccionar cliente")}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {moduloActivo && vygSinPuntosEnCarrito.length > 0 && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-warning-500/30 bg-warning-500/10 px-3 py-2 text-xs text-warning-400">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            <p className="min-w-0 break-words">
+              {t("Estos productos no dan puntos: {nombres}", {
+                nombres: vygSinPuntosEnCarrito.map((p) => p.nombre).join(", "),
+              })}
+            </p>
+          </div>
+        )}
+
         <div className="mb-3">
           <button type="button" onClick={() => setMostrarNombreVendedor((v) => !v)} className="text-xs text-surface-400 hover:text-surface-200 flex items-center gap-1">
             <User size={12} /> {dependiente ? t("Vendedor: {nombre}", { nombre: dependiente }) : t("Agregar nombre del vendedor (opcional)")}
@@ -563,7 +1030,12 @@ export default function Ventas() {
             carrito.map((p) => (
               <div key={p.product_id} className="bg-surface-900/50 rounded-xl p-3 flex items-center justify-between border border-surface-700/50">
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium truncate">{p.nombre}</p>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <p className="text-sm font-medium truncate">{p.nombre}</p>
+                    {moduloActivo && vygProductosSinPuntosSet.has(Number(p.product_id)) && (
+                      <Badge variant="warning" size="sm" className="shrink-0">{t("Sin puntos")}</Badge>
+                    )}
+                  </div>
                   <p className="text-primary-500 font-mono text-xs">${a2((p.precio_unitario ?? 0) * (p.cantidad ?? 0)).toFixed(2)}</p>
                 </div>
                 <div className="flex items-center gap-2 ml-3">
@@ -882,6 +1354,15 @@ export default function Ventas() {
           {t("Código:")} <span className="font-mono text-surface-300 ml-1">{tarjetaCodigo}</span>
         </div>
       </Modal>
+
+      {moduloActivo && !esVentaCredito && (
+        <VygCanjeModal
+          isOpen={vygCanjeAbierto}
+          cliente={vygCliente}
+          onClose={() => setVygCanjeAbierto(false)}
+          onCanjeado={manejarCanjeadoVyg}
+        />
+      )}
 
       <ConfirmDialog
         isOpen={showConfirmMixto}

@@ -295,6 +295,8 @@ pub fn run() {
             vuelve_y_gana::comandos::vyg_listar_premios,
             vuelve_y_gana::comandos::vyg_activar_premio,
             vuelve_y_gana::comandos::vyg_canjear,
+            vuelve_y_gana::comandos::vyg_buscar_clientes_por_nombre,
+            vuelve_y_gana::comandos::vyg_editar_cliente,
             vuelve_y_gana::comandos::vyg_corregir_puntos,
             vuelve_y_gana::comandos::vyg_listar_avisos_pendientes,
             vuelve_y_gana::comandos::vyg_resolver_aviso,

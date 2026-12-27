@@ -300,6 +300,91 @@ pub(crate) fn canjear_premio(
     })
 }
 
+
+pub(crate) struct MermaCanje {
+    pub producto_id: i64,
+    pub cantidad: f64,
+    pub tipo_origen: String,
+    pub justificacion: String,
+}
+
+pub(crate) fn canjear_premio_con_merma(
+    conn: &Connection,
+    cliente_id: i64,
+    premio_id: i64,
+    solicitud_id: &str,
+    usuario: &str,
+    fecha: &str,
+    merma: &MermaCanje,
+) -> Result<ResultadoCanje, String> {
+    let justificacion = merma.justificacion.trim();
+    if justificacion.is_empty() {
+        return Err("La justificación de la merma es obligatoria".to_string());
+    }
+    if merma.tipo_origen != "general" && merma.tipo_origen != "tienda" {
+        return Err("El origen debe ser 'general' o 'tienda'".to_string());
+    }
+    let cantidad = crate::util::r2(merma.cantidad);
+    if !(cantidad > 0.0) {
+        return Err("La cantidad de merma debe ser mayor a 0".to_string());
+    }
+
+    let fecha = normalizar_fecha(fecha)?;
+    let resultado = canjear_premio(conn, cliente_id, premio_id, solicitud_id, usuario, &fecha)?;
+
+    let now = fecha.clone();
+
+    let (nombre, precio_costo, um): (String, f64, String) = conn.query_row(
+        "SELECT nombre, precio_unitario, unidad_medida FROM products WHERE id=?1 AND activo=1",
+        rusqlite::params![merma.producto_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
+
+    if merma.tipo_origen == "general" {
+        let cant_gral: f64 = conn.query_row(
+            "SELECT cantidad_general FROM products WHERE id=?1",
+            rusqlite::params![merma.producto_id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if cant_gral < cantidad {
+            return Err(format!("Stock insuficiente en inventario general de '{}': disponible {} {}", nombre, cant_gral, um));
+        }
+        conn.execute(
+            "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id=?3",
+            rusqlite::params![cantidad, now, merma.producto_id],
+        ).map_err(|e| e.to_string())?;
+    } else {
+        let cant_tienda: f64 = conn.query_row(
+            "SELECT COALESCE(cantidad, 0) FROM store_inventory WHERE product_id=?1",
+            rusqlite::params![merma.producto_id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if cant_tienda < cantidad {
+            return Err(format!("Stock insuficiente en tienda de '{}': disponible {} {}", nombre, cant_tienda, um));
+        }
+        conn.execute(
+            "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
+            rusqlite::params![cantidad, now, merma.producto_id],
+        ).map_err(|e| e.to_string())?;
+    }
+
+    conn.execute(
+        "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![merma.producto_id, cantidad, precio_costo, justificacion, merma.tipo_origen, 1, now],
+    ).map_err(|e| e.to_string())?;
+    let waste_id = conn.last_insert_rowid();
+
+    conn.execute(
+        "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at) VALUES ('waste', ?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            format!("Merma: {} {} de '{}' con destino '{}' (costo: ${:.2})", cantidad, um, nombre, justificacion, precio_costo),
+            merma.producto_id, cantidad, um, waste_id, now
+        ],
+    ).map_err(|e| e.to_string())?;
+
+    Ok(resultado)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

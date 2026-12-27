@@ -92,6 +92,69 @@ pub(crate) fn obtener_cliente(
     .map_err(|e| e.to_string())
 }
 
+/// Busca clientes por nombre (parcial, LIKE %texto%).
+pub(crate) fn buscar_clientes_por_nombre(
+    conn: &Connection,
+    texto: &str,
+) -> Result<Vec<ClienteVyg>, String> {
+    let patron = format!("%{}%", texto.trim());
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, telefono, nombre, saldo_puntos, vencen_en
+             FROM vyg_clientes
+             WHERE nombre LIKE ?1
+             ORDER BY nombre ASC, id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let filas = stmt
+        .query_map(rusqlite::params![patron], cliente_desde_row)
+        .map_err(|e| e.to_string())?;
+    let mut clientes = Vec::new();
+    for fila in filas {
+        clientes.push(fila.map_err(|e| e.to_string())?);
+    }
+    Ok(clientes)
+}
+
+/// Edita teléfono y nombre de un cliente, validando unicidad del teléfono.
+pub(crate) fn editar_cliente(
+    conn: &Connection,
+    id: i64,
+    telefono: &str,
+    nombre: &str,
+    fecha: &str,
+) -> Result<(), String> {
+    let telefono = telefono.trim();
+    let nombre = nombre.trim();
+    if telefono.is_empty() {
+        return Err("El teléfono es obligatorio".to_string());
+    }
+    if nombre.is_empty() {
+        return Err("El nombre es obligatorio".to_string());
+    }
+    let fecha = normalizar_fecha(fecha)?;
+
+    let actual = obtener_cliente(conn, id)?.ok_or_else(|| "Cliente no encontrado".to_string())?;
+    if actual.telefono != telefono {
+        if buscar_cliente_por_telefono(conn, telefono)?.is_some() {
+            return Err("Ya existe un cliente con ese teléfono".to_string());
+        }
+    }
+
+    match conn.execute(
+        "UPDATE vyg_clientes SET telefono=?1, nombre=?2, updated_at=?3 WHERE id=?4",
+        rusqlite::params![telefono, nombre, fecha, id],
+    ) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            Err("Ya existe un cliente con ese teléfono".to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Lista todos los clientes del módulo ordenados por nombre (desempate por id).
 pub(crate) fn listar_clientes(conn: &Connection) -> Result<Vec<ClienteVyg>, String> {
     let mut stmt = conn

@@ -214,6 +214,7 @@ fn ejecutar_canje(
     solicitud_id: &str,
     usuario: &str,
     fecha: &str,
+    merma: Option<&canjes::MermaCanje>,
 ) -> Result<ResultadoCanje, String> {
     let usuario_vencimiento = usuario.trim();
     let usuario_vencimiento = if usuario_vencimiento.is_empty() {
@@ -253,14 +254,26 @@ fn ejecutar_canje(
     })?;
 
     let resultado = db.with_transaction(|conn| {
-        canjes::canjear_premio(
-            conn,
-            cliente_id,
-            premio_id,
-            solicitud_id,
-            usuario,
-            &fecha_normalizada,
-        )
+        if let Some(m) = merma {
+            canjes::canjear_premio_con_merma(
+                conn,
+                cliente_id,
+                premio_id,
+                solicitud_id,
+                usuario,
+                &fecha_normalizada,
+                m,
+            )
+        } else {
+            canjes::canjear_premio(
+                conn,
+                cliente_id,
+                premio_id,
+                solicitud_id,
+                usuario,
+                &fecha_normalizada,
+            )
+        }
     });
     match resultado {
         Err(error)
@@ -279,10 +292,54 @@ pub fn vyg_canjear(
     premio_id: i64,
     solicitud_id: String,
     usuario: String,
+    merma_producto_id: Option<i64>,
+    merma_cantidad: Option<f64>,
+    merma_tipo_origen: Option<String>,
+    merma_justificacion: Option<String>,
 ) -> Result<ResultadoCanje, String> {
     db.licencia.validar()?;
     let fecha = ahora();
-    ejecutar_canje(&db, cliente_id, premio_id, &solicitud_id, &usuario, &fecha)
+    let merma = match (merma_producto_id, merma_cantidad, merma_tipo_origen, merma_justificacion) {
+        (Some(pid), Some(cant), Some(origen), Some(just)) => {
+            Some(canjes::MermaCanje {
+                producto_id: pid,
+                cantidad: cant,
+                tipo_origen: origen,
+                justificacion: just,
+            })
+        }
+        _ => None,
+    };
+    ejecutar_canje(&db, cliente_id, premio_id, &solicitud_id, &usuario, &fecha, merma.as_ref())
+}
+
+#[tauri::command]
+pub fn vyg_buscar_clientes_por_nombre(
+    db: State<Database>,
+    texto: String,
+) -> Result<Vec<clientes::ClienteVyg>, String> {
+    db.licencia.validar()?;
+    let fecha = ahora();
+    db.with_transaction(|conn| {
+        puntos::procesar_vencimientos(conn, "sistema", &fecha)?;
+        clientes::buscar_clientes_por_nombre(conn, &texto)
+    })
+}
+
+#[tauri::command]
+pub fn vyg_editar_cliente(
+    db: State<Database>,
+    id: i64,
+    telefono: String,
+    nombre: String,
+) -> Result<clientes::ClienteVyg, String> {
+    db.licencia.validar()?;
+    let fecha = ahora();
+    db.with_transaction(|conn| {
+        clientes::editar_cliente(conn, id, &telefono, &nombre, &fecha)?;
+        clientes::obtener_cliente(conn, id)?
+            .ok_or_else(|| "Cliente no encontrado".to_string())
+    })
 }
 
 #[tauri::command]
@@ -618,6 +675,7 @@ mod tests {
             "sol-vencido",
             "cajero",
             "2026-01-17 00:00:00",
+            None,
         )
         .unwrap_err();
         assert_eq!(error, "Los puntos del cliente están vencidos");

@@ -243,6 +243,22 @@ Estado tras la ronda 2 de Fase 4 (canje, permisos y avisos):
 - **Validación**: `npm run build` (Vite 7.3.6): 2484 módulos transformados; `dist/assets/index-CP-9vUsR.js` 1 587.97 kB (gzip 424.35 kB) y `dist/assets/index-DCeY0pHi.css` 112.99 kB (gzip 34.46 kB); `✓ built in 8.74s`, salida 0; única advertencia: chunks mayores de 500 kB tras minificar (preexistente). Nota: el worktree no tenía `node_modules` y no hay red; para validar se usó un symlink temporal al `node_modules` del proyecto hermano (mismas versiones) y se retiró después.
 - **Estado**: pendiente de revisión/aprobación; sin commit (el repositorio git del worktree no está operativo en este entorno: `fatal: not a git repository`). No se modificó la tabla de fases ni el estado de aprobación.
 
+### Modificaciones solicitadas (implementadas, sin commit)
+
+- **1. Ventas: buscar cliente por nombre**:
+  - Backend: `clientes.rs` añade `buscar_clientes_por_nombre` (LIKE %texto%, ordenado por nombre); comando `vyg_buscar_clientes_por_nombre` en `comandos.rs` y registrado en `lib.rs`.
+  - Frontend: `Ventas.jsx` busca por nombre parcial con dropdown de resultados; auto-selecciona si hay un solo resultado; mantiene registro manual por teléfono + nombre.
+
+- **2. Editar cliente VYG**:
+  - Backend: `clientes.rs` añade `editar_cliente` (valida unicidad de teléfono, actualiza nombre y teléfono, updated_at); comando `vyg_editar_cliente` en `comandos.rs` (no requiere dueño, es corrección de datos de registro) registrado en `lib.rs`.
+  - Frontend: `VygClientesTab.jsx` añade botón "Editar" (Pencil) y modal `VygEditarClienteModal` con inputs de teléfono y nombre.
+
+- **3. Canje con merma de producto y gasto (atómico)**:
+  - Backend: `canjes.rs` añade `MermaCanje` struct y `canjear_premio_con_merma` que llama a `canjear_premio` y registra la merma en `waste` (descontar stock, insertar en `waste` con destino=justificación, incluir_en_calculo=1, insertar en `movements` tipo waste). Todo en la misma transacción. `vyg_canjear` extendido con params opcionales de merma (`merma_producto_id`, `merma_cantidad`, `merma_tipo_origen`, `merma_justificacion`).
+  - Frontend: `VygCanjeModal.jsx` añade sección de merma (dropdown de productos, cantidad, tipo origen general/tienda, justificación obligatoria). El botón "Canjear" queda deshabilitado hasta completar la merma.
+
+- **Validación**: `cargo check` OK; `cargo test` 263 passed / 0 failed; `npm run build` OK (15.38s). Sin commits (pendiente de aprobación).
+
 ### Paso 2: enganches en Ventas, Historial y Dashboard (sin commit)
 
 - **Archivos modificados**: `src/pages/Ventas.jsx`, `src/pages/HistorialVentas.jsx`, `src/pages/Dashboard.jsx`, `src/i18n/translations.js` y esta documentación. Sin cambios en backend, dependencias ni `package.json`.
