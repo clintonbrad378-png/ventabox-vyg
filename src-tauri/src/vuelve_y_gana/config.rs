@@ -2,8 +2,10 @@
 //! `app_config` (claves con prefijo `vyg_`).
 
 use rusqlite::{Connection, OptionalExtension};
+use serde::Serialize;
 
 use super::puntos::normalizar_fecha;
+use super::sesion::{requerir_dueno, DuenoSesion};
 
 const CLAVE_MODULO_ACTIVO: &str = "vyg_modulo_activo";
 const CLAVE_NOMBRE: &str = "vyg_modulo_nombre";
@@ -91,6 +93,74 @@ pub(crate) fn set_porcentaje_perdida(conn: &Connection, porcentaje: f64) -> Resu
         return Err("El porcentaje de pérdida debe ser un número mayor o igual a 0".to_string());
     }
     escribir_clave(conn, CLAVE_PORCENTAJE_PERDIDA, &porcentaje.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct ConfigModulo {
+    pub activo: bool,
+    pub nombre: String,
+    pub porcentaje_perdida: f64,
+    pub fecha_activacion: String,
+}
+
+pub(crate) fn obtener_config_modulo(conn: &Connection) -> Result<ConfigModulo, String> {
+    Ok(ConfigModulo {
+        activo: modulo_activo(conn)?,
+        nombre: nombre_modulo(conn)?,
+        porcentaje_perdida: porcentaje_perdida(conn)?,
+        fecha_activacion: fecha_activacion(conn)?,
+    })
+}
+
+/// Configura el módulo (solo dueño). Valida todos los campos antes de
+/// escribir para no dejar cambios parciales. Al activar fija `fecha_activacion`
+/// a `fecha` si el módulo no estaba activo o si la fecha actual está vacía; si
+/// ya estaba activo con fecha no la pisa y al desactivar la conserva.
+pub(crate) fn configurar_modulo(
+    conn: &Connection,
+    sesion: Option<&DuenoSesion>,
+    activo: Option<bool>,
+    nombre: Option<&str>,
+    porcentaje_perdida: Option<f64>,
+    fecha: &str,
+) -> Result<ConfigModulo, String> {
+    requerir_dueno(conn, sesion)?;
+    let fecha = normalizar_fecha(fecha)?;
+    let nombre_validado = match nombre {
+        Some(n) => {
+            let n = n.trim();
+            if n.is_empty() {
+                return Err("El nombre del módulo no puede estar vacío".to_string());
+            }
+            Some(n.to_string())
+        }
+        None => None,
+    };
+    if let Some(p) = porcentaje_perdida {
+        if !p.is_finite() || p < 0.0 {
+            return Err(
+                "El porcentaje de pérdida debe ser un número mayor o igual a 0".to_string(),
+            );
+        }
+    }
+
+    let estaba_activo = modulo_activo(conn)?;
+    if let Some(nuevo_activo) = activo {
+        set_modulo_activo(conn, nuevo_activo)?;
+        if nuevo_activo {
+            let fecha_actual = fecha_activacion(conn)?;
+            if !estaba_activo || fecha_actual.trim().is_empty() {
+                set_fecha_activacion(conn, &fecha)?;
+            }
+        }
+    }
+    if let Some(nombre) = nombre_validado {
+        set_nombre_modulo(conn, &nombre)?;
+    }
+    if let Some(porcentaje) = porcentaje_perdida {
+        set_porcentaje_perdida(conn, porcentaje)?;
+    }
+    obtener_config_modulo(conn)
 }
 
 #[cfg(test)]
@@ -187,6 +257,238 @@ mod tests {
 
             set_fecha_activacion(&conn, "   ").unwrap();
             assert_eq!(fecha_activacion(&conn).unwrap(), "");
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    fn sesion_dueno(conn: &Connection) -> DuenoSesion {
+        crate::vuelve_y_gana::sesion::pruebas::crear_gerente_con_sesion(conn, "Dueño Config")
+    }
+
+    #[test]
+    fn configurar_modulo_exige_dueno() {
+        let (db, dir) = db_temporal("config_permisos");
+        {
+            let conn = db.conn.lock().unwrap();
+            let fecha = "2026-01-05 10:00:00";
+
+            assert!(configurar_modulo(&conn, None, Some(true), None, None, fecha).is_err());
+
+            let cajero = crate::vuelve_y_gana::sesion::pruebas::insertar_usuario(
+                &conn,
+                "Cajero",
+                Some("1234"),
+                false,
+                true,
+            );
+            let sesion_cajero = DuenoSesion {
+                usuario_id: cajero,
+                nombre: "Cajero".to_string(),
+            };
+            assert!(
+                configurar_modulo(&conn, Some(&sesion_cajero), Some(true), None, None, fecha)
+                    .is_err()
+            );
+
+            let sin_pin = crate::vuelve_y_gana::sesion::pruebas::insertar_usuario(
+                &conn,
+                "Gerente Sin Pin",
+                None,
+                true,
+                true,
+            );
+            let sesion_sin_pin = DuenoSesion {
+                usuario_id: sin_pin,
+                nombre: "Gerente Sin Pin".to_string(),
+            };
+            assert!(configurar_modulo(
+                &conn,
+                Some(&sesion_sin_pin),
+                Some(true),
+                None,
+                None,
+                fecha
+            )
+            .is_err());
+
+            let config = obtener_config_modulo(&conn).unwrap();
+            assert!(!config.activo);
+            assert_eq!(config.fecha_activacion, "");
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn activar_fija_fecha_activacion_y_no_la_pisa_si_ya_esta_activo() {
+        let (db, dir) = db_temporal("config_activacion");
+        {
+            let conn = db.conn.lock().unwrap();
+            let dueno = sesion_dueno(&conn);
+
+            let config = configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                None,
+                None,
+                "2026-01-05 10:00:00",
+            )
+            .unwrap();
+            assert!(config.activo);
+            assert_eq!(config.fecha_activacion, "2026-01-05 10:00:00");
+
+            // Ya activo: una nueva configuración no pisa la fecha.
+            let config = configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                Some("Club VentaBox"),
+                None,
+                "2026-01-06 10:00:00",
+            )
+            .unwrap();
+            assert_eq!(config.nombre, "Club VentaBox");
+            assert_eq!(config.fecha_activacion, "2026-01-05 10:00:00");
+
+            // Desactivar conserva la fecha de activación.
+            let config = configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(false),
+                None,
+                None,
+                "2026-01-07 10:00:00",
+            )
+            .unwrap();
+            assert!(!config.activo);
+            assert_eq!(config.fecha_activacion, "2026-01-05 10:00:00");
+
+            // Reactivar fija la nueva fecha.
+            let config = configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                None,
+                None,
+                "2026-01-08 11:30:00",
+            )
+            .unwrap();
+            assert!(config.activo);
+            assert_eq!(config.fecha_activacion, "2026-01-08 11:30:00");
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn modulo_ya_activo_con_fecha_vacia_fija_fecha_al_configurar() {
+        let (db, dir) = db_temporal("config_activo_fecha_vacia");
+        {
+            let conn = db.conn.lock().unwrap();
+            let dueno = sesion_dueno(&conn);
+
+            // Estado legado/forzado: activo pero sin fecha de activación.
+            set_modulo_activo(&conn, true).unwrap();
+            set_fecha_activacion(&conn, "").unwrap();
+            assert_eq!(fecha_activacion(&conn).unwrap(), "");
+
+            let config = configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                None,
+                None,
+                "2026-01-09 12:00:00",
+            )
+            .unwrap();
+            assert!(config.activo);
+            assert_eq!(config.fecha_activacion, "2026-01-09 12:00:00");
+
+            // Ya con fecha, una nueva configuración no la pisa.
+            let config = configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                Some("Club"),
+                None,
+                "2026-01-10 12:00:00",
+            )
+            .unwrap();
+            assert_eq!(config.fecha_activacion, "2026-01-09 12:00:00");
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn configurar_modulo_edita_nombre_y_porcentaje_y_valida_sin_cambios_parciales() {
+        let (db, dir) = db_temporal("config_validaciones");
+        {
+            let conn = db.conn.lock().unwrap();
+            let dueno = sesion_dueno(&conn);
+            let fecha = "2026-01-05 10:00:00";
+
+            let config = configurar_modulo(
+                &conn,
+                Some(&dueno),
+                None,
+                Some("  Mi Club  "),
+                Some(30.5),
+                fecha,
+            )
+            .unwrap();
+            assert_eq!(config.nombre, "Mi Club");
+            assert_eq!(config.porcentaje_perdida, 30.5);
+            assert!(!config.activo);
+            assert_eq!(config.fecha_activacion, "");
+
+            // Validaciones fallidas no deben aplicar otros cambios ni activar.
+            assert!(configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                Some("   "),
+                Some(10.0),
+                fecha
+            )
+            .is_err());
+            let tras_error = obtener_config_modulo(&conn).unwrap();
+            assert!(!tras_error.activo);
+            assert_eq!(tras_error.nombre, "Mi Club");
+            assert_eq!(tras_error.porcentaje_perdida, 30.5);
+            assert_eq!(tras_error.fecha_activacion, "");
+
+            assert!(configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                Some("Otro"),
+                Some(-1.0),
+                fecha
+            )
+            .is_err());
+            assert!(configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                Some("Otro"),
+                Some(f64::NAN),
+                fecha
+            )
+            .is_err());
+            assert!(configurar_modulo(
+                &conn,
+                Some(&dueno),
+                Some(true),
+                Some("Otro"),
+                Some(f64::INFINITY),
+                fecha
+            )
+            .is_err());
+            let tras_errores = obtener_config_modulo(&conn).unwrap();
+            assert_eq!(tras_errores, tras_error);
         }
         drop(db);
         limpiar(&dir);

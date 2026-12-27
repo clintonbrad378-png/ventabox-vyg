@@ -91,6 +91,21 @@ pub(crate) fn productos_sin_puntos(conn: &Connection) -> Result<HashSet<i64>, St
     Ok(resultado)
 }
 
+/// Lista los ids de productos marcados «sin puntos», ordenados por id.
+pub(crate) fn listar_productos_sin_puntos(conn: &Connection) -> Result<Vec<i64>, String> {
+    let mut stmt = conn
+        .prepare("SELECT producto_id FROM vyg_productos_sin_puntos ORDER BY producto_id ASC")
+        .map_err(|e| e.to_string())?;
+    let filas = stmt
+        .query_map([], |row| row.get::<_, i64>(0))
+        .map_err(|e| e.to_string())?;
+    let mut resultado = Vec::new();
+    for fila in filas {
+        resultado.push(fila.map_err(|e| e.to_string())?);
+    }
+    Ok(resultado)
+}
+
 /// Marca un producto como «sin puntos». Idempotente: si ya estaba marcado no
 /// cambia quién lo marcó ni la fecha original.
 pub(crate) fn marcar_producto_sin_puntos(
@@ -466,13 +481,15 @@ mod tests {
         {
             let conn = db.conn.lock().unwrap();
             assert!(productos_sin_puntos(&conn).unwrap().is_empty());
+            assert!(listar_productos_sin_puntos(&conn).unwrap().is_empty());
 
+            marcar_producto_sin_puntos(&conn, 9, "dueno", "2026-01-01 10:00:00").unwrap();
             marcar_producto_sin_puntos(&conn, 7, "dueno", "2026-01-01 10:00:00").unwrap();
             marcar_producto_sin_puntos(&conn, 7, "otro", "2026-02-01 10:00:00").unwrap();
-            marcar_producto_sin_puntos(&conn, 9, "dueno", "2026-01-01 10:00:00").unwrap();
 
             let marcados = productos_sin_puntos(&conn).unwrap();
             assert_eq!(marcados, HashSet::from([7_i64, 9_i64]));
+            assert_eq!(listar_productos_sin_puntos(&conn).unwrap(), vec![7, 9]);
 
             let (creado_por, created_at): (String, String) = conn
                 .query_row(
@@ -500,8 +517,10 @@ mod tests {
                 productos_sin_puntos(&conn).unwrap(),
                 HashSet::from([9_i64])
             );
+            assert_eq!(listar_productos_sin_puntos(&conn).unwrap(), vec![9]);
             quitar_producto_sin_puntos(&conn, 9).unwrap();
             assert!(productos_sin_puntos(&conn).unwrap().is_empty());
+            assert!(listar_productos_sin_puntos(&conn).unwrap().is_empty());
         }
         drop(db);
         limpiar(&dir);

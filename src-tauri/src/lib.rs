@@ -70,6 +70,7 @@ pub fn run() {
             app.manage(db);
             app.manage(sync_manager);
             app.manage(LanServerState::default());
+            app.manage(vuelve_y_gana::sesion::SesionDuenoVyg::default());
             // Envío automático de ventas por WiFi (al conectar o por periodo).
             spawn_auto_envio(app.handle().clone());
             // Respaldo automático periódico de la base de datos.
@@ -283,6 +284,25 @@ pub fn run() {
             commands::lan::lan_eliminar_punto,
             commands::lan::lan_obtener_auto,
             commands::lan::lan_guardar_auto,
+            vuelve_y_gana::comandos::vyg_iniciar_sesion_dueno,
+            vuelve_y_gana::comandos::vyg_cerrar_sesion_dueno,
+            vuelve_y_gana::comandos::vyg_estado_sesion_dueno,
+            vuelve_y_gana::comandos::vyg_obtener_config_modulo,
+            vuelve_y_gana::comandos::vyg_configurar_modulo,
+            vuelve_y_gana::comandos::vyg_buscar_cliente,
+            vuelve_y_gana::comandos::vyg_registrar_cliente,
+            vuelve_y_gana::comandos::vyg_listar_clientes,
+            vuelve_y_gana::comandos::vyg_listar_premios,
+            vuelve_y_gana::comandos::vyg_activar_premio,
+            vuelve_y_gana::comandos::vyg_canjear,
+            vuelve_y_gana::comandos::vyg_corregir_puntos,
+            vuelve_y_gana::comandos::vyg_listar_avisos_pendientes,
+            vuelve_y_gana::comandos::vyg_resolver_aviso,
+            vuelve_y_gana::comandos::vyg_marcar_producto_sin_puntos,
+            vuelve_y_gana::comandos::vyg_quitar_producto_sin_puntos,
+            vuelve_y_gana::comandos::vyg_listar_productos_sin_puntos,
+            vuelve_y_gana::comandos::vyg_listar_clientes_por_vencer,
+            vuelve_y_gana::comandos::vyg_obtener_panel,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|error| {

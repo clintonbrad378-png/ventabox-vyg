@@ -3,10 +3,11 @@
 //! módulo para buscar o registrar al cliente desde la venta por su teléfono.
 
 use rusqlite::{Connection, OptionalExtension};
+use serde::Serialize;
 
 use super::puntos::normalizar_fecha;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct ClienteVyg {
     pub id: i64,
     pub telefono: String,
@@ -91,6 +92,25 @@ pub(crate) fn obtener_cliente(
     .map_err(|e| e.to_string())
 }
 
+/// Lista todos los clientes del módulo ordenados por nombre (desempate por id).
+pub(crate) fn listar_clientes(conn: &Connection) -> Result<Vec<ClienteVyg>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, telefono, nombre, saldo_puntos, vencen_en
+             FROM vyg_clientes
+             ORDER BY nombre ASC, id ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let filas = stmt
+        .query_map([], cliente_desde_row)
+        .map_err(|e| e.to_string())?;
+    let mut clientes = Vec::new();
+    for fila in filas {
+        clientes.push(fila.map_err(|e| e.to_string())?);
+    }
+    Ok(clientes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +182,30 @@ mod tests {
             let id = crear_cliente(&conn, "555-0202", "Luis", "2026-01-01 10:00:00").unwrap();
             assert_eq!(buscar_cliente_por_telefono(&conn, "555-9999").unwrap(), None);
             assert_eq!(obtener_cliente(&conn, id + 99).unwrap(), None);
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn listar_clientes_ordena_por_nombre_con_desempate_por_id() {
+        let (db, dir) = db_temporal("listar_orden");
+        {
+            let conn = db.conn.lock().unwrap();
+            assert!(listar_clientes(&conn).unwrap().is_empty());
+
+            let id_b = crear_cliente(&conn, "555-0301", "Beatriz", "2026-01-01 10:00:00").unwrap();
+            let id_a1 = crear_cliente(&conn, "555-0302", "Ana", "2026-01-01 10:01:00").unwrap();
+            let id_c = crear_cliente(&conn, "555-0303", "Carlos", "2026-01-01 10:02:00").unwrap();
+            let id_a2 = crear_cliente(&conn, "555-0304", "Ana", "2026-01-01 10:03:00").unwrap();
+
+            let clientes = listar_clientes(&conn).unwrap();
+            let ids: Vec<i64> = clientes.iter().map(|c| c.id).collect();
+            assert_eq!(ids, vec![id_a1, id_a2, id_b, id_c]);
+            assert_eq!(clientes[0].nombre, "Ana");
+            assert_eq!(clientes[0].telefono, "555-0302");
+            assert_eq!(clientes[0].saldo_puntos, 0);
+            assert_eq!(clientes[0].vencen_en, None);
         }
         drop(db);
         limpiar(&dir);

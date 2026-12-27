@@ -542,8 +542,9 @@ pub(crate) fn deshacer_venta_en(conn: &rusqlite::Connection, sale_id: i64) -> Re
         }
     }
 
-    // Revertir puntos «Vuelve y gana» como una anulación (el módulo decide
-    // si aplica; con el módulo desactivado o ventas sin puntos no hace nada).
+    // Revertir puntos «Vuelve y gana» como una anulación: si la venta ya
+    // tenía movimiento `suma`, se revierte aunque el módulo esté desactivado
+    // (solo `aplicar_puntos_venta` deja de sumar con el módulo desactivado).
     let usuario_vyg = if dependiente.trim().is_empty() {
         "sistema"
     } else {

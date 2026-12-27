@@ -14,7 +14,9 @@ fn ahora() -> String {
 }
 
 /// Aplica las migraciones pendientes del módulo. Idempotente: si ya está la
-/// versión 1 no hace nada (no re-siembra premios ni configuración).
+/// versión 2 no hace nada (no re-siembra premios ni configuración, ni duplica
+/// la tabla de solicitudes de canje). Cada versión se aplica en su propia
+/// transacción atómica, de modo que una base en v1 solo ejecuta v2.
 pub(crate) fn migrar(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS vyg_migraciones (
@@ -41,6 +43,38 @@ pub(crate) fn migrar(conn: &Connection) -> Result<()> {
         tx.commit()?;
     }
 
+    let version_actual: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM vyg_migraciones",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if version_actual < 2 {
+        // Transacción atómica e independiente de v1: si la base ya estaba en
+        // v1, solo se crea la tabla de solicitudes de canje y se marca v2.
+        let tx = conn.unchecked_transaction()?;
+        aplicar_v2(&tx)?;
+        tx.execute(
+            "INSERT INTO vyg_migraciones (version, applied_at) VALUES (2, ?1)",
+            rusqlite::params![ahora()],
+        )?;
+        tx.commit()?;
+    }
+
+    Ok(())
+}
+
+fn aplicar_v2(conn: &Connection) -> Result<()> {
+    // Idempotencia de canjes: la clave primaria y el UNIQUE de
+    // `movimiento_id` son la garantía final contra el doble procesamiento.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS vyg_canje_solicitudes (
+            solicitud_id TEXT PRIMARY KEY,
+            cliente_id INTEGER NOT NULL,
+            movimiento_id INTEGER NOT NULL UNIQUE,
+            created_at TEXT NOT NULL
+        );",
+    )?;
     Ok(())
 }
 
@@ -284,7 +318,7 @@ mod tests {
                 .unwrap();
             assert_eq!(negocio, "Bodega Central");
 
-            // Tablas vyg_ creadas.
+            // Tablas vyg_ creadas (v1 + v2).
             for tabla in [
                 "vyg_migraciones",
                 "vyg_clientes",
@@ -292,11 +326,12 @@ mod tests {
                 "vyg_productos_sin_puntos",
                 "vyg_premios",
                 "vyg_avisos",
+                "vyg_canje_solicitudes",
             ] {
                 assert!(tabla_existe(&conn, tabla), "falta tabla {tabla}");
             }
 
-            // Control propio en versión 1; schema_migrations sigue en 39.
+            // Control propio en versión 2; schema_migrations sigue en 39.
             let version_vyg: i64 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(version), 0) FROM vyg_migraciones",
@@ -304,7 +339,11 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(version_vyg, 1);
+            assert_eq!(version_vyg, 2);
+            let versiones_vyg: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vyg_migraciones", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(versiones_vyg, 2);
             let version_esquema: i64 = conn
                 .query_row(
                     "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
@@ -313,14 +352,16 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(version_esquema, 39);
-            let applied_at: String = conn
-                .query_row(
-                    "SELECT applied_at FROM vyg_migraciones WHERE version=1",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert!(!applied_at.is_empty());
+            for version in [1_i64, 2_i64] {
+                let applied_at: String = conn
+                    .query_row(
+                        "SELECT applied_at FROM vyg_migraciones WHERE version=?1",
+                        rusqlite::params![version],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(!applied_at.is_empty(), "applied_at vacío en v{version}");
+            }
 
             // Premios iniciales de la prueba piloto.
             let premios: Vec<(String, i64, f64, i64)> = {
@@ -442,7 +483,7 @@ mod tests {
             let versiones: i64 = conn
                 .query_row("SELECT COUNT(*) FROM vyg_migraciones", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(versiones, 1);
+            assert_eq!(versiones, 2);
 
             let premios: i64 = conn
                 .query_row("SELECT COUNT(*) FROM vyg_premios", [], |r| r.get(0))
@@ -499,6 +540,190 @@ mod tests {
                 .unwrap();
             assert_eq!(movimientos, 1);
         }
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn migracion_v2_actualiza_base_en_v1_con_datos_sin_perder_nada() {
+        let (db, dir) = db_temporal("v1_a_v2");
+        {
+            let conn = db.conn.lock().unwrap();
+            // Deja datos VYG y configuración personalizada.
+            conn.execute(
+                "INSERT INTO vyg_clientes (telefono, nombre, saldo_puntos, vencen_en, created_at, updated_at)
+                 VALUES ('555-2222', 'Carlos', 10, '2026-01-20 23:59:59', '2026-01-05 10:00:00', '2026-01-05 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO vyg_movimientos (cliente_id, venta_id, tipo, puntos, saldo_despues, descripcion, usuario, created_at)
+                 VALUES (1, 1, 'suma', 10, 10, 'Compra #1', 'Ana', '2026-01-05 10:00:00')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE app_config SET value='Club VentaBox' WHERE key='vyg_modulo_nombre'",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE app_config SET value='true' WHERE key='vyg_modulo_activo'",
+                [],
+            )
+            .unwrap();
+            conn.execute("UPDATE vyg_premios SET nombre='Premio Especial' WHERE puntos=250", [])
+                .unwrap();
+            conn.execute("DELETE FROM vyg_premios WHERE puntos=500", [])
+                .unwrap();
+
+            // Simula una base que quedó en v1 (sin la tabla nueva ni fila v2).
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS vyg_canje_solicitudes;
+                 DELETE FROM vyg_migraciones WHERE version >= 2;",
+            )
+            .unwrap();
+            assert!(!tabla_existe(&conn, "vyg_canje_solicitudes"));
+            assert_eq!(
+                conn.query_row("SELECT MAX(version) FROM vyg_migraciones", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+        drop(db);
+
+        // Reabrir: solo debe aplicarse v2 y conservar todo.
+        let db2 = Database::new(dir.clone()).unwrap();
+        {
+            let conn = db2.conn.lock().unwrap();
+            assert!(tabla_existe(&conn, "vyg_canje_solicitudes"));
+
+            let versiones: Vec<(i64, String)> = {
+                let mut stmt = conn
+                    .prepare("SELECT version, applied_at FROM vyg_migraciones ORDER BY version")
+                    .unwrap();
+                let filas = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap();
+                filas.filter_map(|r| r.ok()).collect()
+            };
+            assert_eq!(versiones.len(), 2);
+            assert_eq!(versiones[0].0, 1);
+            assert_eq!(versiones[1].0, 2);
+            assert!(!versiones[0].1.is_empty());
+            assert!(!versiones[1].1.is_empty());
+
+            let (nombre_cliente, saldo): (String, i64) = conn
+                .query_row(
+                    "SELECT nombre, saldo_puntos FROM vyg_clientes WHERE telefono='555-2222'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(nombre_cliente, "Carlos");
+            assert_eq!(saldo, 10);
+            let movimientos: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vyg_movimientos", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(movimientos, 1);
+            let nombre_modulo: String = conn
+                .query_row(
+                    "SELECT value FROM app_config WHERE key='vyg_modulo_nombre'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(nombre_modulo, "Club VentaBox");
+            let activo: String = conn
+                .query_row(
+                    "SELECT value FROM app_config WHERE key='vyg_modulo_activo'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(activo, "true");
+            let premios: Vec<(String, i64)> = {
+                let mut stmt = conn
+                    .prepare("SELECT nombre, puntos FROM vyg_premios ORDER BY puntos")
+                    .unwrap();
+                let filas = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap();
+                filas.filter_map(|r| r.ok()).collect()
+            };
+            assert_eq!(
+                premios,
+                vec![
+                    ("Premio 100".to_string(), 100),
+                    ("Premio Especial".to_string(), 250),
+                ]
+            );
+
+            // La tabla nueva tiene las columnas y restricciones esperadas:
+            // solicitud_id PK y movimiento_id UNIQUE.
+            let columnas: Vec<String> = {
+                let mut stmt = conn
+                    .prepare("SELECT name FROM pragma_table_info('vyg_canje_solicitudes') ORDER BY cid")
+                    .unwrap();
+                let filas = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+                filas.filter_map(|r| r.ok()).collect()
+            };
+            assert_eq!(
+                columnas,
+                vec![
+                    "solicitud_id".to_string(),
+                    "cliente_id".to_string(),
+                    "movimiento_id".to_string(),
+                    "created_at".to_string(),
+                ]
+            );
+            conn.execute(
+                "INSERT INTO vyg_canje_solicitudes (solicitud_id, cliente_id, movimiento_id, created_at)
+                 VALUES ('sol-1', 1, 1, '2026-01-06 10:00:00')",
+                [],
+            )
+            .unwrap();
+            assert!(conn
+                .execute(
+                    "INSERT INTO vyg_canje_solicitudes (solicitud_id, cliente_id, movimiento_id, created_at)
+                     VALUES ('sol-1', 1, 2, '2026-01-06 10:01:00')",
+                    [],
+                )
+                .is_err());
+            assert!(conn
+                .execute(
+                    "INSERT INTO vyg_canje_solicitudes (solicitud_id, cliente_id, movimiento_id, created_at)
+                     VALUES ('sol-2', 1, 1, '2026-01-06 10:02:00')",
+                    [],
+                )
+                .is_err());
+            conn.execute("DELETE FROM vyg_canje_solicitudes", [])
+                .unwrap();
+        }
+        drop(db2);
+
+        // Reabrir de nuevo: no duplica filas de control ni datos.
+        let db3 = Database::new(dir.clone()).unwrap();
+        {
+            let conn = db3.conn.lock().unwrap();
+            let total_migraciones: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vyg_migraciones", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(total_migraciones, 2);
+            let clientes: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vyg_clientes", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(clientes, 1);
+            let premios: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vyg_premios", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(premios, 2);
+            let solicitudes: i64 = conn
+                .query_row("SELECT COUNT(*) FROM vyg_canje_solicitudes", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(solicitudes, 0);
+        }
+        drop(db3);
         limpiar(&dir);
     }
 }

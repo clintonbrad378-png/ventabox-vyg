@@ -226,7 +226,8 @@ pub(crate) fn resetear_ventas_dia_en(conn: &rusqlite::Connection) -> Result<Stri
 
     for (sale_id, dependiente) in &ventas {
         // Revertir puntos «Vuelve y gana» como una anulación, antes de borrar
-        // la venta. Con el módulo desactivado la propia función no hace nada.
+        // la venta: si la venta ya tenía movimiento `suma`, se revierte aunque
+        // el módulo esté desactivado (solo `aplicar_puntos_venta` deja de sumar).
         let usuario_vyg = if dependiente.trim().is_empty() {
             "sistema"
         } else {

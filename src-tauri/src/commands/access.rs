@@ -14,7 +14,7 @@ use crate::database::Database;
 
 /// Catálogo de secciones del sistema. Debe mantenerse sincronizado con
 /// `src/utils/permisos.js` del frontend.
-pub const TODAS_LAS_SECCIONES: [&str; 21] = [
+pub const TODAS_LAS_SECCIONES: [&str; 22] = [
     "dashboard",
     "ventas",
     "ventas-credito",
@@ -36,6 +36,7 @@ pub const TODAS_LAS_SECCIONES: [&str; 21] = [
     "distribuidores",
     "mi-caja",
     "medios-basicos",
+    "vuelve-y-gana",
 ];
 
 fn ahora() -> String {
@@ -536,5 +537,12 @@ mod tests {
         assert!(validar_secciones(&["no-existe".to_string()]).is_err());
         let ok = validar_secciones(&["ventas".to_string(), "ventas".to_string()]).unwrap();
         assert_eq!(ok, vec!["ventas".to_string()]);
+    }
+
+    #[test]
+    fn vuelve_y_gana_esta_en_catalogo_y_es_valida() {
+        assert!(TODAS_LAS_SECCIONES.contains(&"vuelve-y-gana"));
+        let ok = validar_secciones(&["vuelve-y-gana".to_string()]).unwrap();
+        assert_eq!(ok, vec!["vuelve-y-gana".to_string()]);
     }
 }

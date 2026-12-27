@@ -5,11 +5,14 @@
 //! `crear_venta`, `deshacer_venta` o `resetear_ventas_dia`
 //! (`Database::with_transaction`, que no es reentrante).
 //!
-//! Convención FIFO al anular: los canjes consumen primero los puntos más
-//! antiguos disponibles. Al revertir una venta se calcula cuánto de sus
-//! puntos fue consumido por canjes (se revierte) y cuánto quedaba en el
-//! primer vencimiento posterior (ya no se descuenta otra vez). Los
-//! movimientos `reversion` de otras ventas no cuentan como canje.
+//! Convención FIFO al anular: se reconstruyen las capas de puntos del cliente
+//! en orden de `id` de sus movimientos. Los canjes consumen primero los puntos
+//! más antiguos disponibles; los vencimientos expiran lo disponible; las
+//! reversiones previas eliminan su lote y cancelan capas disponibles/deuda.
+//! Al revertir una venta se revierte `original - vencido` de su lote (incluye
+//! lo consumido por canjes y lo que cubrió deuda previa). Los canjes ajenos a
+//! la venta no generan aviso; solo un canje que consumió su lote o un saldo
+//! final negativo lo hacen.
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -17,7 +20,8 @@ use super::clientes::obtener_cliente;
 use super::config::modulo_activo;
 use super::puntos::{
     fecha_posterior_a, fin_de_vigencia, normalizar_fecha, procesar_vencimiento_cliente,
-    registrar_compra, ResultadoSuma, TIPO_CANJE, TIPO_REVERSION, TIPO_SUMA, TIPO_VENCIMIENTO,
+    registrar_compra, ResultadoSuma, TIPO_CANJE, TIPO_CORRECCION, TIPO_REVERSION, TIPO_SUMA,
+    TIPO_VENCIMIENTO,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,62 +63,228 @@ pub(crate) fn aplicar_puntos_venta(
     Ok(Some(resultado))
 }
 
+const PREMIO_SIN_CANJE_RELACIONADO: &str = "Ninguno (sin canje relacionado con la venta)";
+const PREMIO_SIN_DESCRIPCION: &str = "Canje sin descripción";
+
+/// Lote de puntos de una compra para reconstruir el consumo FIFO.
+///
+/// `original` son los puntos que sumó la venta. `disponible` es lo que aún no
+/// se consumió ni venció; `consumido` acumula lo usado por canjes (que sí se
+/// revierte si se anula la venta); `vencido` lo expirado (que no se revierte).
+/// `canjes` guarda las descripciones de los canjes que consumieron este lote
+/// en orden cronológico (orden de `id` de los movimientos).
+#[derive(Debug, Clone)]
+struct LotePuntos {
+    venta_id: Option<i64>,
+    original: i64,
+    disponible: i64,
+    consumido: i64,
+    vencido: i64,
+    canjes: Vec<String>,
+}
+
+/// Reconstruye las capas de puntos de un cliente procesando sus movimientos
+/// en orden de `id` (antes de la reversión actual):
+/// - `suma`: crea un lote; si hay deuda previa (saldo negativo), primero la
+///   cubre y solo el resto queda disponible (M2).
+/// - `canje`: consume lotes disponibles FIFO y anota el consumo por lote.
+/// - `vencimiento`: marca como vencido todo lo disponible de cada lote.
+/// - `reversion` previa: elimina el lote de esa venta y descuenta su importe
+///   cancelando capas disponibles FIFO y luego deuda.
+/// - `correccion`: ajusta saldo/disponibilidad sin contar como canje.
+fn reconstruir_lotes_fifo(
+    conn: &Connection,
+    cliente_id: i64,
+) -> Result<Vec<LotePuntos>, String> {
+    let movimientos: Vec<(Option<i64>, String, i64, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT venta_id, tipo, puntos, descripcion
+                 FROM vyg_movimientos
+                 WHERE cliente_id = ?1
+                 ORDER BY id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let filas = stmt
+            .query_map(rusqlite::params![cliente_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut lista = Vec::new();
+        for fila in filas {
+            lista.push(fila.map_err(|e| e.to_string())?);
+        }
+        lista
+    };
+
+    let mut lotes: Vec<LotePuntos> = Vec::new();
+    let mut deuda: i64 = 0;
+
+    for (venta_id, tipo, puntos, descripcion) in movimientos {
+        match tipo.as_str() {
+            TIPO_SUMA => {
+                let original = puntos.max(0);
+                let cubierto = original.min(deuda);
+                deuda -= cubierto;
+                lotes.push(LotePuntos {
+                    venta_id,
+                    original,
+                    disponible: original - cubierto,
+                    consumido: 0,
+                    vencido: 0,
+                    canjes: Vec::new(),
+                });
+            }
+            TIPO_CANJE => {
+                let mut restante = (-puntos).max(0);
+                for lote in lotes.iter_mut() {
+                    if restante == 0 {
+                        break;
+                    }
+                    let toma = lote.disponible.min(restante);
+                    if toma > 0 {
+                        lote.disponible -= toma;
+                        lote.consumido += toma;
+                        lote.canjes.push(descripcion.clone());
+                        restante -= toma;
+                    }
+                }
+                deuda += restante;
+            }
+            TIPO_VENCIMIENTO => {
+                for lote in lotes.iter_mut() {
+                    if lote.disponible > 0 {
+                        lote.vencido += lote.disponible;
+                        lote.disponible = 0;
+                    }
+                }
+            }
+            TIPO_REVERSION => {
+                let mut restante = (-puntos).max(0);
+                if let Some(venta_revertida) = venta_id {
+                    if let Some(indice) = lotes
+                        .iter()
+                        .position(|lote| lote.venta_id == Some(venta_revertida))
+                    {
+                        let lote = lotes.remove(indice);
+                        restante = (restante - lote.disponible).max(0);
+                    }
+                }
+                for lote in lotes.iter_mut() {
+                    if restante == 0 {
+                        break;
+                    }
+                    let toma = lote.disponible.min(restante);
+                    if toma > 0 {
+                        lote.disponible -= toma;
+                        restante -= toma;
+                    }
+                }
+                deuda += restante;
+            }
+            TIPO_CORRECCION => {
+                if puntos > 0 {
+                    let cubierto = puntos.min(deuda);
+                    deuda -= cubierto;
+                    lotes.push(LotePuntos {
+                        venta_id: None,
+                        original: puntos,
+                        disponible: puntos - cubierto,
+                        consumido: 0,
+                        vencido: 0,
+                        canjes: Vec::new(),
+                    });
+                } else if puntos < 0 {
+                    let mut restante = -puntos;
+                    for lote in lotes.iter_mut() {
+                        if restante == 0 {
+                            break;
+                        }
+                        let toma = lote.disponible.min(restante);
+                        if toma > 0 {
+                            lote.disponible -= toma;
+                            restante -= toma;
+                        }
+                    }
+                    deuda += restante;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(lotes)
+}
+
+/// Descripciones únicas de canjes en orden cronológico para
+/// `premio_canjeado` (se unen luego con `", "`).
+fn premios_unicos(canjes: &[String]) -> Vec<String> {
+    let mut premios: Vec<String> = Vec::new();
+    for descripcion in canjes {
+        if descripcion.trim().is_empty() {
+            continue;
+        }
+        if !premios.iter().any(|p| p == descripcion) {
+            premios.push(descripcion.clone());
+        }
+    }
+    premios
+}
+
 /// Revierte los puntos de una venta anulada, dentro de su transacción.
 ///
-/// Devuelve `Ok(None)` si el módulo está desactivado o si la venta nunca sumó
-/// puntos (sin cliente VYG, crédito, etc.). Si la venta ya fue revertida
-/// devuelve error (integridad por índice único `(venta_id, tipo)`).
+/// Devuelve `Ok(None)` si la venta nunca sumó puntos (sin cliente VYG,
+/// crédito, etc.). Si la venta ya fue revertida devuelve error (integridad
+/// por índice único `(venta_id, tipo)`). Con el módulo desactivado NO se omite
+/// la reversión: si la venta tiene un movimiento `suma`, sus puntos se
+/// revierten igualmente.
 ///
 /// Reglas:
 /// - Antes de revertir procesa vencimientos a la fecha de anulación.
-/// - **Reparto FIFO de puntos** (`p` = puntos de esta venta):
-///   `base_previa = max(0, saldo_despues_suma - p)` son los puntos de compras
-///   anteriores disponibles; los canjes consumen primero los más antiguos.
-///   Se suman los canjes con `id > suma_id` (solo hasta el primer
-///   `vencimiento` posterior, si existe). Entonces
-///   `canje_consumio_venta = min(p, max(0, canjes - base_previa))`.
-///   Si hubo un `vencimiento` posterior a la venta, lo que quedaba de ella en
-///   ese primer vencimiento está vencido (`p - canje_consumio_venta`) y no se
-///   vuelve a descontar; `puntos_revertidos = canje_consumio_venta`. Si no
-///   hubo vencimiento posterior, `puntos_revertidos = p`. Las `reversion` de
-///   otras ventas no cuentan como canje. El movimiento `reversion` se
-///   registra siempre, aunque `puntos_revertidos = 0`.
-/// - El saldo puede quedar negativo. Con `puntos_revertidos > 0` se crea un
-///   aviso `revision` pendiente en `vyg_avisos` y no se bloquea la anulación
-///   si existe un `canje` que cumpla alguna condición: no hay vencimientos
-///   (`ultimo_vencimiento IS NULL`, criterio conservador), o
-///   `canje.id > ultimo_vencimiento`, o el canje consumió puntos de esta
-///   venta (`canje_consumio_venta > 0 AND canje.id > suma_id`). El premio es
-///   la descripción del `canje` más reciente que cumpla.
+/// - Reconstruye las capas FIFO del cliente en orden de `id` (ver
+///   `reconstruir_lotes_fifo`) antes de insertar la reversión actual y del
+///   vencimiento que pueda generar el recálculo del plazo (orden B1).
+/// - `puntos_revertidos = original - vencido` del lote de esta venta: lo que
+///   quedó disponible, lo consumido por canjes o lo que cubrió deuda previa se
+///   revierte; lo ya vencido no se descuenta otra vez.
+/// - El movimiento `reversion` se registra siempre, aunque sean 0 puntos. El
+///   saldo puede quedar negativo y no se bloquea la anulación.
+/// - Se crea un aviso `revision` pendiente en `vyg_avisos` (solo con
+///   `puntos_revertidos > 0`) cuando algún `canje` consumió puntos de esta
+///   venta o cuando el saldo final queda negativo. Si lo motivó un canje de la
+///   venta, `premio_canjeado` une las descripciones únicas de esos canjes en
+///   orden cronológico separadas por `", "` (B2). Si solo lo motivó el saldo
+///   negativo sin canje asociado a la venta, se usa
+///   `PREMIO_SIN_CANJE_RELACIONADO` y la descripción lo explica.
 /// - Si el saldo restante es positivo se recalcula el plazo con la compra
-///   (`suma`) válida más reciente que no tenga `reversion`; si esa fecha ya
-///   pasó respecto a la anulación, los puntos restantes vencen en el acto
-///   (movimiento `vencimiento`), sin revivir puntos vencidos. `vencen_en`
-///   queda `NULL` si el saldo final es `<= 0`.
+///   (`suma`) válida más reciente que no tenga `reversion`; si no queda
+///   ninguna compra válida, se usa la `correccion` positiva más reciente
+///   (B4); si tampoco existe, se fija el plazo desde la fecha de anulación.
+///   Si la fecha de referencia ya pasó respecto a la anulación, los puntos
+///   restantes vencen en el acto (movimiento `vencimiento`), sin revivir
+///   puntos vencidos. `vencen_en` queda `NULL` solo si el saldo final es
+///   `<= 0` (o si venció en el recálculo).
 pub(crate) fn revertir_puntos_venta(
     conn: &Connection,
     venta_id: i64,
     usuario: &str,
     fecha: &str,
 ) -> Result<Option<ResultadoReversion>, String> {
-    if !modulo_activo(conn)? {
-        return Ok(None);
-    }
     let fecha = normalizar_fecha(fecha)?;
     let usuario = usuario.trim();
     let usuario = if usuario.is_empty() { "sistema" } else { usuario };
 
-    let suma: Option<(i64, i64, i64, i64)> = conn
+    let suma: Option<i64> = conn
         .query_row(
-            "SELECT id, cliente_id, puntos, saldo_despues
+            "SELECT cliente_id
              FROM vyg_movimientos
              WHERE venta_id = ?1 AND tipo = ?2",
             rusqlite::params![venta_id, TIPO_SUMA],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| row.get(0),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((suma_id, cliente_id, puntos_suma, saldo_despues_suma)) = suma else {
+    let Some(cliente_id) = suma else {
         return Ok(None);
     };
 
@@ -133,61 +303,25 @@ pub(crate) fn revertir_puntos_venta(
     // Los puntos vencidos se procesan antes de revertir.
     procesar_vencimiento_cliente(conn, cliente_id, usuario, &fecha)?;
 
-    // Último vencimiento ANTES de cualquier vencimiento que se genere al
-    // recalcular el plazo más abajo. Se guarda aquí para que el aviso por
-    // canje no quede tapado por ese vencimiento posterior al recálculo.
-    let ultimo_vencimiento: Option<i64> = conn
-        .query_row(
-            "SELECT MAX(id) FROM vyg_movimientos
-             WHERE cliente_id = ?1 AND tipo = ?2",
-            rusqlite::params![cliente_id, TIPO_VENCIMIENTO],
-            |row| row.get::<_, Option<i64>>(0),
-        )
-        .map_err(|e| e.to_string())?;
+    // Reconstrucción FIFO antes de insertar la reversión actual y del
+    // vencimiento que pueda generar el recálculo del plazo (orden B1): ese
+    // vencimiento posterior no debe alterar la atribución de canjes.
+    let lotes = reconstruir_lotes_fifo(conn, cliente_id)?;
+    let objetivo = lotes
+        .iter()
+        .find(|lote| lote.venta_id == Some(venta_id))
+        .ok_or_else(|| {
+            format!(
+                "No se encontró el movimiento de puntos de la venta #{}",
+                venta_id
+            )
+        })?;
 
-    // Primer vencimiento posterior a esta venta: lo que quede de la venta en
-    // ese momento se considera vencido y no se descuenta otra vez del saldo.
-    let primer_vencimiento_id: Option<i64> = conn
-        .query_row(
-            "SELECT MIN(id) FROM vyg_movimientos
-             WHERE cliente_id = ?1 AND tipo = ?2 AND id > ?3",
-            rusqlite::params![cliente_id, TIPO_VENCIMIENTO, suma_id],
-            |row| row.get::<_, Option<i64>>(0),
-        )
-        .map_err(|e| e.to_string())?;
-
-    // Convención FIFO: los canjes consumen primero los puntos más antiguos.
-    // Solo cuentan los canjes posteriores a esta venta y, si hubo un
-    // vencimiento posterior, los anteriores a ese primer vencimiento (los
-    // posteriores ya consumen puntos de compras posteriores).
-    let canjes: i64 = if let Some(primer_vencimiento_id) = primer_vencimiento_id {
-        conn.query_row(
-            "SELECT COALESCE(SUM(-puntos), 0) FROM vyg_movimientos
-             WHERE cliente_id = ?1 AND tipo = ?2 AND puntos < 0
-               AND id > ?3 AND id < ?4",
-            rusqlite::params![cliente_id, TIPO_CANJE, suma_id, primer_vencimiento_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?
-    } else {
-        conn.query_row(
-            "SELECT COALESCE(SUM(-puntos), 0) FROM vyg_movimientos
-             WHERE cliente_id = ?1 AND tipo = ?2 AND puntos < 0 AND id > ?3",
-            rusqlite::params![cliente_id, TIPO_CANJE, suma_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?
-    };
-
-    let p = puntos_suma.max(0);
-    let base_previa = (saldo_despues_suma - p).max(0);
-    let canje_consumio_venta = p.min((canjes - base_previa).max(0));
-    let puntos_vencidos_venta = if primer_vencimiento_id.is_some() {
-        p - canje_consumio_venta
-    } else {
-        0
-    };
-    let puntos_revertidos = p - puntos_vencidos_venta;
+    // Lo vencido de esta venta ya no está en el saldo; el resto (disponible,
+    // consumido por canjes o usado para cubrir deuda previa) se revierte.
+    let puntos_revertidos = (objetivo.original - objetivo.vencido).max(0);
+    let canje_consumio_venta = objetivo.consumido > 0;
+    let premios = premios_unicos(&objetivo.canjes);
 
     let saldo_actual: i64 = conn
         .query_row(
@@ -250,93 +384,103 @@ pub(crate) fn revertir_puntos_venta(
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        if let Some(fecha_compra) = ultima_suma {
-            let nuevo_vencimiento = fin_de_vigencia(&fecha_compra)?;
-            if fecha_posterior_a(&fecha, &nuevo_vencimiento)? {
-                // No se reviven puntos vencidos: el saldo restante vence en el acto.
-                conn.execute(
-                    "INSERT INTO vyg_movimientos
-                        (cliente_id, venta_id, tipo, puntos, saldo_despues, descripcion, usuario, created_at)
-                     VALUES (?1, NULL, ?2, ?3, 0, 'Vencimiento de puntos', ?4, ?5)",
-                    rusqlite::params![
-                        cliente_id,
-                        TIPO_VENCIMIENTO,
-                        -saldo_final,
-                        usuario,
-                        fecha
-                    ],
+        // Sin compras válidas, los puntos restantes pueden venir de una
+        // corrección positiva (B4). Si tampoco hay corrección, se usa la
+        // fecha de anulación para no dejar saldo positivo sin vencimiento.
+        let fecha_referencia = match ultima_suma {
+            Some(fecha_compra) => fecha_compra,
+            None => conn
+                .query_row(
+                    "SELECT created_at
+                     FROM vyg_movimientos
+                     WHERE cliente_id = ?1
+                       AND tipo = ?2
+                       AND puntos > 0
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT 1",
+                    rusqlite::params![cliente_id, TIPO_CORRECCION],
+                    |row| row.get::<_, String>(0),
                 )
-                .map_err(|e| e.to_string())?;
-                saldo_final = 0;
-                vencen_en = None;
-            } else {
-                vencen_en = Some(nuevo_vencimiento);
-            }
-        }
-    }
-
-    // Aviso de revisión si se revirtieron puntos y hubo canje: criterio
-    // conservador que cubre (a) cualquier canje si no había vencimientos
-    // previos al recálculo, (b) canjes posteriores al último vencimiento y
-    // (c) canjes anteriores al último vencimiento que sí consumieron puntos
-    // de esta venta.
-    let mut aviso_id: Option<i64> = None;
-    if puntos_revertidos > 0 {
-        let premio: Option<String> = conn
-            .query_row(
-                "SELECT descripcion FROM vyg_movimientos
-                 WHERE cliente_id = ?1 AND tipo = ?2
-                   AND (
-                       ?3 IS NULL
-                       OR id > ?3
-                       OR (?4 > 0 AND id > ?5)
-                   )
-                 ORDER BY id DESC
-                 LIMIT 1",
-                rusqlite::params![
-                    cliente_id,
-                    TIPO_CANJE,
-                    ultimo_vencimiento,
-                    canje_consumio_venta,
-                    suma_id
-                ],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        if let Some(premio_canjeado) = premio {
-            let cliente = obtener_cliente(conn, cliente_id)?
-                .ok_or_else(|| "Cliente no encontrado".to_string())?;
-            let descripcion = format!(
-                "Cliente {} ({}): se anuló la venta #{}; se revirtieron {} puntos; premio canjeado: {}; saldo actual: {}; usuario: {}; fecha: {}",
-                cliente.nombre,
-                cliente.telefono,
-                venta_id,
-                puntos_revertidos,
-                premio_canjeado,
-                saldo_final,
-                usuario,
-                fecha
-            );
+                .optional()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_else(|| fecha.clone()),
+        };
+        let nuevo_vencimiento = fin_de_vigencia(&fecha_referencia)?;
+        if fecha_posterior_a(&fecha, &nuevo_vencimiento)? {
+            // No se reviven puntos vencidos: el saldo restante vence en el acto.
             conn.execute(
-                "INSERT INTO vyg_avisos
-                    (cliente_id, venta_id, tipo, descripcion, puntos_revertidos,
-                     premio_canjeado, saldo_actual, estado, usuario, created_at)
-                 VALUES (?1, ?2, 'revision', ?3, ?4, ?5, ?6, 'pendiente', ?7, ?8)",
+                "INSERT INTO vyg_movimientos
+                    (cliente_id, venta_id, tipo, puntos, saldo_despues, descripcion, usuario, created_at)
+                 VALUES (?1, NULL, ?2, ?3, 0, 'Vencimiento de puntos', ?4, ?5)",
                 rusqlite::params![
                     cliente_id,
-                    venta_id,
-                    descripcion,
-                    puntos_revertidos,
-                    premio_canjeado,
-                    saldo_final,
+                    TIPO_VENCIMIENTO,
+                    -saldo_final,
                     usuario,
                     fecha
                 ],
             )
             .map_err(|e| e.to_string())?;
-            aviso_id = Some(conn.last_insert_rowid());
+            saldo_final = 0;
+            vencen_en = None;
+        } else {
+            vencen_en = Some(nuevo_vencimiento);
         }
+    }
+
+    // Aviso de revisión solo si se revirtieron puntos y (un canje consumió
+    // puntos de esta venta o el saldo final quedó negativo). Un canje ajeno a
+    // la venta no debe generar aviso.
+    let mut aviso_id: Option<i64> = None;
+    if puntos_revertidos > 0 && (canje_consumio_venta || saldo_final < 0) {
+        let premio_canjeado = if canje_consumio_venta {
+            if premios.is_empty() {
+                PREMIO_SIN_DESCRIPCION.to_string()
+            } else {
+                premios.join(", ")
+            }
+        } else {
+            PREMIO_SIN_CANJE_RELACIONADO.to_string()
+        };
+        let cliente = obtener_cliente(conn, cliente_id)?
+            .ok_or_else(|| "Cliente no encontrado".to_string())?;
+        let detalle_canje = if canje_consumio_venta {
+            format!("premio canjeado: {}", premio_canjeado)
+        } else {
+            format!(
+                "sin canje asociado a la venta anulada; premio canjeado: {}",
+                premio_canjeado
+            )
+        };
+        let descripcion = format!(
+            "Cliente {} ({}): se anuló la venta #{}; se revirtieron {} puntos; {}; saldo actual: {}; usuario: {}; fecha: {}",
+            cliente.nombre,
+            cliente.telefono,
+            venta_id,
+            puntos_revertidos,
+            detalle_canje,
+            saldo_final,
+            usuario,
+            fecha
+        );
+        conn.execute(
+            "INSERT INTO vyg_avisos
+                (cliente_id, venta_id, tipo, descripcion, puntos_revertidos,
+                 premio_canjeado, saldo_actual, estado, usuario, created_at)
+             VALUES (?1, ?2, 'revision', ?3, ?4, ?5, ?6, 'pendiente', ?7, ?8)",
+            rusqlite::params![
+                cliente_id,
+                venta_id,
+                descripcion,
+                puntos_revertidos,
+                premio_canjeado,
+                saldo_final,
+                usuario,
+                fecha
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        aviso_id = Some(conn.last_insert_rowid());
     }
 
     conn.execute(
@@ -403,6 +547,11 @@ mod tests {
 
     fn contar_todos_los_movimientos(conn: &Connection) -> i64 {
         conn.query_row("SELECT COUNT(*) FROM vyg_movimientos", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn contar_avisos(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM vyg_avisos", [], |r| r.get(0))
             .unwrap()
     }
 
@@ -1802,7 +1951,7 @@ mod tests {
     }
 
     #[test]
-    fn deshacer_venta_en_con_modulo_desactivado_no_toca_vyg() {
+    fn deshacer_venta_en_con_modulo_desactivado_si_revierte_puntos() {
         let (db, dir) = db_temporal("deshacer_off");
         {
             let conn = db.conn.lock().unwrap();
@@ -1823,9 +1972,11 @@ mod tests {
             .unwrap()
             .unwrap();
 
+            // Con el módulo desactivado, una venta que ya sumó puntos se
+            // revierte igualmente al deshacerla.
             set_modulo_activo(&conn, false).unwrap();
             let msg = crate::commands::sales::deshacer_venta_en(&conn, sale_id).unwrap();
-            assert!(!msg.contains("Puntos revertidos"));
+            assert!(msg.contains("Puntos revertidos: 4"), "mensaje: {msg}");
 
             assert_eq!(stock_de(&conn, product_id), 5.0);
             let ventas: i64 = conn
@@ -1838,10 +1989,15 @@ mod tests {
             assert_eq!(ventas, 0);
 
             let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
-            assert_eq!(cli.saldo_puntos, 4);
-            assert!(cli.vencen_en.is_some());
+            assert_eq!(cli.saldo_puntos, 0);
+            assert_eq!(cli.vencen_en, None);
             assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_SUMA), 1);
-            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_REVERSION), 0);
+            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_REVERSION), 1);
+            let (_, venta_id, puntos, saldo, _, _, _) =
+                movimiento_por_tipo(&conn, cliente_id, TIPO_REVERSION);
+            assert_eq!(venta_id, Some(sale_id));
+            assert_eq!(puntos, -4);
+            assert_eq!(saldo, 0);
         }
         drop(db);
         limpiar(&dir);
@@ -1977,7 +2133,7 @@ mod tests {
     }
 
     #[test]
-    fn resetear_ventas_dia_en_con_modulo_desactivado_no_toca_vyg() {
+    fn resetear_ventas_dia_en_con_modulo_desactivado_si_revierte_puntos() {
         let (db, dir) = db_temporal("reset_dia_off");
         {
             let conn = db.conn.lock().unwrap();
@@ -1998,6 +2154,8 @@ mod tests {
             .unwrap()
             .unwrap();
 
+            // Con el módulo desactivado, el reset revierte los puntos que la
+            // venta ya había sumado.
             set_modulo_activo(&conn, false).unwrap();
             let msg = crate::commands::dashboard::resetear_ventas_dia_en(&conn).unwrap();
             assert_eq!(
@@ -2011,10 +2169,16 @@ mod tests {
                 0
             );
             let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
-            assert_eq!(cli.saldo_puntos, 4);
-            assert!(cli.vencen_en.is_some());
+            assert_eq!(cli.saldo_puntos, 0);
+            assert_eq!(cli.vencen_en, None);
             assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_SUMA), 1);
-            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_REVERSION), 0);
+            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_REVERSION), 1);
+            let (_, venta_id, puntos, saldo, _, _, _) =
+                movimiento_por_tipo(&conn, cliente_id, TIPO_REVERSION);
+            assert_eq!(venta_id, Some(sale_id));
+            assert_eq!(puntos, -4);
+            assert_eq!(saldo, 0);
+            assert_eq!(contar_avisos(&conn), 0);
         }
         drop(db);
         limpiar(&dir);
@@ -2077,13 +2241,14 @@ mod tests {
     }
 
     #[test]
-    fn modulo_desactivado_no_aplica_ni_revierte() {
+    fn modulo_desactivado_no_aplica_puntos_nuevos_pero_si_revierte() {
         let (db, dir) = db_temporal("modulo_off");
         {
             let conn = db.conn.lock().unwrap();
             assert!(!modulo_activo(&conn).unwrap());
             let cliente_id = crear_cliente_prueba(&conn, "555-1017");
 
+            // Desactivado: una venta nueva no suma puntos.
             let r = aplicar_puntos_venta(
                 &conn,
                 1,
@@ -2100,8 +2265,8 @@ mod tests {
             assert_eq!(cli.vencen_en, None);
             assert_eq!(contar_todos_los_movimientos(&conn), 0);
 
-            // Con puntos ya aplicados y luego módulo desactivado, revertir no
-            // cambia nada.
+            // Puntos aplicados con el módulo activo: al desactivarlo, anular
+            // la venta sigue revirtiendo lo que ya había sumado.
             activar_modulo(&conn);
             aplicar_puntos_venta(
                 &conn,
@@ -2115,13 +2280,94 @@ mod tests {
             .unwrap()
             .unwrap();
             set_modulo_activo(&conn, false).unwrap();
-            let rev = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-02 10:00:00").unwrap();
-            assert_eq!(rev, None);
+            let rev = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-02 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                rev,
+                ResultadoReversion {
+                    cliente_id,
+                    puntos_revertidos: 2,
+                    saldo_final: 0,
+                    vencen_en: None,
+                    aviso_id: None,
+                }
+            );
             let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
-            assert_eq!(cli.saldo_puntos, 2);
-            assert_eq!(cli.vencen_en.as_deref(), Some("2026-01-16 23:59:59"));
+            assert_eq!(cli.saldo_puntos, 0);
+            assert_eq!(cli.vencen_en, None);
             assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_SUMA), 1);
-            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_REVERSION), 0);
+            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_REVERSION), 1);
+            let (_, venta_id, puntos, saldo, _, _, _) =
+                movimiento_por_tipo(&conn, cliente_id, TIPO_REVERSION);
+            assert_eq!(venta_id, Some(2));
+            assert_eq!(puntos, -2);
+            assert_eq!(saldo, 0);
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn revertir_puntos_venta_con_modulo_desactivado_revierte_suma_previa() {
+        let (db, dir) = db_temporal("revertir_modulo_off");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente_prueba(&conn, "555-1027");
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 100.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            set_modulo_activo(&conn, false).unwrap();
+            assert!(!modulo_activo(&conn).unwrap());
+
+            let rev = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-02 10:00:00")
+                .unwrap()
+                .expect("con el módulo desactivado también debe revertir");
+            assert_eq!(
+                rev,
+                ResultadoReversion {
+                    cliente_id,
+                    puntos_revertidos: 2,
+                    saldo_final: 0,
+                    vencen_en: None,
+                    aviso_id: None,
+                }
+            );
+            let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+            assert_eq!(cli.saldo_puntos, 0);
+            assert_eq!(cli.vencen_en, None);
+            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_SUMA), 1);
+            assert_eq!(contar_movimientos(&conn, cliente_id, TIPO_REVERSION), 1);
+
+            // Una venta nueva con el módulo desactivado sigue sin sumar.
+            let nueva = aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-03 10:00:00",
+            )
+            .unwrap();
+            assert_eq!(nueva, None);
+            assert_eq!(obtener_cliente(&conn, cliente_id).unwrap().unwrap().saldo_puntos, 0);
+            assert_eq!(contar_todos_los_movimientos(&conn), 2);
+
+            // Una venta que nunca sumó puntos sigue devolviendo None.
+            assert_eq!(
+                revertir_puntos_venta(&conn, 2, "cajero", "2026-01-03 10:00:00").unwrap(),
+                None
+            );
         }
         drop(db);
         limpiar(&dir);
@@ -2255,7 +2501,7 @@ mod tests {
     }
 
     #[test]
-    fn aviso_tras_canje_no_se_tapa_por_vencimiento_de_recalculo() {
+    fn recalculo_de_plazo_no_crea_aviso_por_canje_ajeno() {
         let (db, dir) = db_temporal("aviso_no_tapado_vencimiento");
         {
             let conn = db.conn.lock().unwrap();
@@ -2311,17 +2557,17 @@ mod tests {
 
             // Anular la compra 2 el 20/01: al quitar sus 2 puntos quedan 100,
             // cuyo plazo (compra 1) ya venció -> se inserta vencimiento por
-            // 100. Aun así debe crearse el aviso porque el canje es posterior
-            // al último vencimiento previo al recálculo (no había ninguno).
+            // 100 (después de la reversión). El canje pertenece a la compra 1,
+            // no a la compra 2, y el saldo final es 0 (no negativo), así que
+            // la regla nueva NO debe crear aviso por ese canje ajeno.
             let rev = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-20 10:00:00")
                 .unwrap()
                 .unwrap();
             assert_eq!(rev.puntos_revertidos, 2);
             assert_eq!(rev.saldo_final, 0);
             assert_eq!(rev.vencen_en, None);
-            let aviso_id = rev
-                .aviso_id
-                .expect("debe crear aviso pese al vencimiento recalculado");
+            assert_eq!(rev.aviso_id, None);
+            assert_eq!(contar_avisos(&conn), 0);
 
             let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
             assert_eq!(cli.saldo_puntos, 0);
@@ -2354,55 +2600,16 @@ mod tests {
                 .unwrap();
             assert!(vencimiento_id > reversion_id);
 
-            // Aviso pendiente con los campos correctos.
-            let aviso: FilaAviso = conn
+            // El canje de la compra 1 sigue intacto y no se atribuye a la 2.
+            let canje_desc: String = conn
                 .query_row(
-                    "SELECT id, cliente_id, venta_id, tipo, descripcion, puntos_revertidos,
-                            premio_canjeado, saldo_actual, estado, usuario, created_at,
-                            resuelto_por, resolucion, resuelto_en
-                     FROM vyg_avisos WHERE id = ?1",
-                    rusqlite::params![aviso_id],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
-                            r.get(7)?,
-                            r.get(8)?,
-                            r.get(9)?,
-                            r.get(10)?,
-                            r.get(11)?,
-                            r.get(12)?,
-                            r.get(13)?,
-                        ))
-                    },
+                    "SELECT descripcion FROM vyg_movimientos
+                     WHERE cliente_id = ?1 AND tipo = 'canje'",
+                    rusqlite::params![cliente_id],
+                    |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(aviso.0, aviso_id);
-            assert_eq!(aviso.1, cliente_id);
-            assert_eq!(aviso.2, Some(2));
-            assert_eq!(aviso.3, "revision");
-            assert!(aviso.4.contains("Ana Canje"));
-            assert!(aviso.4.contains("555-1020"));
-            assert!(aviso.4.contains("venta #2"));
-            assert!(aviso.4.contains("revirtieron 2 puntos"));
-            assert!(aviso.4.contains("Premio 100"));
-            assert!(aviso.4.contains("saldo actual: 0"));
-            assert!(aviso.4.contains("cajero"));
-            assert!(aviso.4.contains("2026-01-20 10:00:00"));
-            assert_eq!(aviso.5, 2);
-            assert_eq!(aviso.6, "Premio 100");
-            assert_eq!(aviso.7, 0);
-            assert_eq!(aviso.8, "pendiente");
-            assert_eq!(aviso.9, "cajero");
-            assert_eq!(aviso.10, "2026-01-20 10:00:00");
-            assert_eq!(aviso.11, "");
-            assert_eq!(aviso.12, "");
-            assert_eq!(aviso.13, None);
+            assert_eq!(canje_desc, "Premio 100");
         }
         drop(db);
         limpiar(&dir);
@@ -2561,7 +2768,8 @@ mod tests {
             let producto_b =
                 crear_producto_con_stock(&conn, "Producto B", 200.0, 1000.0, 10.0, &now);
 
-            // Venta 1 de hoy: 100 puntos.
+            // Venta 1 de hoy: 100 puntos; se canjean por completo (consume la
+            // venta 1) y el saldo queda en 0.
             let sale1 = crear_venta_con_item(&conn, producto_a, 1.0, 5000.0, "Cajero", &now);
             let r1 = aplicar_puntos_venta(
                 &conn,
@@ -2575,19 +2783,18 @@ mod tests {
             .unwrap()
             .unwrap();
             assert_eq!(r1.saldo_final, 100);
-
-            // Canje parcial previo: -50, quedan 50.
             insertar_canje(
                 &conn,
                 cliente_id,
-                50,
-                "Premio 50",
+                100,
+                "Premio 100",
                 "dueno",
                 &now,
-                50,
+                0,
             );
 
-            // Venta 2 de hoy: 20 puntos.
+            // Venta 2 de hoy: 20 puntos; un canje posterior consume esos 20
+            // (así el aviso queda relacionado con la venta que se deshace).
             let sale2 = crear_venta_con_item(&conn, producto_b, 1.0, 1000.0, "Cajero", &now);
             let r2 = aplicar_puntos_venta(
                 &conn,
@@ -2600,7 +2807,16 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(r2.saldo_final, 70);
+            assert_eq!(r2.saldo_final, 20);
+            insertar_canje(
+                &conn,
+                cliente_id,
+                20,
+                "Premio 20",
+                "dueno",
+                &now,
+                0,
+            );
 
             let msg = crate::commands::sales::deshacer_venta_en(&conn, sale2).unwrap();
             let aviso_id: i64 = conn
@@ -2627,7 +2843,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 aviso,
-                (20, 50, sale2, "Premio 50".to_string())
+                (20, -20, sale2, "Premio 20".to_string())
             );
             assert_eq!(stock_de(&conn, producto_b), 10.0);
         }
@@ -2817,6 +3033,906 @@ mod tests {
                     .unwrap(),
                 0
             );
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn aviso_no_se_crea_por_canje_relacionado_con_otra_venta_si_saldo_positivo() {
+        let (db, dir) = db_temporal("aviso_canje_ajeno_saldo_pos");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2001",
+                "Cliente Ajeno",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // A +100 (01/01) y B +100 (02/01).
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-02 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            // Canje parcial de 50: consume solo puntos de A (FIFO); quedan 150.
+            insertar_canje(
+                &conn,
+                cliente_id,
+                50,
+                "Premio 50",
+                "dueno",
+                "2026-01-03 10:00:00",
+                150,
+            );
+
+            // Anular B: el canje no consumió B y el saldo final es positivo
+            // (50), por lo que NO debe crearse aviso.
+            let rev = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-04 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev.puntos_revertidos, 100);
+            assert_eq!(rev.saldo_final, 50);
+            assert_eq!(rev.vencen_en.as_deref(), Some("2026-01-16 23:59:59"));
+            assert_eq!(rev.aviso_id, None);
+            assert_eq!(contar_avisos(&conn), 0);
+
+            let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+            assert_eq!(cli.saldo_puntos, 50);
+            assert_eq!(cli.vencen_en.as_deref(), Some("2026-01-16 23:59:59"));
+            let (_, venta_id, puntos, saldo, _, usuario, created_at) =
+                movimiento_por_tipo(&conn, cliente_id, TIPO_REVERSION);
+            assert_eq!(venta_id, Some(2));
+            assert_eq!(puntos, -100);
+            assert_eq!(saldo, 50);
+            assert_eq!(usuario, "cajero");
+            assert_eq!(created_at, "2026-01-04 10:00:00");
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn aviso_se_crea_por_saldo_negativo_sin_canje_de_la_venta() {
+        let (db, dir) = db_temporal("aviso_negativo_sin_canje_venta");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2002",
+                "Cliente Negativo",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // A +100; canje 100 consume A; anular A deja saldo -100.
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            insertar_canje(
+                &conn,
+                cliente_id,
+                100,
+                "Premio 100",
+                "dueno",
+                "2026-01-02 10:00:00",
+                0,
+            );
+            let rev_a = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-03 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_a.puntos_revertidos, 100);
+            assert_eq!(rev_a.saldo_final, -100);
+            assert!(rev_a.aviso_id.is_some());
+            assert_eq!(contar_avisos(&conn), 1);
+
+            // B +150 sin canje asociado: al anular B el saldo final queda
+            // negativo (-100) aunque ningún canje consumió B.
+            aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 7500.0)],
+                "cajero",
+                "2026-01-04 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            let rev_b = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-05 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_b.puntos_revertidos, 150);
+            assert_eq!(rev_b.saldo_final, -100);
+            assert_eq!(rev_b.vencen_en, None);
+            let aviso_id = rev_b
+                .aviso_id
+                .expect("debe crear aviso por saldo final negativo");
+            assert_eq!(contar_avisos(&conn), 2);
+
+            let aviso: (i64, String, i64, String) = conn
+                .query_row(
+                    "SELECT venta_id, premio_canjeado, saldo_actual, descripcion
+                     FROM vyg_avisos WHERE id = ?1",
+                    rusqlite::params![aviso_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(aviso.0, 2);
+            assert_eq!(aviso.1, "Ninguno (sin canje relacionado con la venta)");
+            assert_eq!(aviso.2, -100);
+            assert!(aviso.3.contains("sin canje asociado a la venta anulada"));
+            assert!(aviso.3.contains("saldo actual: -100"));
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn m1_anulacion_anterior_no_rompe_atribucion_del_canje_y_revierte_venta_posterior() {
+        let (db, dir) = db_temporal("m1_reversion_anterior");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2003",
+                "Cliente M1",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // A +100 (01/01), B +100 (02/01).
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-02 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+
+            // Se anula A: quedan 100 puntos de B.
+            let rev_a = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-03 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_a.puntos_revertidos, 100);
+            assert_eq!(rev_a.saldo_final, 100);
+            assert_eq!(rev_a.aviso_id, None);
+
+            // Canje de 100: consume los puntos de B (A ya fue anulada).
+            insertar_canje(
+                &conn,
+                cliente_id,
+                100,
+                "Premio 100",
+                "dueno",
+                "2026-01-04 10:00:00",
+                0,
+            );
+
+            // Compra C: +2 (05/01); vence el 20/01 23:59:59.
+            aplicar_puntos_venta(
+                &conn,
+                3,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 100.0)],
+                "cajero",
+                "2026-01-05 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            // Ocurre el vencimiento de los 2 puntos de C el 21/01.
+            assert_eq!(
+                procesar_vencimiento_cliente(
+                    &conn,
+                    cliente_id,
+                    "sistema",
+                    "2026-01-21 00:00:00",
+                )
+                .unwrap(),
+                2
+            );
+
+            // Anular B: el canje consumió 100 puntos de B -> se revierten 100.
+            let rev_b = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-21 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_b.puntos_revertidos, 100);
+            assert_eq!(rev_b.saldo_final, -100);
+            assert_eq!(rev_b.vencen_en, None);
+            let aviso_id = rev_b
+                .aviso_id
+                .expect("el canje consumió B: debe crear aviso");
+            assert_eq!(contar_avisos(&conn), 1);
+
+            let (_, venta_id, puntos, saldo, _, usuario, created_at) =
+                movimiento_por_tipo(&conn, cliente_id, TIPO_REVERSION);
+            assert_eq!(venta_id, Some(2));
+            assert_eq!(puntos, -100);
+            assert_eq!(saldo, -100);
+            assert_eq!(usuario, "cajero");
+            assert_eq!(created_at, "2026-01-21 10:00:00");
+
+            let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+            assert_eq!(cli.saldo_puntos, -100);
+            assert_eq!(cli.vencen_en, None);
+
+            let aviso: (i64, String) = conn
+                .query_row(
+                    "SELECT venta_id, premio_canjeado FROM vyg_avisos WHERE id = ?1",
+                    rusqlite::params![aviso_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(aviso, (2, "Premio 100".to_string()));
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn m1_variante_canje_parcial_y_vencimiento_revierte_lo_consumido_al_anular_la_venta() {
+        let (db, dir) = db_temporal("m1_canje_parcial_vencimiento");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2004",
+                "Cliente M1 Parcial",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // X +100 (01/01), S +100 (02/01).
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-02 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            // Anular X: quedan 100 de S con plazo al 17/01 23:59:59.
+            let rev_x = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-03 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_x.puntos_revertidos, 100);
+            assert_eq!(rev_x.saldo_final, 100);
+
+            // Canje parcial de 50: consume S; quedan 50 de S.
+            insertar_canje(
+                &conn,
+                cliente_id,
+                50,
+                "Premio 50",
+                "dueno",
+                "2026-01-04 10:00:00",
+                50,
+            );
+            conn.execute(
+                "UPDATE vyg_clientes SET vencen_en = '2026-01-17 23:59:59' WHERE id = ?1",
+                rusqlite::params![cliente_id],
+            )
+            .unwrap();
+            // El 18/01 vencen los 50 restantes de S.
+            assert_eq!(
+                procesar_vencimiento_cliente(
+                    &conn,
+                    cliente_id,
+                    "sistema",
+                    "2026-01-18 00:00:00",
+                )
+                .unwrap(),
+                50
+            );
+
+            // Anular S: solo se revierten los 50 que consumió el canje.
+            let rev_s = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-18 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_s.puntos_revertidos, 50);
+            assert_eq!(rev_s.saldo_final, -50);
+            assert_eq!(rev_s.vencen_en, None);
+            let aviso_id = rev_s
+                .aviso_id
+                .expect("el canje consumió S: debe crear aviso");
+            let aviso: (i64, String) = conn
+                .query_row(
+                    "SELECT venta_id, premio_canjeado FROM vyg_avisos WHERE id = ?1",
+                    rusqlite::params![aviso_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(aviso, (2, "Premio 50".to_string()));
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn m2_saldo_negativo_compra_que_cubre_deuda_y_vence_revierte_la_deuda_cubierta() {
+        let (db, dir) = db_temporal("m2_deuda_cubierta");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2005",
+                "Cliente M2",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // A +100; canje 100 consume A; anular A deja saldo -100.
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            insertar_canje(
+                &conn,
+                cliente_id,
+                100,
+                "Premio 100",
+                "dueno",
+                "2026-01-02 10:00:00",
+                0,
+            );
+            let rev_a = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-03 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_a.puntos_revertidos, 100);
+            assert_eq!(rev_a.saldo_final, -100);
+            assert_eq!(contar_avisos(&conn), 1);
+
+            // Con saldo -100, compra B de +150: 100 cubren la deuda y solo
+            // quedan 50 disponibles (plazo al 19/01 23:59:59).
+            let r_b = aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 7500.0)],
+                "cajero",
+                "2026-01-04 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(r_b.puntos_sumados, 150);
+            assert_eq!(r_b.saldo_final, 50);
+            assert_eq!(r_b.vencen_en.as_deref(), Some("2026-01-19 23:59:59"));
+
+            // El vencimiento del 20/01 consume los 50 disponibles.
+            assert_eq!(
+                procesar_vencimiento_cliente(
+                    &conn,
+                    cliente_id,
+                    "sistema",
+                    "2026-01-20 00:00:00",
+                )
+                .unwrap(),
+                50
+            );
+
+            // Anular B: deben revertirse 100 (los 100 que cubrieron la deuda
+            // previa + 0 disponibles), no 0; los 50 vencidos no se revierten.
+            let rev_b = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-20 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_b.puntos_revertidos, 100);
+            assert_eq!(rev_b.saldo_final, -100);
+            assert_eq!(rev_b.vencen_en, None);
+            let aviso_id = rev_b
+                .aviso_id
+                .expect("saldo final negativo sin canje de B: debe crear aviso");
+            assert_eq!(contar_avisos(&conn), 2);
+
+            let (_, venta_id, puntos, saldo, _, _, _) =
+                movimiento_por_tipo(&conn, cliente_id, TIPO_REVERSION);
+            assert_eq!(venta_id, Some(2));
+            assert_eq!(puntos, -100);
+            assert_eq!(saldo, -100);
+
+            let aviso: (i64, String, i64, String) = conn
+                .query_row(
+                    "SELECT venta_id, premio_canjeado, saldo_actual, descripcion
+                     FROM vyg_avisos WHERE id = ?1",
+                    rusqlite::params![aviso_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(aviso.0, 2);
+            assert_eq!(aviso.1, "Ninguno (sin canje relacionado con la venta)");
+            assert_eq!(aviso.2, -100);
+            assert!(aviso.3.contains("sin canje asociado a la venta anulada"));
+
+            let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+            assert_eq!(cli.saldo_puntos, -100);
+            assert_eq!(cli.vencen_en, None);
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn m2_saldo_negativo_compra_con_canje_y_vencimiento_revierte_deuda_y_consumo() {
+        let (db, dir) = db_temporal("m2_deuda_y_canje");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2008",
+                "Cliente M2 Canje",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // A +100; canje 100 consume A; anular A deja saldo -100.
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            insertar_canje(
+                &conn,
+                cliente_id,
+                100,
+                "Premio 100",
+                "dueno",
+                "2026-01-02 10:00:00",
+                0,
+            );
+            let rev_a = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-03 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_a.saldo_final, -100);
+
+            // Con saldo -100, compra B de +200: 100 cubren la deuda y quedan
+            // 100 disponibles (plazo al 19/01 23:59:59).
+            let r_b = aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 10_000.0)],
+                "cajero",
+                "2026-01-04 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(r_b.puntos_sumados, 200);
+            assert_eq!(r_b.saldo_final, 100);
+            assert_eq!(r_b.vencen_en.as_deref(), Some("2026-01-19 23:59:59"));
+
+            // Canje de 50: consume B (quedan 50 disponibles de B).
+            insertar_canje(
+                &conn,
+                cliente_id,
+                50,
+                "Premio 50 B",
+                "dueno",
+                "2026-01-05 10:00:00",
+                50,
+            );
+            conn.execute(
+                "UPDATE vyg_clientes SET vencen_en = '2026-01-19 23:59:59' WHERE id = ?1",
+                rusqlite::params![cliente_id],
+            )
+            .unwrap();
+            // El 20/01 vencen los 50 disponibles restantes de B.
+            assert_eq!(
+                procesar_vencimiento_cliente(
+                    &conn,
+                    cliente_id,
+                    "sistema",
+                    "2026-01-20 00:00:00",
+                )
+                .unwrap(),
+                50
+            );
+
+            // Anular B: se revierten los 150 no vencidos (100 que cubrieron la
+            // deuda previa + 50 consumidos por el canje); los 50 vencidos no.
+            let rev_b = revertir_puntos_venta(&conn, 2, "cajero", "2026-01-20 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev_b.puntos_revertidos, 150);
+            assert_eq!(rev_b.saldo_final, -150);
+            assert_eq!(rev_b.vencen_en, None);
+            let aviso_id = rev_b
+                .aviso_id
+                .expect("el canje consumió B: debe crear aviso");
+            let aviso: (i64, String, i64) = conn
+                .query_row(
+                    "SELECT venta_id, premio_canjeado, saldo_actual
+                     FROM vyg_avisos WHERE id = ?1",
+                    rusqlite::params![aviso_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(aviso, (2, "Premio 50 B".to_string(), -150));
+
+            let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+            assert_eq!(cli.saldo_puntos, -150);
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn b2_premio_canjeado_es_el_canje_que_consumio_la_venta_no_el_mas_reciente() {
+        let (db, dir) = db_temporal("b2_canje_correcto");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2006",
+                "Cliente B2",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // A +100 (01/01), B +100 (02/01).
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-02 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+
+            // Canje 1 (03/01): 100 por Premio A, consume A.
+            insertar_canje(
+                &conn,
+                cliente_id,
+                100,
+                "Premio A",
+                "dueno",
+                "2026-01-03 10:00:00",
+                100,
+            );
+            // C +100 (04/01); el saldo queda en 200 (B + C).
+            aplicar_puntos_venta(
+                &conn,
+                3,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-04 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            // Canje 2 (05/01): 100 por Premio B, más reciente, consume B.
+            insertar_canje(
+                &conn,
+                cliente_id,
+                100,
+                "Premio B",
+                "dueno",
+                "2026-01-05 10:00:00",
+                100,
+            );
+
+            // Anular A: el premio debe ser Premio A (consumió A), no el más
+            // reciente (Premio B).
+            let rev = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-06 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev.puntos_revertidos, 100);
+            assert_eq!(rev.saldo_final, 0);
+            let aviso_id = rev.aviso_id.expect("debe crear aviso");
+            let aviso: (String, String) = conn
+                .query_row(
+                    "SELECT premio_canjeado, descripcion
+                     FROM vyg_avisos WHERE id = ?1",
+                    rusqlite::params![aviso_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(aviso.0, "Premio A");
+            assert!(aviso.1.contains("premio canjeado: Premio A"));
+            assert!(!aviso.1.contains("Premio B"));
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn b2_premio_canjeado_une_canjes_de_la_venta_en_orden_cronologico_y_sin_duplicados() {
+        let (db, dir) = db_temporal("b2_union_canjes");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let cliente_id = crear_cliente(
+                &conn,
+                "555-2007",
+                "Cliente B2 Union",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+
+            // A +100 (01/01).
+            aplicar_puntos_venta(
+                &conn,
+                1,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+
+            // Tres canjes consumen A (30 + 20 + 50 = 100); Premio A se repite.
+            insertar_canje(
+                &conn,
+                cliente_id,
+                30,
+                "Premio A",
+                "dueno",
+                "2026-01-02 10:00:00",
+                70,
+            );
+            insertar_canje(
+                &conn,
+                cliente_id,
+                20,
+                "Premio B",
+                "dueno",
+                "2026-01-03 10:00:00",
+                50,
+            );
+            insertar_canje(
+                &conn,
+                cliente_id,
+                50,
+                "Premio A",
+                "dueno",
+                "2026-01-04 10:00:00",
+                0,
+            );
+
+            // B +100 (05/01) y un canje posterior (06/01) que consume B: es el
+            // más reciente pero no consumió A.
+            aplicar_puntos_venta(
+                &conn,
+                2,
+                Some(cliente_id),
+                "efectivo",
+                &[(1, 5000.0)],
+                "cajero",
+                "2026-01-05 10:00:00",
+            )
+            .unwrap()
+            .unwrap();
+            insertar_canje(
+                &conn,
+                cliente_id,
+                100,
+                "Premio C",
+                "dueno",
+                "2026-01-06 10:00:00",
+                0,
+            );
+
+            // Anular A: premio = descripciones únicas en orden cronológico de
+            // los canjes que consumieron A ("Premio A, Premio B").
+            let rev = revertir_puntos_venta(&conn, 1, "cajero", "2026-01-07 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev.puntos_revertidos, 100);
+            assert_eq!(rev.saldo_final, -100);
+            let aviso_id = rev.aviso_id.expect("debe crear aviso");
+            let aviso: (String, String) = conn
+                .query_row(
+                    "SELECT premio_canjeado, descripcion
+                     FROM vyg_avisos WHERE id = ?1",
+                    rusqlite::params![aviso_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(aviso.0, "Premio A, Premio B");
+            assert!(aviso.1.contains("premio canjeado: Premio A, Premio B"));
+            assert!(!aviso.1.contains("Premio C"));
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn b4_recalculo_de_plazo_usa_correccion_positiva_si_no_quedan_compras_validas() {
+        use crate::vuelve_y_gana::operaciones_dueno::corregir_puntos;
+        use crate::vuelve_y_gana::puntos::sumar_puntos;
+        use crate::vuelve_y_gana::sesion::pruebas::crear_gerente_con_sesion;
+
+        let (db, dir) = db_temporal("b4_recalculo_correccion");
+        {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let dueno = crear_gerente_con_sesion(&conn, "Dueña B4");
+
+            // Caso A: la única compra se anula y queda saldo de una corrección
+            // positiva vigente -> vencimiento a 15 días de la corrección.
+            let c1 = crear_cliente_prueba(&conn, "555-4401");
+            sumar_puntos(
+                &conn,
+                c1,
+                Some(901),
+                100,
+                "Compra #901",
+                "cajero",
+                "2026-01-01 10:00:00",
+            )
+            .unwrap();
+            corregir_puntos(
+                &conn,
+                Some(&dueno),
+                c1,
+                50,
+                "Ajuste",
+                "2026-01-05 09:00:00",
+            )
+            .unwrap();
+            let rev = revertir_puntos_venta(&conn, 901, "cajero", "2026-01-10 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev.puntos_revertidos, 100);
+            assert_eq!(rev.saldo_final, 50);
+            assert_eq!(rev.vencen_en.as_deref(), Some("2026-01-20 23:59:59"));
+            let cli = obtener_cliente(&conn, c1).unwrap().unwrap();
+            assert_eq!(cli.saldo_puntos, 50);
+            assert_eq!(cli.vencen_en.as_deref(), Some("2026-01-20 23:59:59"));
+            assert_eq!(contar_movimientos(&conn, c1, TIPO_VENCIMIENTO), 0);
+
+            // Caso B: sin compras válidas, la corrección positiva ya venció a
+            // la fecha de anulación -> el saldo restante vence en el acto.
+            let c2 = crear_cliente_prueba(&conn, "555-4402");
+            corregir_puntos(
+                &conn,
+                Some(&dueno),
+                c2,
+                50,
+                "Ajuste",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap();
+            sumar_puntos(
+                &conn,
+                c2,
+                Some(902),
+                100,
+                "Compra #902",
+                "cajero",
+                "2026-01-05 10:00:00",
+            )
+            .unwrap();
+            sumar_puntos(
+                &conn,
+                c2,
+                Some(903),
+                100,
+                "Compra #903",
+                "cajero",
+                "2026-01-10 10:00:00",
+            )
+            .unwrap();
+            // Anular 903: queda 902 como compra válida (vence 20/01).
+            let rev903 = revertir_puntos_venta(&conn, 903, "cajero", "2026-01-12 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev903.saldo_final, 150);
+            assert_eq!(rev903.vencen_en.as_deref(), Some("2026-01-20 23:59:59"));
+            // Anular 902: no quedan compras válidas; la corrección (01/01) ya
+            // venció el 16/01 a las 23:59:59 respecto al 18/01.
+            let rev902 = revertir_puntos_venta(&conn, 902, "cajero", "2026-01-18 10:00:00")
+                .unwrap()
+                .unwrap();
+            assert_eq!(rev902.puntos_revertidos, 100);
+            assert_eq!(rev902.saldo_final, 0);
+            assert_eq!(rev902.vencen_en, None);
+            let cli2 = obtener_cliente(&conn, c2).unwrap().unwrap();
+            assert_eq!(cli2.saldo_puntos, 0);
+            assert_eq!(cli2.vencen_en, None);
+            let (_id, venta_id, puntos, saldo, descripcion, usuario, created_at) =
+                movimiento_por_tipo(&conn, c2, TIPO_VENCIMIENTO);
+            assert_eq!(venta_id, None);
+            assert_eq!(puntos, -50);
+            assert_eq!(saldo, 0);
+            assert_eq!(descripcion, "Vencimiento de puntos");
+            assert_eq!(usuario, "cajero");
+            assert_eq!(created_at, "2026-01-18 10:00:00");
+            assert_eq!(contar_movimientos(&conn, c2, TIPO_VENCIMIENTO), 1);
         }
         drop(db);
         limpiar(&dir);
