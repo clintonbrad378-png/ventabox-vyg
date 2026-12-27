@@ -4,11 +4,12 @@ import {
   LayoutDashboard, Package, Store, ShoppingCart, History, BarChart3, FileText, PackagePlus, Printer,
   Warehouse, Settings, ShoppingBag, ShieldCheck, Archive, Cloud, CloudOff, RefreshCw,
   DollarSign, Building2, ChevronDown, CreditCard, CalendarDays, LogOut,
-  Users, Truck, Wallet, X, Eye, EyeOff, PanelLeftClose, Wrench,
+  Users, Truck, Wallet, X, Eye, EyeOff, PanelLeftClose, Wrench, Gift,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAuth } from "../context/AuthContext";
 import { useLang } from "../i18n";
+import { useVygConfig } from "../features/vuelve-y-gana/VygConfigContext";
 import LanguageSwitcher from "./LanguageSwitcher";
 import { Button, Badge } from "./ui";
 
@@ -22,6 +23,7 @@ const gruposMenu = [
       { to: "/", label: "Inicio", icon: LayoutDashboard, seccion: "dashboard", simple: true },
       { to: "/ventas", label: "Ventas", icon: ShoppingCart, seccion: "ventas", simple: true },
       { to: "/mi-caja", label: "Mi Caja", icon: Wallet, seccion: "mi-caja", simple: true },
+      { to: "/vuelve-y-gana", label: "Vuelve y gana", icon: Gift, seccion: "vuelve-y-gana", simple: true },
     ],
   },
   {
@@ -80,6 +82,7 @@ const gruposMenu = [
 // pulsar el fondo o la X del encabezado.
 export default function Sidebar({ abierto = false, onCerrar, oculto = false, onOcultar }) {
   const { usuario, esGerente, puedeVer, cerrarSesion } = useAuth();
+  const { moduloActivo, config: configVyg } = useVygConfig();
   const { t } = useLang();
   const navigate = useNavigate();
   const location = useLocation();
@@ -114,10 +117,20 @@ export default function Sidebar({ abierto = false, onCerrar, oculto = false, onO
     });
   };
 
-  // Grupos y enlaces visibles según permisos y modo simple.
+  // Grupos y enlaces visibles según permisos, módulo «Vuelve y gana» y modo simple.
   const gruposVisibles = gruposMenu
-    .map((g) => ({ ...g, links: g.links.filter((l) => puedeVer(l.seccion) && (!modoSimple || l.simple)) }))
+    .map((g) => ({
+      ...g,
+      links: g.links.filter(
+        (l) =>
+          puedeVer(l.seccion) &&
+          (l.seccion !== "vuelve-y-gana" || moduloActivo || esGerente) &&
+          (!modoSimple || l.simple)
+      ),
+    }))
     .filter((g) => g.links.length > 0);
+
+  const nombreModuloVyg = String(configVyg?.nombre || "").trim();
 
   const grupoActivo = (grupo) =>
     grupo.links.some((l) => (l.to === "/" ? location.pathname === "/" : location.pathname.startsWith(l.to)));
@@ -239,7 +252,11 @@ export default function Sidebar({ abierto = false, onCerrar, oculto = false, onO
                         }
                       >
                         <l.icon size={17} strokeWidth={1.5} className="flex-shrink-0" />
-                        <span>{t(l.label)}</span>
+                        <span>
+                          {l.seccion === "vuelve-y-gana" && nombreModuloVyg
+                            ? nombreModuloVyg
+                            : t(l.label)}
+                        </span>
                       </NavLink>
                     ))}
                   </div>

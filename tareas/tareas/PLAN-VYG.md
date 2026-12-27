@@ -6,7 +6,7 @@
 | 2. Datos y puntos | aprobada | 6bcf17d |
 | 3. Ventas y anulaciones | aprobada | 040c79d |
 | 4. Canje, permisos y avisos | aprobada | c72eb4f |
-| 5. Pantallas | pendiente | |
+| 5. Pantallas | aprobada | pendiente de commit |
 | 6. Verificación final | pendiente | |
 
 ## Alcance y flujo de trabajo
@@ -193,7 +193,7 @@
 
 ## Pendientes y dudas
 
-- Plan de la fase 1 aprobado por el usuario; Fase 2 aprobada (commit `6bcf17d`); Fase 3 aprobada (commit `040c79d`); Fase 4 aprobada (commit c72eb4f) con validación real en este entorno (`cargo check` OK, `cargo test` 263 passed / 0 failed, `cargo clippy` sin advertencias nuevas; requirió `cargo clean` para que el build script de tauri funcionara); Fase 5 pendiente (no started).
+- Plan de la fase 1 aprobado por el usuario; Fase 2 aprobada (commit `6bcf17d`); Fase 3 aprobada (commit `040c79d`); Fase 4 aprobada (commit c72eb4f) con validación real en este entorno (`cargo check` OK, `cargo test` 263 passed / 0 failed, `cargo clippy` sin advertencias nuevas; requirió `cargo clean` para que el build script de tauri funcionara); Fase 5 aprobada (implementada, pendiente de commit). Fase 5 pendiente (no started).
 - Verificación pendiente para fases posteriores (según `AGENTS.md`): comprobar si el respaldo y la sincronización en la nube incluyen las tablas `vyg_`.
 
 ### Limitaciones de Fase 3 para el canje real (Fase 4)

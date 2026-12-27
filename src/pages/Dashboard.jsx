@@ -131,7 +131,7 @@ function CategoryStats({ categories }) {
 }
 
 export default function Dashboard() {
-  const { success, error } = useToast();
+  const { success, error, warning } = useToast();
   const { t } = useLang();
   const { esGerente } = useAuth();
   const [data, setData] = useState(null);
@@ -176,7 +176,11 @@ export default function Dashboard() {
     setResetting(true);
     try {
       const res = await invoke("resetear_ventas_dia");
-      success(res, 4000);
+      if (/aviso/i.test(String(res))) {
+        warning(res, 6000);
+      } else {
+        success(res, 4000);
+      }
       cargarTodo();
     } catch (e) {
       error(String(e), 4000);

@@ -13,7 +13,7 @@ import { etiquetaMetodo } from "../utils/pagos";
 import { Table, TableHeader, TableBody, TableRow, TableHead as Th, TableCell as Td } from "../components/ui/Table";
 
 export default function HistorialVentas() {
-  const { success, error } = useToast();
+  const { success, error, warning } = useToast();
   const { t, lang } = useLang();
   const { modo } = useAuth();
   const [dias, setDias] = useState([]);
@@ -315,7 +315,11 @@ export default function HistorialVentas() {
     if (!confirm(t("¿Deshacer la venta #{id}? Se restaurará el stock de tienda y se retirarán {monto} de la caja.", { id: v.id, monto: `$${v.total.toFixed(2)}` }))) return;
     try {
       const res = await invoke("deshacer_venta", { saleId: v.id });
-      success(res);
+      if (/aviso/i.test(String(res))) {
+        warning(res, 6000);
+      } else {
+        success(res);
+      }
       setExpandido(null);
       setVentasDia([]);
       cargar();

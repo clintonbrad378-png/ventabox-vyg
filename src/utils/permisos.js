@@ -20,6 +20,7 @@ export const GRUPOS_SECCIONES = [
       { key: "merma", label: "Mermas" },
       { key: "menu-venta", label: "Menú Venta" },
       { key: "configuracion", label: "Configuración" },
+      { key: "vuelve-y-gana", label: "Vuelve y gana" },
     ],
   },
   {

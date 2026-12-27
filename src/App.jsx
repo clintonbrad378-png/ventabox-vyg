@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
@@ -27,6 +27,8 @@ import Distribuidores from "./pages/Distribuidores";
 import MediosBasicos from "./pages/MediosBasicos";
 import MiCaja from "./pages/MiCaja";
 import ActivacionLicencia from "./pages/ActivacionLicencia";
+import VuelveYGana from "./features/vuelve-y-gana/VuelveYGana";
+import { VygConfigProvider, useVygConfig } from "./features/vuelve-y-gana/VygConfigContext";
 import { Button, Input, Badge } from "./components/ui";
 import ErrorBoundary from "./components/ErrorBoundary";
 import LanguageSwitcher from "./components/LanguageSwitcher";
@@ -61,6 +63,7 @@ const RUTAS = [
   { path: "/empleados", seccion: "empleados", element: <Empleados /> },
   { path: "/distribuidores", seccion: "distribuidores", element: <Distribuidores /> },
   { path: "/medios-basicos", seccion: "medios-basicos", element: <MediosBasicos /> },
+  { path: "/vuelve-y-gana", seccion: "vuelve-y-gana", element: <VuelveYGana /> },
 ];
 
 function UserGate() {
@@ -220,8 +223,11 @@ function SinAcceso() {
 }
 
 function AppContent() {
-  const { autenticado, loading, puedeVer } = useAuth();
+  const { autenticado, loading, puedeVer, esGerente } = useAuth();
+  const { moduloActivo } = useVygConfig();
   const { t } = useLang();
+  const location = useLocation();
+  const rutaAnteriorRef = useRef(null);
   // En móvil/tablet el sidebar es un drawer: custodiamos su apertura aquí.
   const [menuAbierto, setMenuAbierto] = useState(false);
   // En escritorio el sidebar se puede ocultar/mostrar y se recuerda la preferencia.
@@ -248,6 +254,17 @@ function AppContent() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [sidebarOculto]);
 
+  // Al salir de «Vuelve y gana» se cierra la sesión del dueño. Se compara con
+  // la ruta anterior guardada en un ref (no en el cleanup del efecto) para no
+  // cerrarla en el montaje inicial ni con StrictMode.
+  useEffect(() => {
+    const anterior = rutaAnteriorRef.current;
+    rutaAnteriorRef.current = location.pathname;
+    if (anterior === "/vuelve-y-gana" && location.pathname !== "/vuelve-y-gana") {
+      invoke("vyg_cerrar_sesion_dueno").catch(() => {});
+    }
+  }, [location.pathname]);
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-screen bg-surface-950">
@@ -260,7 +277,11 @@ function AppContent() {
     return <UserGate />;
   }
 
-  const permitidas = RUTAS.filter((r) => puedeVer(r.seccion));
+  const permitidas = RUTAS.filter(
+    (r) =>
+      puedeVer(r.seccion) &&
+      (r.seccion !== "vuelve-y-gana" || moduloActivo || esGerente)
+  );
   const inicio = puedeVer("dashboard")
     ? <ErrorBoundary><Dashboard /></ErrorBoundary>
     : (permitidas[0]
@@ -390,9 +411,11 @@ function App() {
 
   return (
     <AuthProvider>
-      <ErrorBoundary>
-        <AppContent />
-      </ErrorBoundary>
+      <VygConfigProvider>
+        <ErrorBoundary>
+          <AppContent />
+        </ErrorBoundary>
+      </VygConfigProvider>
     </AuthProvider>
   );
 }

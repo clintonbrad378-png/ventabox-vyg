@@ -37,6 +37,8 @@ export function AuthProvider({ children }) {
   }, []);
 
   const cerrarSesion = useCallback(() => {
+    // Cierra también la sesión del dueño de «Vuelve y gana» en Rust.
+    invoke("vyg_cerrar_sesion_dueno").catch(() => {});
     setUsuario(null);
     setSecciones([]);
     setUsuarioTienePin(false);
