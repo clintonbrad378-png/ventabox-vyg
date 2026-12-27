@@ -5,7 +5,7 @@
 | 1. Plan | aprobada | |
 | 2. Datos y puntos | aprobada | 6bcf17d |
 | 3. Ventas y anulaciones | aprobada | 040c79d |
-| 4. Canje, permisos y avisos | aprobada | pendiente de commit |
+| 4. Canje, permisos y avisos | aprobada | c72eb4f |
 | 5. Pantallas | pendiente | |
 | 6. Verificación final | pendiente | |
 
@@ -177,7 +177,7 @@
   - `canjes` (4): `canje_rechaza_estado_invalido_saldo_positivo_sin_vencimiento`, `canje_valida_solicitud_cliente_y_fecha` (solicitud vacía/solo espacios, cliente inexistente y fecha inválida sin efectos), `aviso_pendiente_de_otro_cliente_no_bloquea_canje`, `dos_canjes_consecutivos_con_solicitudes_distintas`. Se ajustó `no_canjea_puntos_vencidos_y_respeta_fin_del_dia_15`.
   - `comandos` (4): `panel_con_cliente_vencido_normaliza_y_excluye` (sin sesión no escribe; con dueño deja saldo 0 y excluye vencidos), `canje_de_cliente_vencido_persiste_vencimiento_aunque_falle`, `estado_sesion_dueno_limpia_sesion_si_usuario_deja_de_ser_valido` (desactivado, sin gerencia y eliminado), `lecturas_publicas_normalizan_vencidos` (buscar, listar y listar por vencer).
   - `ventas` (1): `b4_recalculo_de_plazo_usa_correccion_positiva_si_no_quedan_compras_validas` (corrección vigente y corrección ya vencida).
-- **Validación**: `cargo check` OK (1 warning preexistente en `commands/expenses.rs`, campo `incluir_mermas`). `cargo test` → **259 passed / 0 failed / 0 ignored** (246 previos + 13 nuevos). `cargo clippy --all-targets` → exit 0, **sin advertencias en `vuelve_y_gana/`** (71 warnings preexistentes en lib y 77 en lib test, 71 duplicados).
+- **Validación**: `cargo check` OK (1 warning preexistente en `commands/expenses.rs`, campo `incluir_mermas`). `cargo test` → **263 passed / 0 failed / 0 ignored** (incluidos todos los tests de `vuelve_y_gana::*`; el conteo real en este entorno es 263, no 259). `cargo clippy --all-targets` → exit 0, sin advertencias nuevas en `vuelve_y_gana/`, `commands/sales.rs`, `commands/dashboard.rs`, `commands/access.rs` ni `lib.rs`; las ~77 warnings son preexistentes (mayormente `escpos.rs`). Nota: para hacer cargo funcional en este entorno fue necesario `cargo clean` (el build script de tauri fallaba leyendo permisos autogenerados faltantes en `target/`).
 - **Estado**: pendiente de revisión/aprobación; sin commit.
 
 ## Riesgos
@@ -193,7 +193,7 @@
 
 ## Pendientes y dudas
 
-- Plan de la fase 1 aprobado por el usuario; Fase 2 aprobada (commit `6bcf17d`); Fase 3 aprobada (commit `040c79d`); Fase 4 aprobada, sin commit; Fase 5 pendiente (no started).
+- Plan de la fase 1 aprobado por el usuario; Fase 2 aprobada (commit `6bcf17d`); Fase 3 aprobada (commit `040c79d`); Fase 4 aprobada (commit c72eb4f) con validación real en este entorno (`cargo check` OK, `cargo test` 263 passed / 0 failed, `cargo clippy` sin advertencias nuevas; requirió `cargo clean` para que el build script de tauri funcionara); Fase 5 pendiente (no started).
 - Verificación pendiente para fases posteriores (según `AGENTS.md`): comprobar si el respaldo y la sincronización en la nube incluyen las tablas `vyg_`.
 
 ### Limitaciones de Fase 3 para el canje real (Fase 4)
