@@ -8,7 +8,6 @@ import {
   Clock,
   CreditCard,
   Gift,
-  LogOut,
   Package,
   RefreshCw,
   Repeat,
@@ -48,7 +47,6 @@ import VygConfigModulo from "./VygConfigModulo";
 
 export default function VygPanelDueno({
   sesionDueno,
-  onCerrarSesion,
   onPorVencerActualizado,
   onSesionInvalida,
 }) {
@@ -247,9 +245,6 @@ export default function VygPanelDueno({
             disabled={cargandoAlgo}
           >
             {t("Actualizar")}
-          </Button>
-          <Button variant="secondary" icon={LogOut} onClick={onCerrarSesion}>
-            {t("Cerrar sesión de dueño")}
           </Button>
         </div>
       </div>
@@ -528,6 +523,7 @@ export default function VygPanelDueno({
 
           <VygConfigModulo
             config={configActual}
+            onSesionInvalida={onSesionInvalida}
             onConfigurada={(cambios) => {
               // Si se desactiva, la página cambia a la vista de módulo inactivo;
               // no hace falta recargar el panel. En cambios de nombre/porcentaje sí.

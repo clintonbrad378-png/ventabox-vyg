@@ -6,8 +6,8 @@
 | 2. Datos y puntos | aprobada | 6bcf17d |
 | 3. Ventas y anulaciones | aprobada | 040c79d |
 | 4. Canje, permisos y avisos | aprobada | c72eb4f |
-| 5. Pantallas | aprobada | a60761a |
-| 6. Verificación final | pendiente | |
+| 5. Pantallas | aprobada (sin commit verificable; git no operativo) | |
+| 6. Verificación final | parcial (pendiente prueba manual y verificación git) | |
 
 ## Alcance y flujo de trabajo
 
@@ -177,7 +177,7 @@
   - `canjes` (4): `canje_rechaza_estado_invalido_saldo_positivo_sin_vencimiento`, `canje_valida_solicitud_cliente_y_fecha` (solicitud vacía/solo espacios, cliente inexistente y fecha inválida sin efectos), `aviso_pendiente_de_otro_cliente_no_bloquea_canje`, `dos_canjes_consecutivos_con_solicitudes_distintas`. Se ajustó `no_canjea_puntos_vencidos_y_respeta_fin_del_dia_15`.
   - `comandos` (4): `panel_con_cliente_vencido_normaliza_y_excluye` (sin sesión no escribe; con dueño deja saldo 0 y excluye vencidos), `canje_de_cliente_vencido_persiste_vencimiento_aunque_falle`, `estado_sesion_dueno_limpia_sesion_si_usuario_deja_de_ser_valido` (desactivado, sin gerencia y eliminado), `lecturas_publicas_normalizan_vencidos` (buscar, listar y listar por vencer).
   - `ventas` (1): `b4_recalculo_de_plazo_usa_correccion_positiva_si_no_quedan_compras_validas` (corrección vigente y corrección ya vencida).
-- **Validación**: `cargo check` OK (1 warning preexistente en `commands/expenses.rs`, campo `incluir_mermas`). `cargo test` → **263 passed / 0 failed / 0 ignored** (incluidos todos los tests de `vuelve_y_gana::*`; el conteo real en este entorno es 263, no 259). `cargo clippy --all-targets` → exit 0, sin advertencias nuevas en `vuelve_y_gana/`, `commands/sales.rs`, `commands/dashboard.rs`, `commands/access.rs` ni `lib.rs`; las ~77 warnings son preexistentes (mayormente `escpos.rs`). Nota: para hacer cargo funcional en este entorno fue necesario `cargo clean` (el build script de tauri fallaba leyendo permisos autogenerados faltantes en `target/`).
+- **Validación**: `cargo check` OK (1 warning preexistente en `commands/expenses.rs`, campo `incluir_mermas`). `cargo test` → **263 passed / 0 failed / 0 ignored** en esa ronda (incluidos todos los tests de `vuelve_y_gana::*`; el conteo real en ese momento era 263, no 259); conteo vigente tras Fase 5/Fase 6: **277 passed / 0 failed / 0 ignored**. `cargo clippy --all-targets` → exit 0, sin advertencias nuevas en `vuelve_y_gana/`, `commands/sales.rs`, `commands/dashboard.rs`, `commands/access.rs` ni `lib.rs`; las ~77 warnings son preexistentes (mayormente `escpos.rs`). Nota: para hacer cargo funcional en este entorno fue necesario `cargo clean` (el build script de tauri fallaba leyendo permisos autogenerados faltantes en `target/`).
 - **Estado**: pendiente de revisión/aprobación; sin commit.
 
 ## Riesgos
@@ -193,7 +193,7 @@
 
 ## Pendientes y dudas
 
-- Plan de la fase 1 aprobado por el usuario; Fase 2 aprobada (commit `6bcf17d`); Fase 3 aprobada (commit `040c79d`); Fase 4 aprobada (commit c72eb4f) con validación real en este entorno (`cargo check` OK, `cargo test` 263 passed / 0 failed, `cargo clippy` sin advertencias nuevas; requirió `cargo clean` para que el build script de tauri funcionara); Fase 5 aprobada (commit a60761a). Fase 5 pendiente (no started).
+- Plan de la fase 1 aprobado por el usuario; Fase 2 aprobada (commit `6bcf17d`); Fase 3 aprobada (commit `040c79d`); Fase 4 aprobada (commit c72eb4f) con validación real en este entorno (`cargo check` OK, `cargo test` 263 passed en Ronda 3 y 277 passed en la verificación actual, `cargo clippy` sin advertencias nuevas; requirió `cargo clean` para que el build script de tauri funcionara); Fase 5 aprobada (commit `a60761a` previo a las modificaciones solicitadas; re-validada en la ronda 1 de correcciones, sin commit verificable en este entorno porque git no está operativo). Fase 6 parcial (ver «Fase 6: verificación final (parcial)»).
 - Verificación pendiente para fases posteriores (según `AGENTS.md`): comprobar si el respaldo y la sincronización en la nube incluyen las tablas `vyg_`.
 
 ### Limitaciones de Fase 3 para el canje real (Fase 4)
@@ -234,9 +234,8 @@ Estado tras la ronda 2 de Fase 4 (canje, permisos y avisos):
   - **Errores de backend**: se muestran tal cual (`String(e?.message || e)`) en las vistas que dependen de avisos/premios sin bloquear el resto del panel.
   - **UI**: solo componentes existentes (`PageHeader`, `SectionCard`, `KpiCard` con strings ya formateados, `Badge`, `Modal`, `ConfirmDialog` en variantes `danger`/`info`, `EmptyState`, `Button`, `Table`); textos visibles vía `t()`.
 - **Limitaciones conocidas** (heredadas o fuera de este paso):
-  - Sin cambio de teléfono de un cliente.
   - Sin devolución parcial de puntos.
-  - El canje no descuenta inventario.
+  - El canje no descuenta inventario (salvo la merma opcional ya implementada en la modificación 3).
   - La regla automática del 85 % no está implementada.
   - Sin tests frontend (no hay infraestructura de tests en el proyecto).
   - La integración en Ventas, Historial y Dashboard se realizó en el PASO 2 (ver abajo).
@@ -257,7 +256,7 @@ Estado tras la ronda 2 de Fase 4 (canje, permisos y avisos):
   - Backend: `canjes.rs` añade `MermaCanje` struct y `canjear_premio_con_merma` que llama a `canjear_premio` y registra la merma en `waste` (descontar stock, insertar en `waste` con destino=justificación, incluir_en_calculo=1, insertar en `movements` tipo waste). Todo en la misma transacción. `vyg_canjear` extendido con params opcionales de merma (`merma_producto_id`, `merma_cantidad`, `merma_tipo_origen`, `merma_justificacion`).
   - Frontend: `VygCanjeModal.jsx` añade sección de merma (dropdown de productos, cantidad, tipo origen general/tienda, justificación obligatoria). El botón "Canjear" queda deshabilitado hasta completar la merma.
 
-- **Validación**: `cargo check` OK; `cargo test` 263 passed / 0 failed; `npm run build` OK (15.38s). Sin commits (pendiente de aprobación).
+- **Validación**: `cargo check` OK; `cargo test` 263 passed / 0 failed en esa ronda (conteo vigente: 277 passed / 0 failed); `npm run build` OK (15.38s). Sin commits (pendiente de aprobación).
 
 ### Paso 2: enganches en Ventas, Historial y Dashboard (sin commit)
 
@@ -265,7 +264,7 @@ Estado tras la ronda 2 de Fase 4 (canje, permisos y avisos):
 - **Ventas (`src/pages/Ventas.jsx`)**:
   - Usa `useVygConfig()` (`moduloActivo`): con el módulo desactivado no se muestra el bloque VYG, no se invocan comandos `vyg_*` y `vyg_cliente_id` va `null`; la pantalla se comporta como antes.
   - Estado propio con prefijo `vyg` (`vygTelefono`, `vygCliente`, `vygNombre`, `vygBuscando`, `vygRegistrando`, `vygNoEncontrado`, `vygErrorCliente`, `vygProductosSinPuntos`, `vygCanjeAbierto`, `vygResultadoVenta`), separado del cliente de fiado (`cliente`/`clienteId`/`clientes` intactos).
-  - Cliente por teléfono: input + «Buscar»/Enter; válida teléfono vacío sin invocar; llama `vyg_buscar_cliente({ telefono })` con `telefono.trim()`. Si existe, muestra nombre, teléfono, saldo, vencimiento formateado, badge de estado y aviso si está por vencer (≤3 días) o vencido; botón para quitar el cliente de la venta. Si devuelve `null`, ofrece registrarlo con nombre obligatorio y el mismo teléfono (`vyg_registrar_cliente`), con validación, toast de éxito y errores de backend por toast `error(String(e))`.
+  - Cliente por teléfono (ampliado luego a búsqueda por nombre en la modificación 1, con `vyg_buscar_clientes_por_nombre` y dropdown de resultados): input + «Buscar»/Enter; válida teléfono vacío sin invocar; llama `vyg_buscar_cliente({ telefono })` con `telefono.trim()`. Si existe, muestra nombre, teléfono, saldo, vencimiento formateado, badge de estado y aviso si está por vencer (≤3 días) o vencido; botón para quitar el cliente de la venta. Si devuelve `null`, ofrece registrarlo con nombre obligatorio y el mismo teléfono (`vyg_registrar_cliente`), con validación, toast de éxito y errores de backend por toast `error(String(e))`.
   - Modo crédito: nota «Las ventas a crédito no dan puntos»; no se envía `vyg_cliente_id` (`null`) y el resto del flujo de fiado sigue igual.
   - Canje: con saldo ≥ 100 (y no vencido) muestra «Canjear premio» y abre `VygCanjeModal` con `isOpen`, `cliente`, `onClose` y `onCanjeado`; si el saldo es < 100 muestra «Mínimo 100 puntos». Al canjear actualiza `vygCliente` con `saldo_final` y `vencen_en` del `ResultadoCanje`; el `usuario` lo resuelve el modal desde `useAuth()` (`usuario.nombre || "sistema"`) y no se duplican toasts.
   - Productos sin puntos: carga `vyg_listar_productos_sin_puntos` al estar activo el módulo (se recarga si se activa en caliente); si falla queda `[]`. Mientras haya productos del carrito en esa lista, muestra un banner persistente «Estos productos no dan puntos: {nombres}» y un `Badge` «Sin puntos» por línea.
@@ -281,6 +280,42 @@ Estado tras la ronda 2 de Fase 4 (canje, permisos y avisos):
   - El estado VYG es independiente del cliente de fiado; ambos pueden coexistir sin mezclarse.
   - No se añadió `usuario` como prop al modal: `VygCanjeModal` ya lo toma de `useAuth()`.
   - Se añadieron solo las 10 claves i18n nuevas de este paso. Varios textos preexistentes de Ventas/Historial/Dashboard siguen sin traducción en `en`/`pt` (caen a la clave en español, comportamiento anterior) y no se tocaron para mantener el cambio mínimo.
-- **Limitaciones conocidas**: las heredadas (sin cambio de teléfono, sin devolución parcial, canje sin inventario, regla automática del 85 % no implementada) y sin tests frontend; en este paso la validación fue únicamente `npm run build` (sin prueba manual en ejecutable Tauri).
+- **Limitaciones conocidas**: las heredadas (sin devolución parcial, canje sin inventario —salvo la merma ya implementada—, regla automática del 85 % no implementada) y sin tests frontend; en este paso la validación fue únicamente `npm run build` (sin prueba manual en ejecutable Tauri).
 - **Validación**: `npm run build` (Vite 7.3.6): 2484 módulos transformados; `dist/assets/index-BQ1K_YK8.js` 1 597.74 kB (gzip 427.36 kB) y `dist/assets/index-DjasLGbH.css` 113.08 kB (gzip 34.47 kB); `✓ built in 11.05s`, salida 0; única advertencia: chunks mayores de 500 kB tras minificar (preexistente). Sin `node_modules` en el worktree: se validó con symlink temporal al `node_modules` del proyecto hermano (mismas versiones), retirado al terminar.
 - **Estado**: pendiente de revisión/aprobación; sin commit (git no operativo en el worktree). No se modificó la tabla de fases ni el estado de aprobación.
+
+### Ronda 1 de correcciones Fase 5 (revisión)
+
+- **Alcance**: solo frontend (`src/**`) y esta documentación; sin cambios en `src-tauri/`, `supabase/`, `panel/`, `package.json` ni dependencias.
+- **1. Aviso «Sin puntos» antes de agregar al carrito (`src/pages/Ventas.jsx:719-721`, grilla de productos)**: cada tarjeta muestra un `Badge` «Sin puntos» (`variant="warning"`, `size="sm"`) cuando `moduloActivo && vygProductosSinPuntosSet.has(Number(item.product_id))`, en la fila de badges existente junto a «Quedan / Poco / En lista». La clave i18n «Sin puntos» ya existía en `en` (`translations.js:1572`) y `pt` (`translations.js:3148`); el español cae al propio key (se conserva el banner persistente y el badge por línea del carrito; con el módulo desactivado no se muestra el badge).
+- **2. `VygConfigModulo` vuelve al PIN si se invalida la sesión del dueño**: nueva prop opcional `onSesionInvalida` en `src/features/vuelve-y-gana/components/VygConfigModulo.jsx:13,49-54`; en el `catch` de `aplicar` se calcula `msg = String(e?.message || e)` y, si contiene «sesión del dueño» y la prop existe, se invoca `onSesionInvalida()` manteniendo siempre el toast `error(msg)` (igual que `VygPanelDueno` y `VygClientesTab`). La prop se pasa desde `src/features/vuelve-y-gana/VuelveYGana.jsx:201` (`manejarSesionInvalida`) y desde `src/features/vuelve-y-gana/components/VygPanelDueno.jsx:531` (`onSesionInvalida`).
+- **Documentación**: en esta ronda se actualizó la tabla de fases (Fase 5 «en revisión» entonces; hoy pasa a «aprobada», sin commit verificable; el commit `a60761a` fue previo a las modificaciones y a esta ronda; Fase 6 pendiente entonces, hoy parcial), se corrigió la contradicción de «Pendientes y dudas», se retiró la limitación «sin cambio de teléfono de un cliente» (implementado en la modificación 2) y se actualizó el flujo de búsqueda de cliente en Ventas para reflejar también la búsqueda por nombre (`vyg_buscar_clientes_por_nombre`, modificación 1).
+- **Re-validación frontend**: `tester-frontend` re-verificación: **PASS**; `npm run build` exit 0 (Vite 7.3.6, 2484 módulos, `dist/assets/index-BPto5UXB.js` 1 605.62 kB / gzip 428.72 kB, `dist/assets/index-CEP6LofD.css` 113.10 kB / gzip 34.49 kB; única advertencia preexistente de chunks >500 kB).
+- **Re-revisión**: `revisor`: **APROBADO** sin hallazgos nuevos. Quedan recomendaciones no bloqueantes, anotadas como mejoras opcionales de mantenimiento en la sección «Fase 6: verificación final (parcial)».
+- **Re-validación backend (sin cambios de código)**: ejecutada con `implementador-backend` desde `src-tauri/` (el `tester-backend` falló por bloqueo de entorno: herramienta `shell` denegada); SHA-256 de los 54 archivos de `src-tauri/src` idénticos antes/después. `cargo check` exit 0 (1 warning preexistente `commands/expenses.rs:97`); `cargo test` **277 passed / 0 failed / 0 ignored** (279 `#[test]` estáticos; 2 solo Windows en `fingerprint.rs`); `cargo clippy --all-targets` exit 0 con 0 warnings en `src/vuelve_y_gana/` y `src/commands/access.rs` (71/77 warnings preexistentes en otros módulos). Nota de entorno: el primer `cargo check` falló por caché obsoleta de `src-tauri/target` con rutas de `Nuevo vol1`; se regeneraron 13 build-scripts de caché (respaldo en `/tmp/opencode/vyg_stale_cache_backup`) sin `cargo clean` ni cambios de código.
+- **Estado**: aprobada por el revisor (tester-frontend PASS, revisor APROBADO, backend 277 tests); sin commit verificable (git no operativo en el worktree).
+
+## Fase 6: verificación final (parcial)
+
+- **Estado**: parcial; no aprobada/completada. Falta la prueba manual en ejecutable Tauri y la verificación git.
+- **Hecho**:
+  - Backend Rust: `cargo check` exit 0 (1 warning preexistente `commands/expenses.rs:97`), `cargo test` **277 passed / 0 failed / 0 ignored** (279 `#[test]` estáticos; 2 solo Windows en `fingerprint.rs`), `cargo clippy --all-targets` exit 0 con 0 warnings en `src/vuelve_y_gana/` y `src/commands/access.rs` (71/77 preexistentes en otros módulos). Ejecutado con `implementador-backend` desde `src-tauri/` sin cambios de código; SHA-256 de los 54 archivos de `src-tauri/src` idénticos antes/después (`tester-backend` no pudo ejecutar por bloqueo de entorno: herramienta `shell` denegada). Nota de entorno: el primer `cargo check` falló por caché obsoleta de `src-tauri/target` con rutas de `Nuevo vol1`; se regeneraron 13 build-scripts de caché (respaldo en `/tmp/opencode/vyg_stale_cache_backup`) sin `cargo clean` ni cambios de código.
+  - Frontend: `npm run build` exit 0 (Vite 7.3.6, 2484 módulos, `dist/assets/index-BPto5UXB.js` 1 605.62 kB / gzip 428.72 kB, `dist/assets/index-CEP6LofD.css` 113.10 kB / gzip 34.49 kB; única advertencia preexistente de chunks >500 kB).
+  - `identifier`: producción en `src-tauri/tauri.conf.json` es `com.jrr.ventaboxinventory`; desarrollo en `src-tauri/tauri.vyg-dev.conf.json` es `com.jrr.ventabox.vygdev` (distintos, sin cambios en el de producción).
+  - Revisión estática: sin cambios fuera de alcance.
+- **Pendiente (requiere ejecutable Tauri / usuario)**:
+  - Probar sobre una **copia de la base de datos sin internet**: venta, canje, anulación y vencimiento.
+  - Desactivar el módulo y comprobar que la app se comporta como antes.
+  - Prueba manual del flujo de Fase 5.
+- **Pendiente/imposible en este entorno**:
+  - Confirmar que `main` no cambió: el worktree tiene `.git` apuntando a una ruta inexistente (`/run/media/jorge-rivas/Nuevo vol1/WORK/APP/VentaBox PRoject/.git/worktrees/ventabox-vyg`); no hay git operativo y no se pudo verificar ni commitear.
+- **Release**: no se generó release; requiere aprobación del usuario.
+- **Mejoras opcionales de mantenimiento (recomendaciones no bloqueantes del revisor)**: fallo de carga de config se muestra como «Módulo desactivado»; saldo negativo etiquetado «Sin puntos»; `saldo>=100 && vencen_en=null` habilita canje en UI aunque backend lo rechaza; consulta post-venta sin control de carrera; `cargar(true)` tras canje puede descartarse; `String(e)` en `Ventas.jsx:426` y error en campo Nombre; controles nativos/guard síncrono en `VygCanjeModal`.
+
+## Ajuste: sesión del dueño sin PIN
+
+- **Alcance**: `src-tauri/src/vuelve_y_gana/sesion.rs`, `comandos.rs` y tests de `config.rs`, `canjes.rs` y `operaciones_dueno.rs`; sin migraciones ni cambios de esquema.
+- **Cambio**: el módulo «Vuelve y gana» ya no pide PIN de gerente. `autenticar_dueno` y `vyg_iniciar_sesion_dueno` validan en Rust que el usuario exista, esté activo (`activo = 1`) y sea gerente (`es_gerente = 1`); `requerir_dueno` revalida esas mismas condiciones contra la base y ya no exige `pin_hash`. Un gerente activo sin PIN es aceptado en el panel y en las operaciones de dueño.
+- **Contrato Tauri**: `invoke("vyg_iniciar_sesion_dueno", { usuarioId })` → `{ usuario_id, nombre }`.
+- **Acceso de dependientes**: se controla con el permiso de sección `vuelve-y-gana` en Ajustes → Usuarios (sin cambios de backend). El dependiente solo ve Clientes y puede canjear, registrar y editar clientes.
+- **Tests**: actualizados para cubrir login con y sin PIN, rechazos a no gerente/inactivo/inexistente y revalidación de sesión (desactivado, sin gerencia, inexistente), aceptando gerente activo sin PIN.

@@ -291,6 +291,27 @@ mod tests {
                     .is_err()
             );
 
+            let inactivo = crate::vuelve_y_gana::sesion::pruebas::insertar_usuario(
+                &conn,
+                "Gerente Inactivo",
+                Some("1234"),
+                true,
+                false,
+            );
+            let sesion_inactivo = DuenoSesion {
+                usuario_id: inactivo,
+                nombre: "Gerente Inactivo".to_string(),
+            };
+            assert!(
+                configurar_modulo(&conn, Some(&sesion_inactivo), Some(true), None, None, fecha)
+                    .is_err()
+            );
+
+            let config = obtener_config_modulo(&conn).unwrap();
+            assert!(!config.activo);
+            assert_eq!(config.fecha_activacion, "");
+
+            // Un gerente activo sin PIN es aceptado.
             let sin_pin = crate::vuelve_y_gana::sesion::pruebas::insertar_usuario(
                 &conn,
                 "Gerente Sin Pin",
@@ -302,19 +323,16 @@ mod tests {
                 usuario_id: sin_pin,
                 nombre: "Gerente Sin Pin".to_string(),
             };
-            assert!(configurar_modulo(
+            let config = configurar_modulo(
                 &conn,
                 Some(&sesion_sin_pin),
                 Some(true),
                 None,
                 None,
-                fecha
+                fecha,
             )
-            .is_err());
-
-            let config = obtener_config_modulo(&conn).unwrap();
-            assert!(!config.activo);
-            assert_eq!(config.fecha_activacion, "");
+            .unwrap();
+            assert!(config.activo);
         }
         drop(db);
         limpiar(&dir);

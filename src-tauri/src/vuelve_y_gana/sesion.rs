@@ -1,15 +1,14 @@
 //! Sesión del dueño para el módulo «Vuelve y gana».
 //!
-//! Dueño = usuario activo con `usuarios.es_gerente = 1` y PIN configurado.
-//! El PIN se verifica en Rust (bcrypt, con soporte para el hash legacy SHA-256
-//! y migración automática a bcrypt al acertar). La sesión vive en memoria en
-//! el estado Tauri `SesionDuenoVyg`; las operaciones sensibles siempre llaman
-//! a `requerir_dueno` contra la base para comprobar que el usuario sigue
-//! activo, es gerente y conserva PIN.
+//! Dueño = usuario activo con `usuarios.es_gerente = 1`. El módulo no pide PIN:
+//! la sesión se crea en Rust comprobando contra la base que el usuario existe,
+//! está activo y es gerente. La sesión vive en memoria en el estado Tauri
+//! `SesionDuenoVyg`; las operaciones sensibles siempre llaman a
+//! `requerir_dueno` contra la base para comprobar que el usuario sigue activo
+//! y es gerente.
 
 use std::sync::Mutex;
 
-use bcrypt::{hash, verify, DEFAULT_COST};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -46,54 +45,22 @@ impl SesionDuenoVyg {
     }
 }
 
-fn ahora() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
-}
-
-/// Verifica un PIN contra el hash guardado. Soporta bcrypt (`$2...`) y el
-/// hash legacy SHA-256 sin salt; si el legacy coincide, migra a bcrypt.
-fn verificar_pin(
-    conn: &Connection,
-    usuario_id: i64,
-    pin: &str,
-    almacenado: &str,
-) -> Result<bool, String> {
-    if almacenado.starts_with("$2") {
-        return verify(pin, almacenado).map_err(|_| "No se pudo verificar el PIN".to_string());
-    }
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(pin.as_bytes());
-    let input_hash = format!("{:x}", hasher.finalize());
-    if input_hash != almacenado {
-        return Ok(false);
-    }
-    let nuevo_hash = hash(pin, DEFAULT_COST).map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE usuarios SET pin_hash = ?1, updated_at = ?2 WHERE id = ?3",
-        rusqlite::params![nuevo_hash, ahora(), usuario_id],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-/// Autentica al dueño por `usuario_id` + PIN. Exige que el usuario exista,
-/// esté activo, sea gerente y tenga PIN configurado (no vacío).
+/// Autentica al dueño por `usuario_id`. Exige que el usuario exista, esté
+/// activo y sea gerente; no requiere PIN.
 pub(crate) fn autenticar_dueno(
     conn: &Connection,
     usuario_id: i64,
-    pin: &str,
 ) -> Result<DuenoSesion, String> {
-    let fila: Option<(String, Option<String>, i64, i64)> = conn
+    let fila: Option<(String, i64, i64)> = conn
         .query_row(
-            "SELECT nombre, pin_hash, es_gerente, activo
+            "SELECT nombre, es_gerente, activo
              FROM usuarios WHERE id = ?1",
             rusqlite::params![usuario_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((nombre, pin_hash, es_gerente, activo)) = fila else {
+    let Some((nombre, es_gerente, activo)) = fila else {
         return Err("El usuario no existe".to_string());
     };
     if activo != 1 {
@@ -102,27 +69,12 @@ pub(crate) fn autenticar_dueno(
     if es_gerente != 1 {
         return Err("Solo el dueño (usuario gerente) puede entrar a Vuelve y gana".to_string());
     }
-    let almacenado = match pin_hash {
-        Some(h) if !h.trim().is_empty() => h,
-        _ => {
-            return Err(
-                "El dueño no tiene PIN configurado. Crea un PIN antes de entrar a Vuelve y gana"
-                    .to_string(),
-            )
-        }
-    };
-    // El PIN se guarda recortado (ver `validar_pin` en `commands/access.rs`);
-    // al verificarlo se recorta igual para aceptar espacios alrededor.
-    let pin = pin.trim();
-    if !verificar_pin(conn, usuario_id, pin, &almacenado)? {
-        return Err("PIN incorrecto".to_string());
-    }
     Ok(DuenoSesion { usuario_id, nombre })
 }
 
 /// Comprueba una sesión de dueño contra la base y devuelve el nombre actual.
-/// Rechaza si no hay sesión, el usuario ya no existe, fue desactivado, perdió
-/// `es_gerente` o se quedó sin PIN.
+/// Rechaza si no hay sesión, el usuario ya no existe, fue desactivado o perdió
+/// `es_gerente`.
 pub(crate) fn requerir_dueno(
     conn: &Connection,
     sesion: Option<&DuenoSesion>,
@@ -130,26 +82,21 @@ pub(crate) fn requerir_dueno(
     let Some(sesion) = sesion else {
         return Err("Se requiere la sesión del dueño para esta operación".to_string());
     };
-    let fila: Option<(String, Option<String>, i64, i64)> = conn
+    let fila: Option<(String, i64, i64)> = conn
         .query_row(
-            "SELECT nombre, pin_hash, es_gerente, activo
+            "SELECT nombre, es_gerente, activo
              FROM usuarios WHERE id = ?1",
             rusqlite::params![sesion.usuario_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((nombre, pin_hash, es_gerente, activo)) = fila else {
+    let Some((nombre, es_gerente, activo)) = fila else {
         return Err("La sesión del dueño no es válida: el usuario no existe".to_string());
     };
     if activo != 1 || es_gerente != 1 {
         return Err(
             "La sesión del dueño no es válida: el usuario ya no es un gerente activo".to_string(),
-        );
-    }
-    if !matches!(pin_hash, Some(ref h) if !h.trim().is_empty()) {
-        return Err(
-            "La sesión del dueño no es válida: el usuario ya no tiene PIN configurado".to_string(),
         );
     }
     Ok(DuenoSesion {
@@ -181,8 +128,9 @@ pub(crate) mod pruebas {
         let _ = fs::remove_dir_all(dir);
     }
 
-    /// Inserta un usuario de prueba. Usa un costo bcrypt bajo para no hacer
-    /// lentos los tests; la verificación funciona igual.
+    /// Inserta un usuario de prueba. El PIN es opcional y ya no se valida en
+    /// el módulo; se conserva el parámetro para reutilizar el helper. Usa un
+    /// costo bcrypt bajo para no hacer lentos los tests.
     pub(crate) fn insertar_usuario(
         conn: &Connection,
         nombre: &str,
@@ -213,7 +161,7 @@ pub(crate) mod pruebas {
 
     pub(crate) fn crear_gerente_con_sesion(conn: &Connection, nombre: &str) -> DuenoSesion {
         let id = insertar_usuario(conn, nombre, Some("1234"), true, true);
-        autenticar_dueno(conn, id, "1234").unwrap()
+        autenticar_dueno(conn, id).unwrap()
     }
 }
 
@@ -223,17 +171,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_correcto_crea_sesion() {
+    fn login_correcto_gerente_activo_con_y_sin_pin() {
         let (db, dir) = db_temporal("sesion_login");
         {
             let conn = db.conn.lock().unwrap();
-            let id = insertar_usuario(&conn, "Doña Ana", Some("1234"), true, true);
-            let sesion = autenticar_dueno(&conn, id, "1234").unwrap();
+            let con_pin = insertar_usuario(&conn, "Doña Ana", Some("1234"), true, true);
+            let sesion = autenticar_dueno(&conn, con_pin).unwrap();
             assert_eq!(
                 sesion,
                 DuenoSesion {
-                    usuario_id: id,
+                    usuario_id: con_pin,
                     nombre: "Doña Ana".to_string(),
+                }
+            );
+
+            let sin_pin = insertar_usuario(&conn, "Doña Sin Pin", None, true, true);
+            let sesion = autenticar_dueno(&conn, sin_pin).unwrap();
+            assert_eq!(
+                sesion,
+                DuenoSesion {
+                    usuario_id: sin_pin,
+                    nombre: "Doña Sin Pin".to_string(),
                 }
             );
         }
@@ -242,89 +200,21 @@ mod tests {
     }
 
     #[test]
-    fn login_acepta_pin_con_espacios_alrededor() {
-        let (db, dir) = db_temporal("sesion_pin_espacios");
-        {
-            let conn = db.conn.lock().unwrap();
-            let id = insertar_usuario(&conn, "Doña PIN", Some("1234"), true, true);
-            let sesion = autenticar_dueno(&conn, id, "  1234  ").unwrap();
-            assert_eq!(sesion.usuario_id, id);
-            assert_eq!(sesion.nombre, "Doña PIN");
-            // Un PIN distinto sigue rechazándose aunque tenga espacios.
-            assert!(autenticar_dueno(&conn, id, " 0000 ").is_err());
-        }
-        drop(db);
-        limpiar(&dir);
-    }
-
-    #[test]
-    fn login_migra_hash_legacy_sha256_a_bcrypt() {
-        let (db, dir) = db_temporal("sesion_legacy");
-        {
-            let conn = db.conn.lock().unwrap();
-            use sha2::{Digest, Sha256};
-            let id = insertar_usuario(&conn, "Dueño Legacy", None, true, true);
-            let mut hasher = Sha256::new();
-            hasher.update(b"9876");
-            let legacy = format!("{:x}", hasher.finalize());
-            conn.execute(
-                "UPDATE usuarios SET pin_hash = ?1 WHERE id = ?2",
-                rusqlite::params![legacy, id],
-            )
-            .unwrap();
-
-            assert!(autenticar_dueno(&conn, id, "0000").is_err());
-            let sesion = autenticar_dueno(&conn, id, "9876").unwrap();
-            assert_eq!(sesion.usuario_id, id);
-            assert_eq!(sesion.nombre, "Dueño Legacy");
-
-            let guardado: String = conn
-                .query_row(
-                    "SELECT pin_hash FROM usuarios WHERE id = ?1",
-                    rusqlite::params![id],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert!(guardado.starts_with("$2"), "PIN legacy debe migrar a bcrypt");
-            // Vuelve a autenticar con el hash ya migrado.
-            assert!(autenticar_dueno(&conn, id, "9876").is_ok());
-        }
-        drop(db);
-        limpiar(&dir);
-    }
-
-    #[test]
-    fn login_rechaza_no_gerente_inactivo_sin_pin_y_pin_incorrecto() {
+    fn login_rechaza_no_gerente_inactivo_e_inexistente() {
         let (db, dir) = db_temporal("sesion_rechazos");
         {
             let conn = db.conn.lock().unwrap();
 
             let cajero = insertar_usuario(&conn, "Cajero", Some("1234"), false, true);
-            assert!(autenticar_dueno(&conn, cajero, "1234").is_err());
+            let error = autenticar_dueno(&conn, cajero).unwrap_err();
+            assert!(error.contains("Solo el dueño"), "error: {error}");
 
             let inactivo = insertar_usuario(&conn, "Gerente Inactivo", Some("1234"), true, false);
-            assert!(autenticar_dueno(&conn, inactivo, "1234").is_err());
+            let error = autenticar_dueno(&conn, inactivo).unwrap_err();
+            assert!(error.contains("desactivado"), "error: {error}");
 
-            let sin_pin = insertar_usuario(&conn, "Gerente Sin Pin", None, true, true);
-            let error = autenticar_dueno(&conn, sin_pin, "1234").unwrap_err();
-            assert!(
-                error.contains("PIN configurado"),
-                "debe pedir crear un PIN: {error}"
-            );
-
-            let pin_vacio = insertar_usuario(&conn, "Gerente Pin Vacio", None, true, true);
-            conn.execute(
-                "UPDATE usuarios SET pin_hash = '' WHERE id = ?1",
-                rusqlite::params![pin_vacio],
-            )
-            .unwrap();
-            assert!(autenticar_dueno(&conn, pin_vacio, "1234").is_err());
-
-            let dueno = crear_gerente_con_sesion(&conn, "Dueño");
-            let error = autenticar_dueno(&conn, dueno.usuario_id, "0000").unwrap_err();
-            assert_eq!(error, "PIN incorrecto");
-
-            assert!(autenticar_dueno(&conn, 99999, "1234").is_err());
+            let error = autenticar_dueno(&conn, 99999).unwrap_err();
+            assert!(error.contains("no existe"), "error: {error}");
         }
         drop(db);
         limpiar(&dir);
@@ -360,13 +250,20 @@ mod tests {
             };
             assert!(requerir_dueno(&conn, Some(&sesion_cajero)).is_err());
 
-            // Sesión fabricada de un gerente sin PIN.
+            // Un gerente activo sin PIN es aceptado.
             let sin_pin = insertar_usuario(&conn, "Gerente Sin Pin", None, true, true);
             let sesion_sin_pin = DuenoSesion {
                 usuario_id: sin_pin,
                 nombre: "Gerente Sin Pin".to_string(),
             };
-            assert!(requerir_dueno(&conn, Some(&sesion_sin_pin)).is_err());
+            let renovada = requerir_dueno(&conn, Some(&sesion_sin_pin)).unwrap();
+            assert_eq!(
+                renovada,
+                DuenoSesion {
+                    usuario_id: sin_pin,
+                    nombre: "Gerente Sin Pin".to_string(),
+                }
+            );
 
             // Desactivado después de iniciar sesión.
             conn.execute(
@@ -384,13 +281,16 @@ mod tests {
             .unwrap();
             assert!(requerir_dueno(&conn, Some(&dueno)).is_err());
 
-            // Recupera gerente pero se queda sin PIN.
+            // Recupera gerente sin PIN: sigue siendo válido.
             conn.execute(
                 "UPDATE usuarios SET es_gerente = 1, pin_hash = NULL WHERE id = ?1",
                 rusqlite::params![dueno.usuario_id],
             )
             .unwrap();
-            assert!(requerir_dueno(&conn, Some(&dueno)).is_err());
+            assert_eq!(
+                requerir_dueno(&conn, Some(&dueno)).unwrap().usuario_id,
+                dueno.usuario_id
+            );
         }
         drop(db);
         limpiar(&dir);

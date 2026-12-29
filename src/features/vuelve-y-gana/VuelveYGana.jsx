@@ -5,14 +5,12 @@ import {
   Clock,
   Gift,
   LayoutDashboard,
-  LogOut,
   RefreshCw,
   Settings,
   Users,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { useLang } from "../../i18n";
-import { useToast } from "../../hooks/useToast";
 import {
   Button,
   EmptyState,
@@ -20,7 +18,6 @@ import {
   SectionCard,
 } from "../../components/ui";
 import { useVygConfig } from "./VygConfigContext";
-import VygPinGate from "./components/VygPinGate";
 import VygClientesTab from "./components/VygClientesTab";
 import VygPorVencerTab from "./components/VygPorVencerTab";
 import VygPanelDueno from "./components/VygPanelDueno";
@@ -36,7 +33,6 @@ function VygSpinner() {
 
 export default function VuelveYGana() {
   const { t } = useLang();
-  const { info } = useToast();
   const { usuario, esGerente, autenticado } = useAuth();
   const { config, moduloActivo, cargando: cargandoConfig, recargarConfig } = useVygConfig();
 
@@ -44,7 +40,6 @@ export default function VuelveYGana() {
   const [verificandoSesion, setVerificandoSesion] = useState(
     () => Boolean(esGerente && autenticado)
   );
-  const [cerrandoSesion, setCerrandoSesion] = useState(false);
   const [tabActiva, setTabActiva] = useState("clientes");
 
   const [clientes, setClientes] = useState([]);
@@ -55,8 +50,8 @@ export default function VuelveYGana() {
   const [cargandoPorVencer, setCargandoPorVencer] = useState(false);
   const [errorPorVencer, setErrorPorVencer] = useState("");
 
-  // Los gerentes reutilizan la sesión del dueño si ya es la suya; si no,
-  // se muestra la pantalla de PIN. Los no gerentes nunca piden PIN.
+  // Los gerentes inician sesión de dueño automáticamente al entrar; los no
+  // gerentes nunca tienen sesión de dueño.
   useEffect(() => {
     if (!esGerente || !autenticado || !usuario?.id) {
       setSesionDueno(null);
@@ -67,17 +62,11 @@ export default function VuelveYGana() {
     setVerificandoSesion(true);
     (async () => {
       try {
-        const ses = await invoke("vyg_estado_sesion_dueno", {});
+        const ses = await invoke("vyg_iniciar_sesion_dueno", {
+          usuarioId: usuario.id,
+        });
         if (!vivo) return;
-        if (ses && Number(ses.usuario_id) === Number(usuario.id)) {
-          setSesionDueno(ses);
-        } else {
-          if (ses) {
-            await invoke("vyg_cerrar_sesion_dueno", {}).catch(() => {});
-            if (!vivo) return;
-          }
-          setSesionDueno(null);
-        }
+        setSesionDueno(ses || null);
       } catch (_) {
         if (vivo) setSesionDueno(null);
       } finally {
@@ -88,21 +77,6 @@ export default function VuelveYGana() {
       vivo = false;
     };
   }, [esGerente, autenticado, usuario?.id]);
-
-  const cerrarSesionDueno = useCallback(async () => {
-    if (cerrandoSesion) return;
-    setCerrandoSesion(true);
-    try {
-      await invoke("vyg_cerrar_sesion_dueno", {});
-    } catch (_) {
-      // La UI vuelve igualmente al PIN; el backend revalida la sesión.
-    } finally {
-      setSesionDueno(null);
-      setTabActiva("clientes");
-      setCerrandoSesion(false);
-      info(t("Sesión de dueño cerrada"));
-    }
-  }, [cerrandoSesion, info, t]);
 
   const manejarSesionInvalida = useCallback(() => {
     setSesionDueno(null);
@@ -137,11 +111,10 @@ export default function VuelveYGana() {
 
   const recargarOperativos = useCallback(() => {
     cargarClientes();
-    cargarPorVencer();
-  }, [cargarClientes, cargarPorVencer]);
+    if (esGerente) cargarPorVencer();
+  }, [esGerente, cargarClientes, cargarPorVencer]);
 
-  const puedeOperar =
-    autenticado && moduloActivo && !verificandoSesion && (!esGerente || !!sesionDueno);
+  const puedeOperar = autenticado && moduloActivo && !verificandoSesion;
 
   useEffect(() => {
     if (!puedeOperar) {
@@ -152,21 +125,30 @@ export default function VuelveYGana() {
       return;
     }
     cargarClientes();
-    cargarPorVencer();
-  }, [puedeOperar, cargarClientes, cargarPorVencer]);
+    if (esGerente) {
+      cargarPorVencer();
+    } else {
+      setPorVencer([]);
+      setErrorPorVencer("");
+    }
+  }, [puedeOperar, esGerente, cargarClientes, cargarPorVencer]);
 
   useEffect(() => {
-    if ((!esGerente || !sesionDueno) && tabActiva === "panel") {
+    const tabValida =
+      tabActiva === "clientes" ||
+      (tabActiva === "porVencer" && esGerente) ||
+      (tabActiva === "panel" && esGerente && sesionDueno);
+    if (!tabValida) {
       setTabActiva("clientes");
     }
   }, [esGerente, sesionDueno, tabActiva]);
 
   const titulo = String(config?.nombre || "").trim() || t("Vuelve y gana");
 
-  const tabs = [
-    { key: "clientes", label: "Clientes", icon: Users },
-    { key: "porVencer", label: "Por vencer", icon: Clock },
-  ];
+  const tabs = [{ key: "clientes", label: "Clientes", icon: Users }];
+  if (esGerente) {
+    tabs.push({ key: "porVencer", label: "Por vencer", icon: Clock });
+  }
   if (esGerente && sesionDueno) {
     tabs.push({ key: "panel", label: "Panel del dueño", icon: LayoutDashboard });
   }
@@ -177,13 +159,6 @@ export default function VuelveYGana() {
     contenido = <VygSpinner />;
   } else if (cargandoConfig && !config) {
     contenido = <VygSpinner />;
-  } else if (esGerente && !sesionDueno) {
-    contenido = (
-      <VygPinGate
-        usuario={usuario}
-        onSesionIniciada={(sesion) => setSesionDueno(sesion)}
-      />
-    );
   } else if (!moduloActivo) {
     if (esGerente) {
       contenido = (
@@ -198,7 +173,7 @@ export default function VuelveYGana() {
             </div>
           </div>
           {config ? (
-            <VygConfigModulo config={config} />
+            <VygConfigModulo config={config} onSesionInvalida={manejarSesionInvalida} />
           ) : (
             <SectionCard title={t("Configuración del módulo")} icon={Settings}>
               <div className="text-center space-y-4 py-6">
@@ -277,7 +252,6 @@ export default function VuelveYGana() {
         {tabActiva === "panel" && esGerente && sesionDueno && (
           <VygPanelDueno
             sesionDueno={sesionDueno}
-            onCerrarSesion={cerrarSesionDueno}
             onPorVencerActualizado={setPorVencer}
             onSesionInvalida={manejarSesionInvalida}
           />
@@ -292,20 +266,6 @@ export default function VuelveYGana() {
         icon={Gift}
         title={titulo}
         subtitle={t("Puntos por compras, premios y avisos de vencimiento")}
-        actions={
-          esGerente && sesionDueno ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={LogOut}
-              onClick={cerrarSesionDueno}
-              isLoading={cerrandoSesion}
-              disabled={cerrandoSesion}
-            >
-              {t("Cerrar sesión de dueño")}
-            </Button>
-          ) : undefined
-        }
       />
       {contenido}
     </div>

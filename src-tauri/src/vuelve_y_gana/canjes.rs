@@ -301,6 +301,7 @@ pub(crate) fn canjear_premio(
 }
 
 
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MermaCanje {
     pub producto_id: i64,
     pub cantidad: f64,
@@ -308,6 +309,14 @@ pub(crate) struct MermaCanje {
     pub justificacion: String,
 }
 
+/// Canjea un premio y registra la merma asociada en la misma operación.
+///
+/// No abre transacción propia: el llamador debe envolverla en
+/// `Database::with_transaction` para que el canje, el descuento de stock, la
+/// merma y el movimiento sean atómicos. Valida la merma y el stock antes de
+/// cualquier escritura y captura el inicio del día (`stock_snapshots`) antes
+/// de mover stock de tienda. El costo de la merma se toma de
+/// `products.precio_unitario`, igual que `commands::waste::registrar_merma`.
 pub(crate) fn canjear_premio_con_merma(
     conn: &Connection,
     cliente_id: i64,
@@ -325,62 +334,109 @@ pub(crate) fn canjear_premio_con_merma(
         return Err("El origen debe ser 'general' o 'tienda'".to_string());
     }
     let cantidad = crate::util::r2(merma.cantidad);
-    if !(cantidad > 0.0) {
+    if !cantidad.is_finite() || cantidad <= 0.0 {
         return Err("La cantidad de merma debe ser mayor a 0".to_string());
     }
 
     let fecha = normalizar_fecha(fecha)?;
+
+    // Lecturas y validaciones previas a cualquier escritura.
+    let (nombre, precio_costo, um): (String, f64, String) = conn
+        .query_row(
+            "SELECT nombre, precio_unitario, unidad_medida
+             FROM products WHERE id = ?1 AND activo = 1",
+            rusqlite::params![merma.producto_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|_| "Producto no encontrado o inactivo".to_string())?;
+
+    if merma.tipo_origen == "general" {
+        let cant_gral: f64 = conn
+            .query_row(
+                "SELECT cantidad_general FROM products WHERE id = ?1",
+                rusqlite::params![merma.producto_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if cant_gral < cantidad {
+            return Err(format!(
+                "Stock insuficiente en inventario general de '{}': disponible {} {}",
+                nombre, cant_gral, um
+            ));
+        }
+    } else {
+        let cant_tienda: f64 = conn
+            .query_row(
+                "SELECT COALESCE(cantidad, 0) FROM store_inventory WHERE product_id = ?1",
+                rusqlite::params![merma.producto_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0.0);
+        if cant_tienda < cantidad {
+            return Err(format!(
+                "Stock insuficiente en tienda de '{}': disponible {} {}",
+                nombre, cant_tienda, um
+            ));
+        }
+    }
+
+    // Captura el stock de tienda al inicio del día antes de descontar. En el
+    // llamador normal todo va en la misma transacción, así que un fallo
+    // posterior revierte también este snapshot.
+    crate::commands::history::capturar_inicio_dia(conn)?;
+
     let resultado = canjear_premio(conn, cliente_id, premio_id, solicitud_id, usuario, &fecha)?;
 
     let now = fecha.clone();
 
-    let (nombre, precio_costo, um): (String, f64, String) = conn.query_row(
-        "SELECT nombre, precio_unitario, unidad_medida FROM products WHERE id=?1 AND activo=1",
-        rusqlite::params![merma.producto_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).map_err(|_| "Producto no encontrado o inactivo".to_string())?;
-
     if merma.tipo_origen == "general" {
-        let cant_gral: f64 = conn.query_row(
-            "SELECT cantidad_general FROM products WHERE id=?1",
-            rusqlite::params![merma.producto_id],
-            |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
-        if cant_gral < cantidad {
-            return Err(format!("Stock insuficiente en inventario general de '{}': disponible {} {}", nombre, cant_gral, um));
-        }
         conn.execute(
-            "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id=?3",
+            "UPDATE products SET cantidad_general = cantidad_general - ?1, updated_at = ?2 WHERE id = ?3",
             rusqlite::params![cantidad, now, merma.producto_id],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
     } else {
-        let cant_tienda: f64 = conn.query_row(
-            "SELECT COALESCE(cantidad, 0) FROM store_inventory WHERE product_id=?1",
-            rusqlite::params![merma.producto_id],
-            |row| row.get(0),
-        ).map_err(|e| e.to_string())?;
-        if cant_tienda < cantidad {
-            return Err(format!("Stock insuficiente en tienda de '{}': disponible {} {}", nombre, cant_tienda, um));
-        }
         conn.execute(
-            "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id=?3",
+            "UPDATE store_inventory SET cantidad = cantidad - ?1, updated_at = ?2 WHERE product_id = ?3",
             rusqlite::params![cantidad, now, merma.producto_id],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
     }
 
     conn.execute(
-        "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![merma.producto_id, cantidad, precio_costo, justificacion, merma.tipo_origen, 1, now],
-    ).map_err(|e| e.to_string())?;
+        "INSERT INTO waste (product_id, cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![
+            merma.producto_id,
+            cantidad,
+            precio_costo,
+            justificacion,
+            merma.tipo_origen,
+            1,
+            now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
     let waste_id = conn.last_insert_rowid();
 
     conn.execute(
-        "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at) VALUES ('waste', ?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO movements (tipo, descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at)
+         VALUES ('waste', ?1, ?2, ?3, ?4, ?5, ?6)",
         rusqlite::params![
-            format!("Merma: {} {} de '{}' con destino '{}' (costo: ${:.2})", cantidad, um, nombre, justificacion, precio_costo),
-            merma.producto_id, cantidad, um, waste_id, now
+            format!(
+                "Merma: {} {} de '{}' con destino '{}' (costo: ${:.2})",
+                cantidad, um, nombre, justificacion, precio_costo
+            ),
+            merma.producto_id,
+            cantidad,
+            um,
+            waste_id,
+            now
         ],
-    ).map_err(|e| e.to_string())?;
+    )
+    .map_err(|e| e.to_string())?;
 
     Ok(resultado)
 }
@@ -948,12 +1004,12 @@ mod tests {
             };
             assert!(activar_premio(&conn, Some(&sesion_cajero), premio_250, true).is_err());
 
-            let sin_pin = insertar_usuario(&conn, "Gerente Sin Pin", None, true, true);
-            let sesion_sin_pin = DuenoSesion {
-                usuario_id: sin_pin,
-                nombre: "Gerente Sin Pin".to_string(),
+            let inactivo = insertar_usuario(&conn, "Gerente Inactivo", Some("1234"), true, false);
+            let sesion_inactivo = DuenoSesion {
+                usuario_id: inactivo,
+                nombre: "Gerente Inactivo".to_string(),
             };
-            assert!(activar_premio(&conn, Some(&sesion_sin_pin), premio_250, true).is_err());
+            assert!(activar_premio(&conn, Some(&sesion_inactivo), premio_250, true).is_err());
 
             // Ningún intento fallido cambió el estado.
             let premios = listar_premios(&conn).unwrap();
@@ -963,8 +1019,13 @@ mod tests {
             );
             assert!(!premios.iter().find(|p| p.puntos == 250).unwrap().activo);
 
-            let dueno = crear_gerente_con_sesion(&conn, "Dueño Premios");
-            let activado = activar_premio(&conn, Some(&dueno), premio_250, true).unwrap();
+            // Un gerente activo sin PIN es aceptado.
+            let sin_pin = insertar_usuario(&conn, "Gerente Sin Pin", None, true, true);
+            let sesion_sin_pin = DuenoSesion {
+                usuario_id: sin_pin,
+                nombre: "Gerente Sin Pin".to_string(),
+            };
+            let activado = activar_premio(&conn, Some(&sesion_sin_pin), premio_250, true).unwrap();
             assert_eq!(
                 activado,
                 Premio {
@@ -984,7 +1045,7 @@ mod tests {
                     .activo
             );
 
-            let desactivado = activar_premio(&conn, Some(&dueno), premio_250, false).unwrap();
+            let desactivado = activar_premio(&conn, Some(&sesion_sin_pin), premio_250, false).unwrap();
             assert!(!desactivado.activo);
             assert!(
                 !listar_premios(&conn)
@@ -1003,7 +1064,7 @@ mod tests {
             )
             .unwrap();
             let premio_mini = conn.last_insert_rowid();
-            let error = activar_premio(&conn, Some(&dueno), premio_mini, true).unwrap_err();
+            let error = activar_premio(&conn, Some(&sesion_sin_pin), premio_mini, true).unwrap_err();
             assert!(error.contains("100 puntos"), "error: {error}");
             assert!(
                 !listar_premios(&conn)
@@ -1022,7 +1083,7 @@ mod tests {
             assert_eq!(puntos, vec![50, 100, 250, 500]);
 
             // Premio inexistente.
-            let error = activar_premio(&conn, Some(&dueno), 999999, true).unwrap_err();
+            let error = activar_premio(&conn, Some(&sesion_sin_pin), 999999, true).unwrap_err();
             assert!(error.contains("no encontrado"), "error: {error}");
 
             // El premio 100 arranca activo y se puede desactivar.
@@ -1237,6 +1298,549 @@ mod tests {
             };
             assert_eq!(saldos, vec![200, 100, 0]);
         }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    fn crear_producto_general(
+        conn: &Connection,
+        nombre: &str,
+        precio_unitario: f64,
+        cantidad_general: f64,
+        activo: bool,
+    ) -> i64 {
+        conn.execute(
+            "INSERT INTO products
+                (nombre, precio_unitario, cantidad_general, unidad_medida, activo, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 'Unidades', ?4, '2026-01-01 09:00:00', '2026-01-01 09:00:00')",
+            rusqlite::params![
+                nombre,
+                precio_unitario,
+                cantidad_general,
+                if activo { 1_i64 } else { 0_i64 }
+            ],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    fn crear_producto_tienda(
+        conn: &Connection,
+        nombre: &str,
+        precio_unitario: f64,
+        cantidad_tienda: f64,
+        activo: bool,
+    ) -> i64 {
+        let id = crear_producto_general(conn, nombre, precio_unitario, 0.0, activo);
+        conn.execute(
+            "INSERT INTO store_inventory
+                (product_id, cantidad, stock_minimo, precio_venta, unidad_medida, updated_at)
+             VALUES (?1, ?2, 0, ?3, 'Unidades', '2026-01-01 09:00:00')",
+            rusqlite::params![id, cantidad_tienda, precio_unitario],
+        )
+        .unwrap();
+        id
+    }
+
+    fn merma_canje(
+        producto_id: i64,
+        cantidad: f64,
+        tipo_origen: &str,
+        justificacion: &str,
+    ) -> MermaCanje {
+        MermaCanje {
+            producto_id,
+            cantidad,
+            tipo_origen: tipo_origen.to_string(),
+            justificacion: justificacion.to_string(),
+        }
+    }
+
+    fn contar_waste(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM waste", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn contar_movimientos_legacy(conn: &Connection, tipo: &str) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM movements WHERE tipo = ?1",
+            rusqlite::params![tipo],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn canje_con_merma_general_descuenta_stock_y_registra_todo() {
+        let (db, dir) = db_temporal("canje_merma_general");
+        let (cliente_id, premio_id, producto_id) = {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let premio_id = premio_id_por_puntos(&conn, 100);
+            let cliente_id = cliente_con_puntos(&conn, "555-4001", 250, 1);
+            let producto_id = crear_producto_general(&conn, "Harina", 12.5, 10.0, true);
+            (cliente_id, premio_id, producto_id)
+        };
+        let merma = merma_canje(producto_id, 2.5, "general", "  Se dañó bolsa  ");
+        let resultado = db
+            .with_transaction(|conn| {
+                canjear_premio_con_merma(
+                    conn,
+                    cliente_id,
+                    premio_id,
+                    "sol-merma-general",
+                    "cajero",
+                    "2026-01-05 10:00:00",
+                    &merma,
+                )
+            })
+            .unwrap();
+        assert_eq!(resultado.cliente_id, cliente_id);
+        assert_eq!(resultado.premio_id, premio_id);
+        assert_eq!(resultado.puntos_canjeados, 100);
+        assert_eq!(resultado.saldo_final, 150);
+        assert_eq!(resultado.vencen_en.as_deref(), Some("2026-01-16 23:59:59"));
+        assert_eq!(resultado.solicitud_id, "sol-merma-general");
+
+        let conn = db.conn.lock().unwrap();
+        let (cant_general, updated_at): (f64, String) = conn
+            .query_row(
+                "SELECT cantidad_general, updated_at FROM products WHERE id = ?1",
+                rusqlite::params![producto_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cant_general, 7.5);
+        assert_eq!(updated_at, "2026-01-05 10:00:00");
+
+        let (waste_id, w_producto, w_cantidad, w_costo, w_destino, w_origen, w_incluir, w_fecha): (
+            i64,
+            i64,
+            f64,
+            f64,
+            String,
+            String,
+            i64,
+            String,
+        ) = conn
+            .query_row(
+                "SELECT id, product_id, cantidad, precio_costo, destino, tipo_origen,
+                        incluir_en_calculo, created_at
+                 FROM waste",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(w_producto, producto_id);
+        assert_eq!(w_cantidad, 2.5);
+        assert_eq!(w_costo, 12.5);
+        assert_eq!(w_destino, "Se dañó bolsa");
+        assert_eq!(w_origen, "general");
+        assert_eq!(w_incluir, 1);
+        assert_eq!(w_fecha, "2026-01-05 10:00:00");
+
+        let mov: (String, i64, f64, String, i64, String) = conn
+            .query_row(
+                "SELECT descripcion, product_id, cantidad, unidad_medida, referencia_id, created_at
+                 FROM movements WHERE tipo = 'waste'",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(mov.0, "Merma: 2.5 Unidades de 'Harina' con destino 'Se dañó bolsa' (costo: $12.50)");
+        assert_eq!(mov.1, producto_id);
+        assert_eq!(mov.2, 2.5);
+        assert_eq!(mov.3, "Unidades");
+        assert_eq!(mov.4, waste_id);
+        assert_eq!(mov.5, "2026-01-05 10:00:00");
+        assert_eq!(contar_movimientos_legacy(&conn, "waste"), 1);
+
+        let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+        assert_eq!(cli.saldo_puntos, 150);
+        assert_eq!(cli.vencen_en.as_deref(), Some("2026-01-16 23:59:59"));
+        assert_eq!(contar_canje(&conn, cliente_id), 1);
+        assert_eq!(contar_solicitudes(&conn), 1);
+        let (sol_cliente, sol_movimiento, sol_fecha): (i64, i64, String) = conn
+            .query_row(
+                "SELECT cliente_id, movimiento_id, created_at
+                 FROM vyg_canje_solicitudes WHERE solicitud_id = ?1",
+                rusqlite::params!["sol-merma-general"],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(sol_cliente, cliente_id);
+        assert_eq!(sol_movimiento, resultado.movimiento_id);
+        assert_eq!(sol_fecha, "2026-01-05 10:00:00");
+
+        drop(conn);
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn canje_con_merma_tienda_captura_snapshot_antes_de_descontar() {
+        let (db, dir) = db_temporal("canje_merma_tienda");
+        let hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let (cliente_id, premio_id, producto_id) = {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let premio_id = premio_id_por_puntos(&conn, 100);
+            let cliente_id = cliente_con_puntos(&conn, "555-4011", 150, 1);
+            let producto_id = crear_producto_tienda(&conn, "Aceite", 25.0, 8.0, true);
+            (cliente_id, premio_id, producto_id)
+        };
+        let merma = merma_canje(producto_id, 3.0, "tienda", "  Derrame  ");
+        let resultado = db
+            .with_transaction(|conn| {
+                canjear_premio_con_merma(
+                    conn,
+                    cliente_id,
+                    premio_id,
+                    "sol-merma-tienda",
+                    "cajero",
+                    "2026-01-05 11:00:00",
+                    &merma,
+                )
+            })
+            .unwrap();
+        assert_eq!(resultado.saldo_final, 50);
+
+        let conn = db.conn.lock().unwrap();
+        let cant_tienda: f64 = conn
+            .query_row(
+                "SELECT cantidad FROM store_inventory WHERE product_id = ?1",
+                rusqlite::params![producto_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cant_tienda, 5.0);
+        let cant_general: f64 = conn
+            .query_row(
+                "SELECT cantidad_general FROM products WHERE id = ?1",
+                rusqlite::params![producto_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cant_general, 0.0);
+        let snapshot: f64 = conn
+            .query_row(
+                "SELECT cantidad FROM stock_snapshots WHERE fecha = ?1 AND product_id = ?2",
+                rusqlite::params![hoy, producto_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            snapshot, 8.0,
+            "el snapshot debe guardar el stock de tienda previo al descuento"
+        );
+
+        let (w_cantidad, w_costo, w_destino, w_origen, w_incluir): (f64, f64, String, String, i64) =
+            conn.query_row(
+                "SELECT cantidad, precio_costo, destino, tipo_origen, incluir_en_calculo
+                 FROM waste WHERE product_id = ?1",
+                rusqlite::params![producto_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(w_cantidad, 3.0);
+        assert_eq!(w_costo, 25.0);
+        assert_eq!(w_destino, "Derrame");
+        assert_eq!(w_origen, "tienda");
+        assert_eq!(w_incluir, 1);
+        assert_eq!(contar_movimientos_legacy(&conn, "waste"), 1);
+
+        let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+        assert_eq!(cli.saldo_puntos, 50);
+        assert_eq!(contar_canje(&conn, cliente_id), 1);
+        assert_eq!(contar_solicitudes(&conn), 1);
+
+        drop(conn);
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn canje_con_merma_rechazos_no_dejan_efectos() {
+        let (db, dir) = db_temporal("canje_merma_rechazos");
+        let conn = db.conn.lock().unwrap();
+        activar_modulo(&conn);
+        let premio_id = premio_id_por_puntos(&conn, 100);
+        let cliente_id = cliente_con_puntos(&conn, "555-4101", 100, 1);
+        let prod_general = crear_producto_general(&conn, "Harina", 10.0, 5.0, true);
+        let prod_tienda = crear_producto_tienda(&conn, "Aceite", 20.0, 5.0, true);
+        let prod_inactivo = crear_producto_general(&conn, "Inactivo", 10.0, 100.0, false);
+        let prod_sin_tienda = crear_producto_general(&conn, "SinTienda", 10.0, 0.0, true);
+
+        let fecha = "2026-01-05 10:00:00";
+        let casos = [
+            (
+                merma_canje(999_999, 1.0, "general", "Motivo"),
+                "Producto no encontrado o inactivo",
+            ),
+            (
+                merma_canje(prod_inactivo, 1.0, "general", "Motivo"),
+                "Producto no encontrado o inactivo",
+            ),
+            (
+                merma_canje(prod_general, 6.0, "general", "Motivo"),
+                "Stock insuficiente en inventario general de 'Harina': disponible 5 Unidades",
+            ),
+            (
+                merma_canje(prod_tienda, 6.0, "tienda", "Motivo"),
+                "Stock insuficiente en tienda de 'Aceite': disponible 5 Unidades",
+            ),
+            (
+                merma_canje(prod_sin_tienda, 1.0, "tienda", "Motivo"),
+                "Stock insuficiente en tienda de 'SinTienda': disponible 0 Unidades",
+            ),
+            (
+                merma_canje(prod_general, 1.0, "almacen", "Motivo"),
+                "El origen debe ser 'general' o 'tienda'",
+            ),
+            (
+                merma_canje(prod_general, 0.0, "general", "Motivo"),
+                "La cantidad de merma debe ser mayor a 0",
+            ),
+            (
+                merma_canje(prod_general, -1.5, "general", "Motivo"),
+                "La cantidad de merma debe ser mayor a 0",
+            ),
+            (
+                merma_canje(prod_general, f64::NAN, "general", "Motivo"),
+                "La cantidad de merma debe ser mayor a 0",
+            ),
+            (
+                merma_canje(prod_general, 1.0, "general", ""),
+                "La justificación de la merma es obligatoria",
+            ),
+            (
+                merma_canje(prod_general, 1.0, "general", "   "),
+                "La justificación de la merma es obligatoria",
+            ),
+        ];
+        for (i, (merma, esperado)) in casos.iter().enumerate() {
+            let error = canjear_premio_con_merma(
+                &conn,
+                cliente_id,
+                premio_id,
+                &format!("sol-rechazo-{}", i),
+                "cajero",
+                fecha,
+                merma,
+            )
+            .unwrap_err();
+            assert_eq!(error, *esperado, "caso {}", i);
+        }
+
+        let error = canjear_premio_con_merma(
+            &conn,
+            cliente_id,
+            premio_id,
+            "sol-fecha-mala",
+            "cajero",
+            "2026-01-05",
+            &merma_canje(prod_general, 1.0, "general", "Motivo"),
+        )
+        .unwrap_err();
+        assert_eq!(error, "Fecha inválida (use YYYY-MM-DD HH:MM:SS)");
+
+        let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+        assert_eq!(cli.saldo_puntos, 100);
+        assert_eq!(cli.vencen_en.as_deref(), Some("2026-01-16 23:59:59"));
+        assert_eq!(contar_canje(&conn, cliente_id), 0);
+        assert_eq!(contar_solicitudes(&conn), 0);
+        assert_eq!(contar_waste(&conn), 0);
+        assert_eq!(contar_movimientos_legacy(&conn, "waste"), 0);
+        let total_vyg: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM vyg_movimientos WHERE cliente_id = ?1",
+                rusqlite::params![cliente_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(total_vyg, 1, "solo debe quedar la suma original");
+        let cant_general: f64 = conn
+            .query_row(
+                "SELECT cantidad_general FROM products WHERE id = ?1",
+                rusqlite::params![prod_general],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cant_general, 5.0);
+        let cant_inactivo: f64 = conn
+            .query_row(
+                "SELECT cantidad_general FROM products WHERE id = ?1",
+                rusqlite::params![prod_inactivo],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cant_inactivo, 100.0);
+        let cant_tienda: f64 = conn
+            .query_row(
+                "SELECT cantidad FROM store_inventory WHERE product_id = ?1",
+                rusqlite::params![prod_tienda],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cant_tienda, 5.0);
+        let snapshots: i64 = conn
+            .query_row("SELECT COUNT(*) FROM stock_snapshots", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(snapshots, 0);
+
+        drop(conn);
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn canje_con_merma_revierte_todo_si_falla_insertar_waste() {
+        let (db, dir) = db_temporal("canje_merma_rollback");
+        let hoy = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let (cliente_id, premio_id, producto_id) = {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let premio_id = premio_id_por_puntos(&conn, 100);
+            let cliente_id = cliente_con_puntos(&conn, "555-4201", 250, 1);
+            let producto_id = crear_producto_tienda(&conn, "Aceite", 20.0, 9.0, true);
+            conn.execute_batch(
+                "CREATE TRIGGER fallo_waste BEFORE INSERT ON waste
+                 BEGIN SELECT RAISE(ABORT, 'fallo'); END;",
+            )
+            .unwrap();
+            (cliente_id, premio_id, producto_id)
+        };
+        let merma = merma_canje(producto_id, 2.0, "tienda", "Derrame");
+        let error = db
+            .with_transaction(|conn| {
+                canjear_premio_con_merma(
+                    conn,
+                    cliente_id,
+                    premio_id,
+                    "sol-rollback-merma",
+                    "cajero",
+                    "2026-01-05 10:00:00",
+                    &merma,
+                )
+            })
+            .unwrap_err();
+        assert!(error.contains("fallo"), "error inesperado: {error}");
+
+        let conn = db.conn.lock().unwrap();
+        let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+        assert_eq!(cli.saldo_puntos, 250);
+        assert_eq!(cli.vencen_en.as_deref(), Some("2026-01-16 23:59:59"));
+        assert_eq!(contar_canje(&conn, cliente_id), 0);
+        assert_eq!(contar_solicitudes(&conn), 0);
+        assert_eq!(contar_waste(&conn), 0);
+        assert_eq!(contar_movimientos_legacy(&conn, "waste"), 0);
+        let cant_tienda: f64 = conn
+            .query_row(
+                "SELECT cantidad FROM store_inventory WHERE product_id = ?1",
+                rusqlite::params![producto_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cant_tienda, 9.0);
+        let snapshots: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stock_snapshots WHERE fecha = ?1 AND product_id = ?2",
+                rusqlite::params![hoy, producto_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(snapshots, 0, "el snapshot capturado también se revierte");
+        let total_vyg: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM vyg_movimientos WHERE cliente_id = ?1",
+                rusqlite::params![cliente_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(total_vyg, 1);
+
+        drop(conn);
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn canje_con_merma_con_solicitud_repetida_no_aplica_merma_adicional() {
+        let (db, dir) = db_temporal("canje_merma_doble");
+        let (cliente_id, premio_id, producto_id) = {
+            let conn = db.conn.lock().unwrap();
+            activar_modulo(&conn);
+            let premio_id = premio_id_por_puntos(&conn, 100);
+            let cliente_id = cliente_con_puntos(&conn, "555-4301", 250, 1);
+            let producto_id = crear_producto_general(&conn, "Harina", 10.0, 10.0, true);
+            (cliente_id, premio_id, producto_id)
+        };
+        let merma = merma_canje(producto_id, 2.0, "general", "Motivo");
+        let primera = db
+            .with_transaction(|conn| {
+                canjear_premio_con_merma(
+                    conn,
+                    cliente_id,
+                    premio_id,
+                    "sol-merma-unica",
+                    "cajero",
+                    "2026-01-05 10:00:00",
+                    &merma,
+                )
+            })
+            .unwrap();
+        assert_eq!(primera.saldo_final, 150);
+
+        let segunda = db.with_transaction(|conn| {
+            canjear_premio_con_merma(
+                conn,
+                cliente_id,
+                premio_id,
+                "sol-merma-unica",
+                "cajero",
+                "2026-01-05 10:05:00",
+                &merma,
+            )
+        });
+        let error = segunda.unwrap_err();
+        assert!(error.contains("ya fue procesada"), "error inesperado: {error}");
+
+        let conn = db.conn.lock().unwrap();
+        let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+        assert_eq!(cli.saldo_puntos, 150);
+        assert_eq!(contar_canje(&conn, cliente_id), 1);
+        assert_eq!(contar_solicitudes(&conn), 1);
+        assert_eq!(contar_waste(&conn), 1);
+        let cant_general: f64 = conn
+            .query_row(
+                "SELECT cantidad_general FROM products WHERE id = ?1",
+                rusqlite::params![producto_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cant_general, 8.0);
+
+        drop(conn);
         drop(db);
         limpiar(&dir);
     }

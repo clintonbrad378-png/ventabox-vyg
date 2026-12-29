@@ -6,9 +6,9 @@
 //! `Database::with_transaction`; la sesión del dueño se lee del estado Tauri
 //! `SesionDuenoVyg` ANTES de abrir la transacción y se pasa como
 //! `Option<&DuenoSesion>` a las funciones de datos. Los comandos del dueño
-//! validan la sesión contra la base con `requerir_dueno` (usuario activo,
-//! gerente y con PIN); nunca confían en un nombre de usuario enviado por el
-//! frontend.
+//! validan la sesión contra la base con `requerir_dueno` (usuario activo y
+//! gerente; no se pide PIN); nunca confían en un nombre de usuario enviado por
+//! el frontend.
 
 use rusqlite::Connection;
 use tauri::State;
@@ -41,18 +41,18 @@ fn verificar_producto_existente(conn: &Connection, producto_id: i64) -> Result<(
     Ok(())
 }
 
-/// Inicia la sesión del dueño verificando el PIN en Rust y la guarda en el
-/// estado Tauri. No valida licencia (es el acceso a la sección).
+/// Inicia la sesión del dueño validando en Rust que el usuario existe, está
+/// activo y es gerente, y la guarda en el estado Tauri. No pide PIN ni valida
+/// licencia (es el acceso a la sección).
 #[tauri::command]
 pub fn vyg_iniciar_sesion_dueno(
     db: State<Database>,
     sesion: State<SesionDuenoVyg>,
     usuario_id: i64,
-    pin: String,
 ) -> Result<DuenoSesion, String> {
     let dueno = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        autenticar_dueno(&conn, usuario_id, &pin)?
+        autenticar_dueno(&conn, usuario_id)?
     };
     sesion.guardar(dueno.clone())?;
     Ok(dueno)
@@ -65,9 +65,9 @@ pub fn vyg_cerrar_sesion_dueno(sesion: State<SesionDuenoVyg>) -> Result<(), Stri
 }
 
 /// Revalida contra la base la sesión guardada en `SesionDuenoVyg`; si ya no
-/// es válida (usuario desactivado, eliminado, sin gerencia o sin PIN) limpia
-/// la sesión y devuelve `None`. Extraído del comando para poder probarlo sin
-/// construir un `AppHandle` de Tauri.
+/// es válida (usuario desactivado, eliminado o sin gerencia) limpia la sesión
+/// y devuelve `None`. Extraído del comando para poder probarlo sin construir
+/// un `AppHandle` de Tauri.
 fn estado_sesion_dueno(
     db: &Database,
     sesion: &SesionDuenoVyg,
@@ -89,8 +89,7 @@ fn estado_sesion_dueno(
 }
 
 /// Devuelve la sesión activa revalidada contra la base; si ya no es válida
-/// (usuario desactivado, sin gerencia o sin PIN) limpia la sesión y devuelve
-/// `None`.
+/// (usuario desactivado o sin gerencia) limpia la sesión y devuelve `None`.
 #[tauri::command]
 pub fn vyg_estado_sesion_dueno(
     db: State<Database>,
@@ -285,7 +284,35 @@ fn ejecutar_canje(
     }
 }
 
+/// Construye la merma opcional del canje. Los cuatro datos deben venir
+/// completos o todos ausentes: la UI exige la merma completa, pero el
+/// contrato Tauri conserva los parámetros opcionales según el plan aprobado.
+/// Una combinación parcial se rechaza en lugar de ignorarse en silencio.
+fn construir_merma(
+    producto_id: Option<i64>,
+    cantidad: Option<f64>,
+    tipo_origen: Option<String>,
+    justificacion: Option<String>,
+) -> Result<Option<canjes::MermaCanje>, String> {
+    match (producto_id, cantidad, tipo_origen, justificacion) {
+        (None, None, None, None) => Ok(None),
+        (Some(producto_id), Some(cantidad), Some(tipo_origen), Some(justificacion)) => {
+            Ok(Some(canjes::MermaCanje {
+                producto_id,
+                cantidad,
+                tipo_origen,
+                justificacion,
+            }))
+        }
+        _ => Err(
+            "Datos de merma incompletos: envía producto, cantidad, origen y justificación, o ninguno"
+                .to_string(),
+        ),
+    }
+}
+
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn vyg_canjear(
     db: State<Database>,
     cliente_id: i64,
@@ -299,17 +326,12 @@ pub fn vyg_canjear(
 ) -> Result<ResultadoCanje, String> {
     db.licencia.validar()?;
     let fecha = ahora();
-    let merma = match (merma_producto_id, merma_cantidad, merma_tipo_origen, merma_justificacion) {
-        (Some(pid), Some(cant), Some(origen), Some(just)) => {
-            Some(canjes::MermaCanje {
-                producto_id: pid,
-                cantidad: cant,
-                tipo_origen: origen,
-                justificacion: just,
-            })
-        }
-        _ => None,
-    };
+    let merma = construir_merma(
+        merma_producto_id,
+        merma_cantidad,
+        merma_tipo_origen,
+        merma_justificacion,
+    )?;
     ejecutar_canje(&db, cliente_id, premio_id, &solicitud_id, &usuario, &fecha, merma.as_ref())
 }
 
@@ -370,6 +392,7 @@ pub fn vyg_listar_avisos_pendientes(
     db: State<Database>,
     sesion: State<SesionDuenoVyg>,
 ) -> Result<Vec<AvisoRevision>, String> {
+    db.licencia.validar()?;
     let dueno = sesion.leer()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
     let _dueno = requerir_dueno(&conn, dueno.as_ref())?;
@@ -1066,5 +1089,47 @@ mod tests {
         drop(conn);
         drop(db);
         limpiar(&dir);
+    }
+
+    #[test]
+    fn construir_merma_sin_datos_devuelve_none() {
+        assert_eq!(construir_merma(None, None, None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn construir_merma_completa_devuelve_alguno_con_campos_correctos() {
+        let merma = construir_merma(
+            Some(7),
+            Some(2.5),
+            Some("tienda".to_string()),
+            Some("  Derrame  ".to_string()),
+        )
+        .unwrap()
+        .expect("debe construir la merma");
+        assert_eq!(merma.producto_id, 7);
+        assert_eq!(merma.cantidad, 2.5);
+        assert_eq!(merma.tipo_origen, "tienda");
+        assert_eq!(merma.justificacion, "  Derrame  ");
+    }
+
+    #[test]
+    fn construir_merma_parcial_devuelve_error() {
+        let esperado = "Datos de merma incompletos: envía producto, cantidad, origen y justificación, o ninguno";
+        let casos = [
+            construir_merma(Some(1), None, None, None),
+            construir_merma(None, Some(1.0), None, None),
+            construir_merma(None, None, Some("general".to_string()), None),
+            construir_merma(None, None, None, Some("Motivo".to_string())),
+            construir_merma(
+                Some(1),
+                Some(1.0),
+                Some("general".to_string()),
+                None,
+            ),
+            construir_merma(None, Some(1.0), Some("tienda".to_string()), Some("Motivo".to_string())),
+        ];
+        for caso in casos {
+            assert_eq!(caso.unwrap_err(), esperado);
+        }
     }
 }

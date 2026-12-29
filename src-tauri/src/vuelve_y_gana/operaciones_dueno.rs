@@ -330,7 +330,7 @@ mod tests {
 
             let fecha = "2026-01-10 10:00:00";
 
-            // Sin sesión, cajero y gerente sin PIN fallan sin cambiar estado.
+            // Sin sesión, cajero y gerente inactivo fallan sin cambiar estado.
             assert!(resolver_aviso(&conn, None, aviso1, "Motivo", fecha).is_err());
 
             let cajero = insertar_usuario(&conn, "Cajero", Some("1234"), false, true);
@@ -340,12 +340,18 @@ mod tests {
             };
             assert!(resolver_aviso(&conn, Some(&sesion_cajero), aviso1, "Motivo", fecha).is_err());
 
+            let inactivo = insertar_usuario(&conn, "Gerente Inactivo", Some("1234"), true, false);
+            let sesion_inactivo = DuenoSesion {
+                usuario_id: inactivo,
+                nombre: "Gerente Inactivo".to_string(),
+            };
+            assert!(resolver_aviso(&conn, Some(&sesion_inactivo), aviso1, "Motivo", fecha).is_err());
+
             let sin_pin = insertar_usuario(&conn, "Gerente Sin Pin", None, true, true);
             let sesion_sin_pin = DuenoSesion {
                 usuario_id: sin_pin,
                 nombre: "Gerente Sin Pin".to_string(),
             };
-            assert!(resolver_aviso(&conn, Some(&sesion_sin_pin), aviso1, "Motivo", fecha).is_err());
 
             let intacto = obtener_aviso(&conn, aviso1).unwrap();
             assert_eq!(intacto.estado, "pendiente");
@@ -410,6 +416,14 @@ mod tests {
             assert!(
                 resolver_aviso(&conn, Some(&dueno_viejo), 999999, "Motivo", fecha).is_err()
             );
+
+            // Un gerente activo sin PIN es aceptado.
+            let resuelto_sin_pin =
+                resolver_aviso(&conn, Some(&sesion_sin_pin), aviso2, "Revisado", fecha).unwrap();
+            assert_eq!(resuelto_sin_pin.estado, "resuelto");
+            assert_eq!(resuelto_sin_pin.resuelto_por, "Gerente Sin Pin");
+            assert_eq!(resuelto_sin_pin.resolucion, "Revisado");
+            assert!(listar_avisos_pendientes(&conn).unwrap().is_empty());
         }
         drop(db);
         limpiar(&dir);
@@ -440,10 +454,6 @@ mod tests {
                 usuario_id: sin_pin,
                 nombre: "Gerente Sin Pin".to_string(),
             };
-            assert!(
-                corregir_puntos(&conn, Some(&sesion_sin_pin), cliente_id, 10, "Motivo", fecha)
-                    .is_err()
-            );
 
             let inactivo =
                 insertar_usuario(&conn, "Gerente Inactivo", Some("1234"), true, false);
@@ -567,6 +577,20 @@ mod tests {
             let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
             assert_eq!(cli.saldo_puntos, 5);
             assert_eq!(cli.vencen_en.as_deref(), Some("2026-02-16 23:59:59"));
+
+            // Un gerente activo sin PIN es aceptado.
+            let res_sin_pin = corregir_puntos(
+                &conn,
+                Some(&sesion_sin_pin),
+                cliente_id,
+                2,
+                "Ajuste sin PIN",
+                "2026-02-03 09:00:00",
+            )
+            .unwrap();
+            assert_eq!(res_sin_pin.usuario, "Gerente Sin Pin");
+            assert_eq!(res_sin_pin.ajuste, 2);
+            assert_eq!(res_sin_pin.saldo_final, 7);
         }
         drop(db);
         limpiar(&dir);
