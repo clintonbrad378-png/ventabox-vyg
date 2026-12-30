@@ -21,10 +21,11 @@ use serde::Serialize;
 
 use super::clientes::obtener_cliente;
 use super::config::modulo_activo;
+use super::permisos::requerir_miniseccion;
 use super::puntos::{
     fecha_posterior_a, normalizar_fecha, procesar_vencimiento_cliente, TIPO_CANJE,
 };
-use super::sesion::{requerir_dueno, DuenoSesion};
+use super::sesion::DuenoSesion;
 
 const PUNTOS_MINIMOS_CANJE: i64 = 100;
 
@@ -90,15 +91,16 @@ fn obtener_premio(conn: &Connection, premio_id: i64) -> Result<Premio, String> {
     .ok_or_else(|| "Premio no encontrado".to_string())
 }
 
-/// Activa o desactiva un premio (solo dueño). No se puede activar un premio
-/// con menos de 100 puntos porque el canje es desde 100 puntos.
+/// Activa o desactiva un premio (requiere sesión de Vuelve y gana con
+/// minisección `panel`). No se puede activar un premio con menos de 100 puntos
+/// porque el canje es desde 100 puntos.
 pub(crate) fn activar_premio(
     conn: &Connection,
     sesion: Option<&DuenoSesion>,
     premio_id: i64,
     activo: bool,
 ) -> Result<Premio, String> {
-    requerir_dueno(conn, sesion)?;
+    requerir_miniseccion(conn, sesion, "panel")?;
     let premio = obtener_premio(conn, premio_id)?;
     if activo && premio.puntos < PUNTOS_MINIMOS_CANJE {
         return Err(format!(
@@ -988,14 +990,15 @@ mod tests {
     }
 
     #[test]
-    fn activar_premio_exige_dueno_activa_desactiva_y_rechaza_menos_de_100() {
+    fn activar_premio_exige_sesion_y_miniseccion_panel() {
         let (db, dir) = db_temporal("activar_premio");
         {
             let conn = db.conn.lock().unwrap();
             let premio_100 = premio_id_por_puntos(&conn, 100);
             let premio_250 = premio_id_por_puntos(&conn, 250);
 
-            assert!(activar_premio(&conn, None, premio_250, true).is_err());
+            let error = activar_premio(&conn, None, premio_250, true).unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
 
             let cajero = insertar_usuario(&conn, "Cajero", Some("1234"), false, true);
             let sesion_cajero = DuenoSesion {
@@ -1055,6 +1058,34 @@ mod tests {
                     .unwrap()
                     .activo
             );
+
+            // No gerente con página: default clientes no basta para panel.
+            let dep = insertar_usuario(&conn, "Dependiente", Some("1234"), false, true);
+            crate::vuelve_y_gana::sesion::pruebas::otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            let sesion_dep = DuenoSesion {
+                usuario_id: dep,
+                nombre: "Dependiente".to_string(),
+            };
+            let error = activar_premio(&conn, Some(&sesion_dep), premio_250, true).unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+            assert!(
+                !listar_premios(&conn)
+                    .unwrap()
+                    .iter()
+                    .find(|p| p.id == premio_250)
+                    .unwrap()
+                    .activo
+            );
+
+            // Con minisección panel concedida sí puede activar.
+            crate::vuelve_y_gana::permisos::guardar_minisecciones(
+                &conn,
+                dep,
+                &["panel".to_string()],
+            )
+            .unwrap();
+            assert!(activar_premio(&conn, Some(&sesion_dep), premio_250, true).unwrap().activo);
+            assert!(!activar_premio(&conn, Some(&sesion_dep), premio_250, false).unwrap().activo);
 
             // Premio con menos de 100 puntos no se puede activar.
             conn.execute(

@@ -4,8 +4,9 @@
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
+use super::permisos::requerir_miniseccion;
 use super::puntos::normalizar_fecha;
-use super::sesion::{requerir_dueno, DuenoSesion};
+use super::sesion::DuenoSesion;
 
 const CLAVE_MODULO_ACTIVO: &str = "vyg_modulo_activo";
 const CLAVE_NOMBRE: &str = "vyg_modulo_nombre";
@@ -112,10 +113,11 @@ pub(crate) fn obtener_config_modulo(conn: &Connection) -> Result<ConfigModulo, S
     })
 }
 
-/// Configura el módulo (solo dueño). Valida todos los campos antes de
-/// escribir para no dejar cambios parciales. Al activar fija `fecha_activacion`
-/// a `fecha` si el módulo no estaba activo o si la fecha actual está vacía; si
-/// ya estaba activo con fecha no la pisa y al desactivar la conserva.
+/// Configura el módulo (requiere sesión de Vuelve y gana con minisección
+/// `panel`). Valida todos los campos antes de escribir para no dejar cambios
+/// parciales. Al activar fija `fecha_activacion` a `fecha` si el módulo no
+/// estaba activo o si la fecha actual está vacía; si ya estaba activo con
+/// fecha no la pisa y al desactivar la conserva.
 pub(crate) fn configurar_modulo(
     conn: &Connection,
     sesion: Option<&DuenoSesion>,
@@ -124,7 +126,7 @@ pub(crate) fn configurar_modulo(
     porcentaje_perdida: Option<f64>,
     fecha: &str,
 ) -> Result<ConfigModulo, String> {
-    requerir_dueno(conn, sesion)?;
+    requerir_miniseccion(conn, sesion, "panel")?;
     let fecha = normalizar_fecha(fecha)?;
     let nombre_validado = match nombre {
         Some(n) => {
@@ -267,13 +269,14 @@ mod tests {
     }
 
     #[test]
-    fn configurar_modulo_exige_dueno() {
+    fn configurar_modulo_exige_sesion_y_miniseccion_panel() {
         let (db, dir) = db_temporal("config_permisos");
         {
             let conn = db.conn.lock().unwrap();
             let fecha = "2026-01-05 10:00:00";
 
-            assert!(configurar_modulo(&conn, None, Some(true), None, None, fecha).is_err());
+            let error = configurar_modulo(&conn, None, Some(true), None, None, fecha).unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
 
             let cajero = crate::vuelve_y_gana::sesion::pruebas::insertar_usuario(
                 &conn,
@@ -333,6 +336,50 @@ mod tests {
             )
             .unwrap();
             assert!(config.activo);
+
+            // No gerente con página pero sin panel (default clientes) no puede.
+            let dep = crate::vuelve_y_gana::sesion::pruebas::insertar_usuario(
+                &conn,
+                "Dependiente",
+                Some("1234"),
+                false,
+                true,
+            );
+            crate::vuelve_y_gana::sesion::pruebas::otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            let sesion_dep = DuenoSesion {
+                usuario_id: dep,
+                nombre: "Dependiente".to_string(),
+            };
+            let error = configurar_modulo(
+                &conn,
+                Some(&sesion_dep),
+                None,
+                Some("Sin permiso"),
+                None,
+                fecha,
+            )
+            .unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+            assert_eq!(obtener_config_modulo(&conn).unwrap().nombre, "Vuelve y gana");
+
+            // No gerente con página y minisección panel puede configurar.
+            crate::vuelve_y_gana::permisos::guardar_minisecciones(
+                &conn,
+                dep,
+                &["panel".to_string()],
+            )
+            .unwrap();
+            let config = configurar_modulo(
+                &conn,
+                Some(&sesion_dep),
+                None,
+                Some("Club Dependiente"),
+                Some(15.0),
+                fecha,
+            )
+            .unwrap();
+            assert_eq!(config.nombre, "Club Dependiente");
+            assert_eq!(config.porcentaje_perdida, 15.0);
         }
         drop(db);
         limpiar(&dir);

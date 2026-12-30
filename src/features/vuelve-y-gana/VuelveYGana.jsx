@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   RefreshCw,
   Settings,
+  ShieldAlert,
   Users,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
@@ -18,6 +19,8 @@ import {
   SectionCard,
 } from "../../components/ui";
 import { useVygConfig } from "./VygConfigContext";
+import { tieneMiniseccion } from "./permisos";
+import { esErrorSesionVyg } from "./utils";
 import VygClientesTab from "./components/VygClientesTab";
 import VygPorVencerTab from "./components/VygPorVencerTab";
 import VygPanelDueno from "./components/VygPanelDueno";
@@ -33,13 +36,16 @@ function VygSpinner() {
 
 export default function VuelveYGana() {
   const { t } = useLang();
-  const { usuario, esGerente, autenticado } = useAuth();
+  const { usuario, autenticado } = useAuth();
   const { config, moduloActivo, cargando: cargandoConfig, recargarConfig } = useVygConfig();
 
   const [sesionDueno, setSesionDueno] = useState(null);
   const [verificandoSesion, setVerificandoSesion] = useState(
-    () => Boolean(esGerente && autenticado)
+    () => Boolean(autenticado && usuario?.id)
   );
+  const [errorSesion, setErrorSesion] = useState("");
+  const [minisecciones, setMinisecciones] = useState(null);
+  const [reintentoSesion, setReintentoSesion] = useState(0);
   const [tabActiva, setTabActiva] = useState("clientes");
 
   const [clientes, setClientes] = useState([]);
@@ -50,15 +56,20 @@ export default function VuelveYGana() {
   const [cargandoPorVencer, setCargandoPorVencer] = useState(false);
   const [errorPorVencer, setErrorPorVencer] = useState("");
 
-  // Los gerentes inician sesión de dueño automáticamente al entrar; los no
-  // gerentes nunca tienen sesión de dueño.
+  // La sesión de Vuelve y gana la inicia cualquier usuario activo con acceso
+  // a la página (el backend lo valida por permiso de página o gerencia).
   useEffect(() => {
-    if (!esGerente || !autenticado || !usuario?.id) {
+    if (!autenticado || !usuario?.id) {
       setSesionDueno(null);
+      setMinisecciones(null);
+      setErrorSesion("");
       setVerificandoSesion(false);
       return;
     }
     let vivo = true;
+    setSesionDueno(null);
+    setMinisecciones(null);
+    setErrorSesion("");
     setVerificandoSesion(true);
     (async () => {
       try {
@@ -66,9 +77,22 @@ export default function VuelveYGana() {
           usuarioId: usuario.id,
         });
         if (!vivo) return;
-        setSesionDueno(ses || null);
-      } catch (_) {
-        if (vivo) setSesionDueno(null);
+        if (!ses) {
+          setSesionDueno(null);
+          setMinisecciones(null);
+          return;
+        }
+        setSesionDueno(ses);
+        const mins = await invoke("vyg_obtener_minisecciones_usuario", {
+          usuarioId: usuario.id,
+        });
+        if (!vivo) return;
+        setMinisecciones(Array.isArray(mins) ? mins : []);
+      } catch (e) {
+        if (!vivo) return;
+        setSesionDueno(null);
+        setMinisecciones(null);
+        setErrorSesion(String(e?.message || e));
       } finally {
         if (vivo) setVerificandoSesion(false);
       }
@@ -76,91 +100,141 @@ export default function VuelveYGana() {
     return () => {
       vivo = false;
     };
-  }, [esGerente, autenticado, usuario?.id]);
+  }, [autenticado, usuario?.id, reintentoSesion]);
 
   const manejarSesionInvalida = useCallback(() => {
+    // La sesión dejó de ser válida: se limpia el estado y se reintenta
+    // iniciarla para volver a leer permisos y minisecciones efectivas.
     setSesionDueno(null);
-    setTabActiva("clientes");
+    setMinisecciones(null);
+    setErrorSesion("");
+    setVerificandoSesion(true);
+    setReintentoSesion((n) => n + 1);
   }, []);
 
   const cargarClientes = useCallback(async () => {
+    if (!tieneMiniseccion(minisecciones, "clientes")) return;
     setCargandoClientes(true);
     setErrorClientes("");
     try {
       const lista = await invoke("vyg_listar_clientes", {});
       setClientes(Array.isArray(lista) ? lista : []);
     } catch (e) {
-      setErrorClientes(String(e?.message || e));
+      const msg = String(e?.message || e);
+      if (esErrorSesionVyg(msg)) {
+        setErrorClientes("");
+        manejarSesionInvalida();
+        return;
+      }
+      setErrorClientes(msg);
     } finally {
       setCargandoClientes(false);
     }
-  }, []);
+  }, [minisecciones, manejarSesionInvalida]);
 
   const cargarPorVencer = useCallback(async () => {
+    if (!tieneMiniseccion(minisecciones, "por_vencer")) return;
     setCargandoPorVencer(true);
     setErrorPorVencer("");
     try {
       const lista = await invoke("vyg_listar_clientes_por_vencer", {});
       setPorVencer(Array.isArray(lista) ? lista : []);
     } catch (e) {
-      setErrorPorVencer(String(e?.message || e));
+      const msg = String(e?.message || e);
+      if (esErrorSesionVyg(msg)) {
+        setErrorPorVencer("");
+        manejarSesionInvalida();
+        return;
+      }
+      setErrorPorVencer(msg);
     } finally {
       setCargandoPorVencer(false);
     }
-  }, []);
+  }, [minisecciones, manejarSesionInvalida]);
 
   const recargarOperativos = useCallback(() => {
-    cargarClientes();
-    if (esGerente) cargarPorVencer();
-  }, [esGerente, cargarClientes, cargarPorVencer]);
+    if (tieneMiniseccion(minisecciones, "clientes")) cargarClientes();
+    if (tieneMiniseccion(minisecciones, "por_vencer")) cargarPorVencer();
+  }, [minisecciones, cargarClientes, cargarPorVencer]);
 
-  const puedeOperar = autenticado && moduloActivo && !verificandoSesion;
+  const tieneClientes = tieneMiniseccion(minisecciones, "clientes");
+  const tienePorVencer = tieneMiniseccion(minisecciones, "por_vencer");
+  const tienePanel = tieneMiniseccion(minisecciones, "panel");
+
+  const puedeOperar =
+    autenticado &&
+    moduloActivo &&
+    !verificandoSesion &&
+    !!sesionDueno &&
+    Array.isArray(minisecciones);
 
   useEffect(() => {
-    if (!puedeOperar) {
+    const cargarC = puedeOperar && tieneClientes;
+    const cargarP = puedeOperar && tienePorVencer;
+    if (!cargarC) {
       setClientes([]);
-      setPorVencer([]);
       setErrorClientes("");
+    }
+    if (!cargarP) {
+      setPorVencer([]);
       setErrorPorVencer("");
+    }
+    if (cargarC) cargarClientes();
+    if (cargarP) cargarPorVencer();
+  }, [puedeOperar, tieneClientes, tienePorVencer, cargarClientes, cargarPorVencer]);
+
+  useEffect(() => {
+    if (!Array.isArray(minisecciones)) return;
+    const disponibles = [];
+    if (tieneMiniseccion(minisecciones, "clientes")) disponibles.push("clientes");
+    if (tieneMiniseccion(minisecciones, "por_vencer")) disponibles.push("porVencer");
+    if (tieneMiniseccion(minisecciones, "panel")) disponibles.push("panel");
+    if (disponibles.length === 0) {
+      if (tabActiva !== null) setTabActiva(null);
       return;
     }
-    cargarClientes();
-    if (esGerente) {
-      cargarPorVencer();
-    } else {
-      setPorVencer([]);
-      setErrorPorVencer("");
+    if (!disponibles.includes(tabActiva)) {
+      setTabActiva(disponibles[0]);
     }
-  }, [puedeOperar, esGerente, cargarClientes, cargarPorVencer]);
-
-  useEffect(() => {
-    const tabValida =
-      tabActiva === "clientes" ||
-      (tabActiva === "porVencer" && esGerente) ||
-      (tabActiva === "panel" && esGerente && sesionDueno);
-    if (!tabValida) {
-      setTabActiva("clientes");
-    }
-  }, [esGerente, sesionDueno, tabActiva]);
+  }, [minisecciones, tabActiva]);
 
   const titulo = String(config?.nombre || "").trim() || t("Vuelve y gana");
 
-  const tabs = [{ key: "clientes", label: "Clientes", icon: Users }];
-  if (esGerente) {
+  const tabs = [];
+  if (tieneClientes) {
+    tabs.push({ key: "clientes", label: "Clientes", icon: Users });
+  }
+  if (tienePorVencer) {
     tabs.push({ key: "porVencer", label: "Por vencer", icon: Clock });
   }
-  if (esGerente && sesionDueno) {
+  if (tienePanel) {
     tabs.push({ key: "panel", label: "Panel del dueño", icon: LayoutDashboard });
   }
 
+  const estadoSinAcceso = (mensaje) => (
+    <SectionCard title={t("Sin acceso")} icon={ShieldAlert}>
+      <EmptyState
+        icon={ShieldAlert}
+        title={t("Sin acceso")}
+        message={mensaje}
+      />
+    </SectionCard>
+  );
+
   let contenido = null;
 
-  if (esGerente && verificandoSesion) {
+  if (!autenticado) {
+    contenido = estadoSinAcceso(t("No tienes acceso a Vuelve y gana."));
+  } else if (verificandoSesion) {
+    contenido = <VygSpinner />;
+  } else if (errorSesion || !sesionDueno) {
+    contenido = estadoSinAcceso(errorSesion || t("No tienes acceso a Vuelve y gana."));
+  } else if (!Array.isArray(minisecciones)) {
     contenido = <VygSpinner />;
   } else if (cargandoConfig && !config) {
     contenido = <VygSpinner />;
   } else if (!moduloActivo) {
-    if (esGerente) {
+    if (tienePanel) {
       contenido = (
         <div className="space-y-4">
           <div className="rounded-2xl border border-warning-500/30 bg-warning-500/10 px-4 py-4 flex items-start gap-3">
@@ -205,6 +279,16 @@ export default function VuelveYGana() {
         </SectionCard>
       );
     }
+  } else if (tabs.length === 0) {
+    contenido = (
+      <SectionCard title={titulo} icon={Gift}>
+        <EmptyState
+          icon={ShieldAlert}
+          title={t("Sin acceso")}
+          message={t("No hay minisecciones disponibles.")}
+        />
+      </SectionCard>
+    );
   } else {
     contenido = (
       <div className="space-y-4">
@@ -228,19 +312,21 @@ export default function VuelveYGana() {
           ))}
         </div>
 
-        {tabActiva === "clientes" && (
+        {tabActiva === "clientes" && tieneClientes && (
           <VygClientesTab
             clientes={clientes}
             cargando={cargandoClientes}
             error={errorClientes}
             onRecargar={cargarClientes}
-            puedeCorregir={esGerente && !!sesionDueno}
+            puedeCorregir={tienePanel}
+            puedeGestionarClientes={tienePanel}
+            puedeCanjear={tieneClientes}
             onDatosCambiados={recargarOperativos}
             onSesionInvalida={manejarSesionInvalida}
           />
         )}
 
-        {tabActiva === "porVencer" && (
+        {tabActiva === "porVencer" && tienePorVencer && (
           <VygPorVencerTab
             clientes={porVencer}
             cargando={cargandoPorVencer}
@@ -249,7 +335,7 @@ export default function VuelveYGana() {
           />
         )}
 
-        {tabActiva === "panel" && esGerente && sesionDueno && (
+        {tabActiva === "panel" && tienePanel && (
           <VygPanelDueno
             sesionDueno={sesionDueno}
             onPorVencerActualizado={setPorVencer}

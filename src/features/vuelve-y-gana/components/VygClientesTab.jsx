@@ -20,6 +20,7 @@ import {
 } from "../../../components/ui";
 import {
   diasHastaVencimiento,
+  esErrorSesionVyg,
   estadoPuntosCliente,
   etiquetaDiasRestantes,
   formatearFechaVyg,
@@ -161,7 +162,7 @@ function VygCorregirPuntosModal({ cliente, onCerrar, onCorregido, onSesionInvali
       onCerrar();
     } catch (e) {
       const msg = String(e?.message || e);
-      if (onSesionInvalida && msg.toLowerCase().includes("sesión del dueño")) {
+      if (onSesionInvalida && esErrorSesionVyg(msg)) {
         onSesionInvalida();
         return;
       }
@@ -228,7 +229,7 @@ function VygCorregirPuntosModal({ cliente, onCerrar, onCorregido, onSesionInvali
   );
 }
 
-function VygEditarClienteModal({ cliente, onCerrar, onEditado }) {
+function VygEditarClienteModal({ cliente, onCerrar, onEditado, onSesionInvalida }) {
   const { t } = useLang();
   const { success, error } = useToast();
   const [telefono, setTelefono] = useState(cliente?.telefono || "");
@@ -264,6 +265,10 @@ function VygEditarClienteModal({ cliente, onCerrar, onEditado }) {
       onCerrar();
     } catch (e) {
       const msg = String(e?.message || e);
+      if (onSesionInvalida && esErrorSesionVyg(msg)) {
+        onSesionInvalida();
+        return;
+      }
       setErrorMsg(msg);
       error(msg);
     } finally {
@@ -326,6 +331,8 @@ export default function VygClientesTab({
   error = "",
   onRecargar,
   puedeCorregir = false,
+  puedeGestionarClientes = false,
+  puedeCanjear = true,
   onDatosCambiados,
   onSesionInvalida,
 }) {
@@ -346,7 +353,9 @@ export default function VygClientesTab({
     });
   }, [clientes, busqueda]);
 
-  const abrirRegistro = () => setRegistroAbierto(true);
+  const abrirRegistro = () => {
+    if (puedeGestionarClientes) setRegistroAbierto(true);
+  };
 
   const refrescarTodo = () => {
     if (onDatosCambiados) onDatosCambiados();
@@ -370,9 +379,11 @@ export default function VygClientesTab({
             >
               {t("Actualizar")}
             </Button>
-            <Button size="sm" icon={Plus} onClick={abrirRegistro}>
-              {t("Nuevo cliente")}
-            </Button>
+            {puedeGestionarClientes && (
+              <Button size="sm" icon={Plus} onClick={abrirRegistro}>
+                {t("Nuevo cliente")}
+              </Button>
+            )}
           </div>
         }
       >
@@ -408,9 +419,11 @@ export default function VygClientesTab({
               title={t("Aún no hay clientes")}
               message={t("Registra el primer cliente con su teléfono y nombre.")}
               action={
-                <Button size="sm" icon={Plus} onClick={abrirRegistro}>
-                  {t("Nuevo cliente")}
-                </Button>
+                puedeGestionarClientes ? (
+                  <Button size="sm" icon={Plus} onClick={abrirRegistro}>
+                    {t("Nuevo cliente")}
+                  </Button>
+                ) : undefined
               }
             />
           ) : filtrados.length === 0 ? (
@@ -437,7 +450,7 @@ export default function VygClientesTab({
                   const estado = estadoPuntosCliente(c);
                   const vencido = estado === "vencido";
                   const dias = c.vencen_en ? diasHastaVencimiento(c.vencen_en) : null;
-                  const puedeCanjear = saldo >= 100 && !vencido;
+                  const puedeCanjearCliente = saldo >= 100 && !vencido;
                   const estadoLabel =
                     estado === "vencido"
                       ? t("Vencido")
@@ -487,22 +500,24 @@ export default function VygClientesTab({
                       <Td align="right">
                         <div className="flex flex-col items-end gap-1">
                           <div className="flex flex-wrap items-center justify-end gap-2">
-                            <Button
-                              size="sm"
-                              variant="success"
-                              icon={Gift}
-                              disabled={!puedeCanjear}
-                              title={
-                                !puedeCanjear
-                                  ? vencido
-                                    ? t("Los puntos de este cliente están vencidos.")
-                                    : t("Mínimo 100 puntos")
-                                  : undefined
-                              }
-                              onClick={() => setClienteCanje(c)}
-                            >
-                              {t("Canjear")}
-                            </Button>
+                            {puedeCanjear && (
+                              <Button
+                                size="sm"
+                                variant="success"
+                                icon={Gift}
+                                disabled={!puedeCanjearCliente}
+                                title={
+                                  !puedeCanjearCliente
+                                    ? vencido
+                                      ? t("Los puntos de este cliente están vencidos.")
+                                      : t("Mínimo 100 puntos")
+                                    : undefined
+                                }
+                                onClick={() => setClienteCanje(c)}
+                              >
+                                {t("Canjear")}
+                              </Button>
+                            )}
                             {puedeCorregir && (
                               <Button
                                 size="sm"
@@ -513,7 +528,7 @@ export default function VygClientesTab({
                                 {t("Corregir puntos")}
                               </Button>
                             )}
-                            {puedeCorregir && (
+                            {puedeGestionarClientes && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -524,7 +539,7 @@ export default function VygClientesTab({
                               </Button>
                             )}
                           </div>
-                          {!vencido && saldo < 100 && (
+                          {puedeCanjear && !vencido && saldo < 100 && (
                             <span className="text-[11px] text-surface-500">
                               {t("Mínimo 100 puntos")}
                             </span>
@@ -572,6 +587,7 @@ export default function VygClientesTab({
         onEditado={() => {
           refrescarTodo();
         }}
+        onSesionInvalida={onSesionInvalida}
       />
     </>
   );

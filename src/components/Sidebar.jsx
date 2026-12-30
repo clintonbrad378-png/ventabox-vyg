@@ -82,7 +82,7 @@ const gruposMenu = [
 // pulsar el fondo o la X del encabezado.
 export default function Sidebar({ abierto = false, onCerrar, oculto = false, onOcultar }) {
   const { usuario, esGerente, puedeVer, cerrarSesion } = useAuth();
-  const { moduloActivo, config: configVyg } = useVygConfig();
+  const { config: configVyg } = useVygConfig();
   const { t } = useLang();
   const navigate = useNavigate();
   const location = useLocation();
@@ -117,14 +117,13 @@ export default function Sidebar({ abierto = false, onCerrar, oculto = false, onO
     });
   };
 
-  // Grupos y enlaces visibles según permisos, módulo «Vuelve y gana» y modo simple.
+  // Grupos y enlaces visibles según permisos de página y modo simple.
   const gruposVisibles = gruposMenu
     .map((g) => ({
       ...g,
       links: g.links.filter(
         (l) =>
           puedeVer(l.seccion) &&
-          (l.seccion !== "vuelve-y-gana" || moduloActivo || esGerente) &&
           (!modoSimple || l.simple)
       ),
     }))

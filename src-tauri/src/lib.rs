@@ -287,6 +287,8 @@ pub fn run() {
             vuelve_y_gana::comandos::vyg_iniciar_sesion_dueno,
             vuelve_y_gana::comandos::vyg_cerrar_sesion_dueno,
             vuelve_y_gana::comandos::vyg_estado_sesion_dueno,
+            vuelve_y_gana::comandos::vyg_obtener_minisecciones_usuario,
+            vuelve_y_gana::comandos::vyg_guardar_minisecciones_usuario,
             vuelve_y_gana::comandos::vyg_obtener_config_modulo,
             vuelve_y_gana::comandos::vyg_configurar_modulo,
             vuelve_y_gana::comandos::vyg_buscar_cliente,

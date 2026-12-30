@@ -4,6 +4,12 @@
 // espacio por "T" antes de pasarlas a Date.
 import { fmt2 } from "../../utils/numbers";
 
+// El backend responde con la frase «sesión de Vuelve y gana» cuando la sesión
+// del módulo falta o no es válida (o no tiene la minisección requerida).
+export function esErrorSesionVyg(mensaje) {
+  return String(mensaje || "").toLowerCase().includes("sesión de vuelve y gana");
+}
+
 export function generarSolicitudId() {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {

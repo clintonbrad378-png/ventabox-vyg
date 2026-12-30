@@ -37,6 +37,7 @@ import {
 } from "../../../components/ui";
 import { useVygConfig } from "../VygConfigContext";
 import {
+  esErrorSesionVyg,
   etiquetaDiasRestantes,
   formatearCup,
   formatearFechaVyg,
@@ -74,7 +75,7 @@ export default function VygPanelDueno({
   const manejarError = useCallback(
     (e) => {
       const msg = String(e?.message || e);
-      if (onSesionInvalida && msg.toLowerCase().includes("sesión del dueño")) {
+      if (onSesionInvalida && esErrorSesionVyg(msg)) {
         onSesionInvalida();
       }
       return msg;
@@ -234,7 +235,7 @@ export default function VygPanelDueno({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-sm text-surface-400">
           <ShieldCheck size={18} className="text-primary-500 shrink-0" />
-          <span>{t("Sesión de dueño: {nombre}", { nombre: sesionDueno?.nombre || "" })}</span>
+          <span>{t("Sesión de Vuelve y gana: {nombre}", { nombre: sesionDueno?.nombre || "" })}</span>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button

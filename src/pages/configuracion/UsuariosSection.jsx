@@ -12,6 +12,7 @@ import {
   Table, TableHeader, TableBody, TableRow, Th, Td,
 } from "../../components/ui";
 import { GRUPOS_SECCIONES, TODAS_LAS_SECCIONES } from "../../utils/permisos";
+import { MINISECCIONES_VYG } from "../../features/vuelve-y-gana/permisos";
 
 function PinFields({ pin, setPin, confirm, setConfirm, show, setShow, t, opcional }) {
   return (
@@ -150,14 +151,17 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
   const [esGerente, setEsGerente] = useState(false);
   const [activo, setActivo] = useState(true);
   const [permitidas, setPermitidas] = useState([]);
+  const [minisecciones, setMinisecciones] = useState(["clientes"]);
   const [pin, setPin] = useState("");
   const [confirm, setConfirm] = useState("");
   const [show, setShow] = useState(false);
   const [quitarPin, setQuitarPin] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [cargandoPermisos, setCargandoPermisos] = useState(false);
 
   useEffect(() => {
     if (!abierto) return;
+    let vivo = true;
     setNombre(editando?.nombre || "");
     setEsGerente(editando ? !!editando.es_gerente : false);
     setActivo(editando ? !!editando.activo : true);
@@ -166,13 +170,74 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
     setShow(false);
     setQuitarPin(false);
     if (editando) {
-      invoke("obtener_permisos_usuario", { usuarioId: editando.id })
-        .then((p) => setPermitidas(p || []))
-        .catch(() => setPermitidas([]));
+      setPermitidas([]);
+      setMinisecciones([]);
+      setCargandoPermisos(true);
+      Promise.allSettled([
+        invoke("obtener_permisos_usuario", { usuarioId: editando.id }),
+        invoke("vyg_obtener_minisecciones_usuario", { usuarioId: editando.id }),
+      ]).then(([resPermisos, resMinisecciones]) => {
+        if (!vivo) return;
+        const secciones =
+          resPermisos.status === "fulfilled" && Array.isArray(resPermisos.value)
+            ? resPermisos.value
+            : [];
+        setPermitidas(secciones);
+        if (
+          resMinisecciones.status === "fulfilled" &&
+          Array.isArray(resMinisecciones.value)
+        ) {
+          setMinisecciones(resMinisecciones.value);
+        } else {
+          setMinisecciones(secciones.includes("vuelve-y-gana") ? ["clientes"] : []);
+        }
+        setCargandoPermisos(false);
+      });
     } else {
+      setCargandoPermisos(false);
       setPermitidas(["ventas", "ventas-credito", "mi-caja"]);
+      setMinisecciones(["clientes"]);
     }
+    return () => {
+      vivo = false;
+    };
   }, [abierto, editando]);
+
+  function toggleEsGerente() {
+    const siguiente = !esGerente;
+    if (!siguiente && editando?.es_gerente) {
+      // Al degradar un gerente existente se limpian sus permisos para que
+      // el dueño asigne explícitamente secciones y minisecciones.
+      setPermitidas([]);
+      setMinisecciones([]);
+    }
+    setEsGerente(siguiente);
+  }
+
+  function actualizarPermitidas(nuevas) {
+    if (cargandoPermisos) return;
+    const lista = Array.isArray(nuevas) ? nuevas : [];
+    setPermitidas(lista);
+    if (lista.includes("vuelve-y-gana")) {
+      setMinisecciones((prev) =>
+        Array.isArray(prev) && prev.length > 0 ? prev : ["clientes"]
+      );
+    } else {
+      setMinisecciones([]);
+    }
+  }
+
+  function toggleMiniseccion(clave) {
+    if (cargandoPermisos) return;
+    setMinisecciones((prev) => {
+      const actuales = Array.isArray(prev) ? prev : [];
+      if (actuales.includes(clave)) {
+        return actuales.filter((k) => k !== clave);
+      }
+      const siguiente = new Set([...actuales, clave]);
+      return MINISECCIONES_VYG.filter((m) => siguiente.has(m.key)).map((m) => m.key);
+    });
+  }
 
   async function refrescarSesionSiSoyYo(id) {
     if (auth.usuario?.id !== id) return;
@@ -204,6 +269,10 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
       error(t("Pasa al menos una sección a Permitidas (o márcalo como gerente)"));
       return;
     }
+    if (!esGerente && permitidas.includes("vuelve-y-gana") && minisecciones.length === 0) {
+      error(t("Selecciona al menos una minisección de Vuelve y gana"));
+      return;
+    }
     setGuardando(true);
     try {
       if (editando) {
@@ -218,6 +287,10 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
         }
         if (!esGerente) {
           await invoke("guardar_permisos_usuario", { usuarioId: editando.id, secciones: permitidas });
+          await invoke("vyg_guardar_minisecciones_usuario", {
+            usuarioId: editando.id,
+            minisecciones: permitidas.includes("vuelve-y-gana") ? minisecciones : [],
+          });
         }
         await refrescarSesionSiSoyYo(editando.id);
         success(t("Usuario actualizado"));
@@ -229,6 +302,10 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
         });
         if (!esGerente) {
           await invoke("guardar_permisos_usuario", { usuarioId: id, secciones: permitidas });
+          await invoke("vyg_guardar_minisecciones_usuario", {
+            usuarioId: id,
+            minisecciones: permitidas.includes("vuelve-y-gana") ? minisecciones : [],
+          });
         }
         success(t("Usuario creado"));
       }
@@ -262,8 +339,9 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
                 type="button"
                 role="switch"
                 aria-checked={esGerente}
-                onClick={() => setEsGerente(!esGerente)}
-                className={`w-10 h-6 rounded-full transition-colors flex-shrink-0 ${esGerente ? "bg-primary-500" : "bg-surface-600"}`}
+                disabled={cargandoPermisos}
+                onClick={toggleEsGerente}
+                className={`w-10 h-6 rounded-full transition-colors flex-shrink-0 disabled:opacity-60 ${esGerente ? "bg-primary-500" : "bg-surface-600"}`}
               >
                 <span className={`block w-4 h-4 m-1 rounded-full bg-white transition-transform ${esGerente ? "translate-x-4" : ""}`} />
               </button>
@@ -297,7 +375,40 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
               {t("Los gerentes siempre tienen acceso total a todas las secciones.")}
             </p>
           ) : (
-            <ListaDual permitidas={permitidas} setPermitidas={setPermitidas} deshabilitada={false} />
+            <>
+              <ListaDual permitidas={permitidas} setPermitidas={actualizarPermitidas} deshabilitada={cargandoPermisos} />
+              {permitidas.includes("vuelve-y-gana") && (
+                <div className="rounded-xl border border-surface-700 bg-surface-900/50 p-3 space-y-1">
+                  <p className="text-xs font-semibold text-surface-400 mb-1.5">
+                    {t("Minisecciones de Vuelve y gana")}
+                  </p>
+                  {MINISECCIONES_VYG.map((m) => {
+                    const activa = minisecciones.includes(m.key);
+                    return (
+                      <label
+                        key={m.key}
+                        className="flex items-start gap-3 cursor-pointer rounded-lg px-2.5 py-1.5 hover:bg-surface-800 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={activa}
+                          disabled={cargandoPermisos}
+                          onClick={() => toggleMiniseccion(m.key)}
+                          className={`mt-0.5 w-10 h-6 rounded-full transition-colors flex-shrink-0 disabled:opacity-60 ${activa ? "bg-primary-500" : "bg-surface-600"}`}
+                        >
+                          <span className={`block w-4 h-4 m-1 rounded-full bg-white transition-transform ${activa ? "translate-x-4" : ""}`} />
+                        </button>
+                        <span className="min-w-0">
+                          <span className="block text-sm text-surface-100">{t(m.label)}</span>
+                          <span className="block text-xs text-surface-500">{t(m.descripcion)}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -320,7 +431,7 @@ function UsuarioModal({ abierto, onCerrar, onGuardado, editando }) {
         </div>
         <div className="flex justify-end gap-3 pt-2">
           <Button variant="secondary" onClick={onCerrar} disabled={guardando}>{t("Cancelar")}</Button>
-          <Button onClick={guardar} isLoading={guardando} disabled={guardando}>
+          <Button onClick={guardar} isLoading={guardando} disabled={guardando || cargandoPermisos}>
             {editando ? t("Guardar cambios") : t("Crear usuario")}
           </Button>
         </div>

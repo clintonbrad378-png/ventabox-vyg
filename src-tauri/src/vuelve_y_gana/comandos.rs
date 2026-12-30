@@ -3,12 +3,14 @@
 //! Los comandos que pueden persistir cambios (incluidos los de lectura que
 //! normalizan vencimientos) validan la licencia (`db.licencia.validar()?`)
 //! antes de abrir la transacción y ejecutan las escrituras dentro de
-//! `Database::with_transaction`; la sesión del dueño se lee del estado Tauri
-//! `SesionDuenoVyg` ANTES de abrir la transacción y se pasa como
-//! `Option<&DuenoSesion>` a las funciones de datos. Los comandos del dueño
-//! validan la sesión contra la base con `requerir_dueno` (usuario activo y
-//! gerente; no se pide PIN); nunca confían en un nombre de usuario enviado por
-//! el frontend.
+//! `Database::with_transaction`; la sesión de Vuelve y gana se lee del estado
+//! Tauri `SesionDuenoVyg` ANTES de abrir la transacción y se pasa como
+//! `Option<&DuenoSesion>` a las funciones de datos. Los comandos que no usa
+//! Ventas validan la sesión contra la base con `requerir_miniseccion` (usuario
+//! activo, permiso de página `vuelve-y-gana` o gerente, y minisección
+//! requerida); nunca confían en un nombre de usuario enviado por el frontend.
+//! Los comandos públicos que usa Ventas siguen sin exigir sesión ni
+//! minisección.
 
 use rusqlite::Connection;
 use tauri::State;
@@ -20,8 +22,9 @@ use super::clientes::{self, ClienteVyg};
 use super::config::{self, ConfigModulo};
 use super::operaciones_dueno::{self, AvisoRevision, ResultadoCorreccion};
 use super::panel::{self, ClientePorVencer, PanelVyg};
+use super::permisos::{self, requerir_acceso_vuelve_y_gana, requerir_miniseccion};
 use super::puntos;
-use super::sesion::{autenticar_dueno, requerir_dueno, DuenoSesion, SesionDuenoVyg};
+use super::sesion::{autenticar_dueno, DuenoSesion, SesionDuenoVyg};
 
 fn ahora() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -41,9 +44,10 @@ fn verificar_producto_existente(conn: &Connection, producto_id: i64) -> Result<(
     Ok(())
 }
 
-/// Inicia la sesión del dueño validando en Rust que el usuario existe, está
-/// activo y es gerente, y la guarda en el estado Tauri. No pide PIN ni valida
-/// licencia (es el acceso a la sección).
+/// Inicia la sesión de Vuelve y gana validando en Rust que el usuario existe,
+/// está activo y es gerente o tiene permiso de página `vuelve-y-gana`, y la
+/// guarda en el estado Tauri. No pide PIN ni valida licencia (es el acceso a
+/// la sección).
 #[tauri::command]
 pub fn vyg_iniciar_sesion_dueno(
     db: State<Database>,
@@ -58,16 +62,16 @@ pub fn vyg_iniciar_sesion_dueno(
     Ok(dueno)
 }
 
-/// Cierra la sesión del dueño.
+/// Cierra la sesión de Vuelve y gana.
 #[tauri::command]
 pub fn vyg_cerrar_sesion_dueno(sesion: State<SesionDuenoVyg>) -> Result<(), String> {
     sesion.cerrar()
 }
 
 /// Revalida contra la base la sesión guardada en `SesionDuenoVyg`; si ya no
-/// es válida (usuario desactivado, eliminado o sin gerencia) limpia la sesión
-/// y devuelve `None`. Extraído del comando para poder probarlo sin construir
-/// un `AppHandle` de Tauri.
+/// es válida (usuario desactivado, eliminado o sin permiso de página
+/// `vuelve-y-gana`) limpia la sesión y devuelve `None`. Extraído del comando
+/// para poder probarlo sin construir un `AppHandle` de Tauri.
 fn estado_sesion_dueno(
     db: &Database,
     sesion: &SesionDuenoVyg,
@@ -77,7 +81,7 @@ fn estado_sesion_dueno(
     };
     let revalidada = {
         let conn = db.conn.lock().map_err(|e| e.to_string())?;
-        requerir_dueno(&conn, Some(&actual))
+        requerir_acceso_vuelve_y_gana(&conn, Some(&actual))
     };
     match revalidada {
         Ok(dueno) => Ok(Some(dueno)),
@@ -89,13 +93,49 @@ fn estado_sesion_dueno(
 }
 
 /// Devuelve la sesión activa revalidada contra la base; si ya no es válida
-/// (usuario desactivado o sin gerencia) limpia la sesión y devuelve `None`.
+/// (usuario desactivado o sin permiso de página) limpia la sesión y devuelve
+/// `None`.
 #[tauri::command]
 pub fn vyg_estado_sesion_dueno(
     db: State<Database>,
     sesion: State<SesionDuenoVyg>,
 ) -> Result<Option<DuenoSesion>, String> {
     estado_sesion_dueno(&db, &sesion)
+}
+
+/// Devuelve las minisecciones efectivas de un usuario para Ajustes → Usuarios.
+/// No requiere sesión de Vuelve y gana ni valida licencia (es lectura).
+fn obtener_minisecciones_usuario(db: &Database, usuario_id: i64) -> Result<Vec<String>, String> {
+    let conn = db.conn.lock().map_err(|e| e.to_string())?;
+    permisos::obtener_minisecciones_efectivas(&conn, usuario_id)
+}
+
+#[tauri::command]
+pub fn vyg_obtener_minisecciones_usuario(
+    db: State<Database>,
+    usuario_id: i64,
+) -> Result<Vec<String>, String> {
+    obtener_minisecciones_usuario(&db, usuario_id)
+}
+
+/// Guarda las minisecciones de un usuario desde Ajustes → Usuarios. Valida
+/// licencia y usa una transacción; no requiere sesión de Vuelve y gana.
+fn guardar_minisecciones_usuario(
+    db: &Database,
+    usuario_id: i64,
+    minisecciones: &[String],
+) -> Result<Vec<String>, String> {
+    db.licencia.validar()?;
+    db.with_transaction(|conn| permisos::guardar_minisecciones(conn, usuario_id, minisecciones))
+}
+
+#[tauri::command]
+pub fn vyg_guardar_minisecciones_usuario(
+    db: State<Database>,
+    usuario_id: i64,
+    minisecciones: Vec<String>,
+) -> Result<Vec<String>, String> {
+    guardar_minisecciones_usuario(&db, usuario_id, &minisecciones)
 }
 
 #[tauri::command]
@@ -167,20 +207,30 @@ pub fn vyg_registrar_cliente(
     })
 }
 
-/// Lista clientes normalizando sus vencimientos antes de leer. Valida la
-/// licencia antes de abrir la transacción porque el barrido puede escribir.
-fn listar_clientes_actualizados(db: &Database, fecha: &str) -> Result<Vec<ClienteVyg>, String> {
+/// Lista clientes exigiendo sesión de Vuelve y gana con minisección
+/// `clientes`, normalizando sus vencimientos antes de leer. Valida la licencia
+/// antes de abrir la transacción porque el barrido puede escribir.
+fn listar_clientes_actualizados(
+    db: &Database,
+    sesion: Option<&DuenoSesion>,
+    fecha: &str,
+) -> Result<Vec<ClienteVyg>, String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
+        let _usuario = requerir_miniseccion(conn, sesion, "clientes")?;
         puntos::procesar_vencimientos(conn, "sistema", fecha)?;
         clientes::listar_clientes(conn)
     })
 }
 
 #[tauri::command]
-pub fn vyg_listar_clientes(db: State<Database>) -> Result<Vec<ClienteVyg>, String> {
+pub fn vyg_listar_clientes(
+    db: State<Database>,
+    sesion: State<SesionDuenoVyg>,
+) -> Result<Vec<ClienteVyg>, String> {
+    let sesion_actual = sesion.leer()?;
     let fecha = ahora();
-    listar_clientes_actualizados(&db, &fecha)
+    listar_clientes_actualizados(&db, sesion_actual.as_ref(), &fecha)
 }
 
 #[tauri::command]
@@ -348,20 +398,43 @@ pub fn vyg_buscar_clientes_por_nombre(
     })
 }
 
+/// Edita un cliente VYG. Reservado a la minisección `panel` (solo lo usa
+/// Vuelve y gana; Ventas no edita clientes VYG).
+fn editar_cliente_autorizado(
+    db: &Database,
+    sesion: Option<&DuenoSesion>,
+    id: i64,
+    telefono: &str,
+    nombre: &str,
+    fecha: &str,
+) -> Result<clientes::ClienteVyg, String> {
+    db.licencia.validar()?;
+    db.with_transaction(|conn| {
+        let _usuario = requerir_miniseccion(conn, sesion, "panel")?;
+        clientes::editar_cliente(conn, id, telefono, nombre, fecha)?;
+        clientes::obtener_cliente(conn, id)?
+            .ok_or_else(|| "Cliente no encontrado".to_string())
+    })
+}
+
 #[tauri::command]
 pub fn vyg_editar_cliente(
     db: State<Database>,
+    sesion: State<SesionDuenoVyg>,
     id: i64,
     telefono: String,
     nombre: String,
 ) -> Result<clientes::ClienteVyg, String> {
-    db.licencia.validar()?;
+    let sesion_actual = sesion.leer()?;
     let fecha = ahora();
-    db.with_transaction(|conn| {
-        clientes::editar_cliente(conn, id, &telefono, &nombre, &fecha)?;
-        clientes::obtener_cliente(conn, id)?
-            .ok_or_else(|| "Cliente no encontrado".to_string())
-    })
+    editar_cliente_autorizado(
+        &db,
+        sesion_actual.as_ref(),
+        id,
+        &telefono,
+        &nombre,
+        &fecha,
+    )
 }
 
 #[tauri::command]
@@ -395,7 +468,7 @@ pub fn vyg_listar_avisos_pendientes(
     db.licencia.validar()?;
     let dueno = sesion.leer()?;
     let conn = db.conn.lock().map_err(|e| e.to_string())?;
-    let _dueno = requerir_dueno(&conn, dueno.as_ref())?;
+    let _dueno = requerir_miniseccion(&conn, dueno.as_ref(), "panel")?;
     operaciones_dueno::listar_avisos_pendientes(&conn)
 }
 
@@ -424,7 +497,7 @@ pub fn vyg_marcar_producto_sin_puntos(
     let dueno = sesion.leer()?;
     let fecha = ahora();
     db.with_transaction(|conn| {
-        let dueno = requerir_dueno(conn, dueno.as_ref())?;
+        let dueno = requerir_miniseccion(conn, dueno.as_ref(), "panel")?;
         verificar_producto_existente(conn, producto_id)?;
         puntos::marcar_producto_sin_puntos(conn, producto_id, &dueno.nombre, &fecha)
     })
@@ -439,7 +512,7 @@ pub fn vyg_quitar_producto_sin_puntos(
     db.licencia.validar()?;
     let dueno = sesion.leer()?;
     db.with_transaction(|conn| {
-        let _dueno = requerir_dueno(conn, dueno.as_ref())?;
+        let _dueno = requerir_miniseccion(conn, dueno.as_ref(), "panel")?;
         verificar_producto_existente(conn, producto_id)?;
         puntos::quitar_producto_sin_puntos(conn, producto_id)
     })
@@ -451,14 +524,17 @@ pub fn vyg_listar_productos_sin_puntos(db: State<Database>) -> Result<Vec<i64>, 
     puntos::listar_productos_sin_puntos(&conn)
 }
 
-/// Lista clientes por vencer normalizando antes los vencimientos. Valida la
+/// Lista clientes por vencer exigiendo sesión de Vuelve y gana con
+/// minisección `por_vencer`, normalizando antes los vencimientos. Valida la
 /// licencia antes de abrir la transacción porque el barrido puede escribir.
 fn listar_clientes_por_vencer_actualizados(
     db: &Database,
+    sesion: Option<&DuenoSesion>,
     fecha: &str,
 ) -> Result<Vec<ClientePorVencer>, String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
+        let _usuario = requerir_miniseccion(conn, sesion, "por_vencer")?;
         puntos::procesar_vencimientos(conn, "sistema", fecha)?;
         panel::clientes_por_vencer(conn, fecha)
     })
@@ -467,14 +543,16 @@ fn listar_clientes_por_vencer_actualizados(
 #[tauri::command]
 pub fn vyg_listar_clientes_por_vencer(
     db: State<Database>,
+    sesion: State<SesionDuenoVyg>,
 ) -> Result<Vec<ClientePorVencer>, String> {
+    let sesion_actual = sesion.leer()?;
     let fecha = ahora();
-    listar_clientes_por_vencer_actualizados(&db, &fecha)
+    listar_clientes_por_vencer_actualizados(&db, sesion_actual.as_ref(), &fecha)
 }
 
 /// Carga el panel del dueño: valida la licencia antes de abrir la transacción,
-/// revalida la sesión, procesa los vencimientos en la misma transacción
-/// (dejando la base normalizada) y construye el panel.
+/// revalida la sesión y la minisección `panel`, procesa los vencimientos en la
+/// misma transacción (dejando la base normalizada) y construye el panel.
 fn cargar_panel_dueno(
     db: &Database,
     sesion: Option<&DuenoSesion>,
@@ -482,7 +560,7 @@ fn cargar_panel_dueno(
 ) -> Result<PanelVyg, String> {
     db.licencia.validar()?;
     db.with_transaction(|conn| {
-        let _dueno = requerir_dueno(conn, sesion)?;
+        let _dueno = requerir_miniseccion(conn, sesion, "panel")?;
         puntos::procesar_vencimientos(conn, "sistema", fecha)?;
         panel::construir_panel(conn, fecha)
     })
@@ -504,9 +582,10 @@ mod tests {
     use crate::license::generar_demo;
     use crate::vuelve_y_gana::clientes::obtener_cliente;
     use crate::vuelve_y_gana::config::{set_fecha_activacion, set_modulo_activo};
+    use crate::vuelve_y_gana::permisos::guardar_minisecciones;
     use crate::vuelve_y_gana::puntos::{sumar_puntos, TIPO_VENCIMIENTO};
     use crate::vuelve_y_gana::sesion::pruebas::{
-        crear_gerente_con_sesion, db_temporal, limpiar,
+        crear_gerente_con_sesion, db_temporal, insertar_usuario, limpiar, otorgar_seccion,
     };
 
     const FECHA_NORMALIZACION: &str = "2026-01-17 00:00:00";
@@ -779,7 +858,7 @@ mod tests {
         assert_eq!(estado_sesion_dueno(&db, &sesion).unwrap(), None);
         assert_eq!(sesion.leer().unwrap(), None);
 
-        // Deja de ser gerente estando activo: también limpia.
+        // Deja de ser gerente estando activo y sin permiso de página: limpia.
         {
             let conn = db.conn.lock().unwrap();
             conn.execute(
@@ -789,6 +868,36 @@ mod tests {
             .unwrap();
         }
         sesion.guardar(dueno.clone()).unwrap();
+        assert_eq!(estado_sesion_dueno(&db, &sesion).unwrap(), None);
+        assert_eq!(sesion.leer().unwrap(), None);
+
+        // No gerente activo con permiso de página: la sesión sigue válida
+        // aunque no sea gerente.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "INSERT OR IGNORE INTO usuario_permisos (usuario_id, seccion)
+                 VALUES (?1, 'vuelve-y-gana')",
+                rusqlite::params![dueno.usuario_id],
+            )
+            .unwrap();
+        }
+        sesion.guardar(dueno.clone()).unwrap();
+        assert_eq!(
+            estado_sesion_dueno(&db, &sesion).unwrap(),
+            Some(dueno.clone())
+        );
+        assert_eq!(sesion.leer().unwrap(), Some(dueno.clone()));
+
+        // Se le revoca el permiso de página: limpia.
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "DELETE FROM usuario_permisos WHERE usuario_id = ?1",
+                rusqlite::params![dueno.usuario_id],
+            )
+            .unwrap();
+        }
         assert_eq!(estado_sesion_dueno(&db, &sesion).unwrap(), None);
         assert_eq!(sesion.leer().unwrap(), None);
 
@@ -820,6 +929,165 @@ mod tests {
     }
 
     #[test]
+    fn lecturas_y_edicion_exigen_miniseccion_correspondiente() {
+        let (db, dir) = db_temporal("comandos_minisecciones");
+        generar_demo(&dir).expect("demo de prueba");
+        let dep = {
+            let conn = db.conn.lock().unwrap();
+            set_modulo_activo(&conn, true).unwrap();
+            let dep = insertar_usuario(&conn, "Dependiente", Some("1234"), false, true);
+            otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            dep
+        };
+        let sesion_dep = DuenoSesion {
+            usuario_id: dep,
+            nombre: "Dependiente".to_string(),
+        };
+        let cliente_id = {
+            let conn = db.conn.lock().unwrap();
+            clientes::crear_cliente(
+                &conn,
+                "555-9501",
+                "Cliente Original",
+                "2026-01-01 09:00:00",
+            )
+            .unwrap()
+        };
+        let fecha = "2026-01-17 00:00:00";
+
+        // Sin sesión no se modifica nada (ni el barrido de vencimientos).
+        let error = listar_clientes_actualizados(&db, None, fecha).unwrap_err();
+        assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+        let error = listar_clientes_por_vencer_actualizados(&db, None, fecha).unwrap_err();
+        assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+        let error = editar_cliente_autorizado(
+            &db,
+            None,
+            cliente_id,
+            "555-9502",
+            "Sin Sesión",
+            fecha,
+        )
+        .unwrap_err();
+        assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+
+        // No gerente con página y sin filas: solo `clientes`.
+        assert!(listar_clientes_actualizados(&db, Some(&sesion_dep), fecha).is_ok());
+        let error =
+            listar_clientes_por_vencer_actualizados(&db, Some(&sesion_dep), fecha).unwrap_err();
+        assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+        let error = editar_cliente_autorizado(
+            &db,
+            Some(&sesion_dep),
+            cliente_id,
+            "555-9502",
+            "Sin Permiso",
+            fecha,
+        )
+        .unwrap_err();
+        assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+        {
+            let conn = db.conn.lock().unwrap();
+            let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
+            assert_eq!(cli.nombre, "Cliente Original");
+            assert_eq!(cli.telefono, "555-9501");
+        }
+
+        // Con `por_vencer` y `panel` concedidas, listar y editar funcionan;
+        // `clientes` ya no está permitida.
+        {
+            let conn = db.conn.lock().unwrap();
+            guardar_minisecciones(
+                &conn,
+                dep,
+                &["por_vencer".to_string(), "panel".to_string()],
+            )
+            .unwrap();
+        }
+        assert!(listar_clientes_por_vencer_actualizados(&db, Some(&sesion_dep), fecha).is_ok());
+        let error = listar_clientes_actualizados(&db, Some(&sesion_dep), fecha).unwrap_err();
+        assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+        let editado = editar_cliente_autorizado(
+            &db,
+            Some(&sesion_dep),
+            cliente_id,
+            "555-9502",
+            "Cliente Editado",
+            fecha,
+        )
+        .unwrap();
+        assert_eq!(editado.nombre, "Cliente Editado");
+        assert_eq!(editado.telefono, "555-9502");
+
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn minisecciones_usuario_valida_licencia_y_guarda_en_transaccion() {
+        let (db, dir) = db_temporal("comandos_minisecciones_cmd");
+        let (dep, gerente) = {
+            let conn = db.conn.lock().unwrap();
+            let dep = insertar_usuario(&conn, "Dependiente", Some("1234"), false, true);
+            otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            let gerente = insertar_usuario(&conn, "Gerente Comandos", None, true, true);
+            (dep, gerente)
+        };
+
+        // Sin licencia no se escribe, pero la lectura sigue funcionando.
+        assert_eq!(
+            guardar_minisecciones_usuario(&db, dep, &["panel".to_string()]).unwrap_err(),
+            ERROR_SIN_LICENCIA
+        );
+        assert_eq!(
+            obtener_minisecciones_usuario(&db, dep).unwrap(),
+            vec!["clientes".to_string()]
+        );
+
+        generar_demo(&dir).expect("demo de prueba");
+        let guardadas = guardar_minisecciones_usuario(
+            &db,
+            dep,
+            &["panel".to_string(), "por_vencer".to_string(), "panel".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            guardadas,
+            vec!["por_vencer".to_string(), "panel".to_string()]
+        );
+        assert_eq!(obtener_minisecciones_usuario(&db, dep).unwrap(), guardadas);
+
+        // Lista vacía con página: error y conserva lo guardado.
+        let error = guardar_minisecciones_usuario(&db, dep, &[]).unwrap_err();
+        assert!(error.contains("al menos una minisección"), "error: {error}");
+        assert_eq!(
+            obtener_minisecciones_usuario(&db, dep).unwrap(),
+            vec!["por_vencer".to_string(), "panel".to_string()]
+        );
+
+        // Gerente: siempre las tres sin tocar filas.
+        assert_eq!(
+            guardar_minisecciones_usuario(&db, gerente, &[]).unwrap(),
+            vec![
+                "clientes".to_string(),
+                "por_vencer".to_string(),
+                "panel".to_string()
+            ]
+        );
+
+        let error = guardar_minisecciones_usuario(
+            &db,
+            99999,
+            &["clientes".to_string()],
+        )
+        .unwrap_err();
+        assert_eq!(error, "El usuario no existe");
+
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
     fn lecturas_publicas_normalizan_vencidos() {
         let (db, dir) = db_temporal("comandos_lecturas_vencidas");
         generar_demo(&dir).expect("demo de prueba");
@@ -827,6 +1095,10 @@ mod tests {
             let conn = db.conn.lock().unwrap();
             set_modulo_activo(&conn, true).unwrap();
         }
+        let dueno = {
+            let conn = db.conn.lock().unwrap();
+            crear_gerente_con_sesion(&conn, "Dueña Lecturas")
+        };
         let fecha = "2026-01-17 00:00:00";
         let crear_vencido = |telefono: &str, venta: i64| -> i64 {
             let conn = db.conn.lock().unwrap();
@@ -876,14 +1148,15 @@ mod tests {
 
         // Listar todos normaliza.
         let c2 = crear_vencido("555-9202", 2);
-        let lista = listar_clientes_actualizados(&db, fecha).unwrap();
+        let lista = listar_clientes_actualizados(&db, Some(&dueno), fecha).unwrap();
         let cli2 = lista.iter().find(|c| c.id == c2).unwrap();
         assert_eq!(cli2.saldo_puntos, 0);
         assert_eq!(cli2.vencen_en, None);
 
         // Listar por vencer normaliza y no incluye al vencido.
         let c3 = crear_vencido("555-9203", 3);
-        let por_vencer = listar_clientes_por_vencer_actualizados(&db, fecha).unwrap();
+        let por_vencer =
+            listar_clientes_por_vencer_actualizados(&db, Some(&dueno), fecha).unwrap();
         assert!(por_vencer.is_empty());
         {
             let conn = db.conn.lock().unwrap();
@@ -914,7 +1187,7 @@ mod tests {
         assert_eq!(estado_antes.0, 100);
         assert_eq!(estado_antes.1.as_deref(), Some(VENCEN_VENCIDO));
 
-        // La sesión del dueño existe y no debe tocarse al fallar la licencia.
+        // La sesión de Vuelve y gana existe y no debe tocarse al fallar la licencia.
         let sesion = SesionDuenoVyg::default();
         sesion.guardar(dueno.clone()).unwrap();
 
@@ -923,11 +1196,11 @@ mod tests {
             ERROR_SIN_LICENCIA
         );
         assert_eq!(
-            listar_clientes_actualizados(&db, fecha).unwrap_err(),
+            listar_clientes_actualizados(&db, Some(&dueno), fecha).unwrap_err(),
             ERROR_SIN_LICENCIA
         );
         assert_eq!(
-            listar_clientes_por_vencer_actualizados(&db, fecha).unwrap_err(),
+            listar_clientes_por_vencer_actualizados(&db, Some(&dueno), fecha).unwrap_err(),
             ERROR_SIN_LICENCIA
         );
         assert_eq!(
@@ -974,11 +1247,11 @@ mod tests {
             ERROR_LICENCIA_INVALIDA
         );
         assert_eq!(
-            listar_clientes_actualizados(&db, fecha).unwrap_err(),
+            listar_clientes_actualizados(&db, Some(&dueno), fecha).unwrap_err(),
             ERROR_LICENCIA_INVALIDA
         );
         assert_eq!(
-            listar_clientes_por_vencer_actualizados(&db, fecha).unwrap_err(),
+            listar_clientes_por_vencer_actualizados(&db, Some(&dueno), fecha).unwrap_err(),
             ERROR_LICENCIA_INVALIDA
         );
         assert_eq!(
@@ -1024,7 +1297,7 @@ mod tests {
             let conn = db.conn.lock().unwrap();
             crear_cliente_vencido(&conn, "555-9402", 2)
         };
-        let lista = listar_clientes_actualizados(&db, fecha).unwrap();
+        let lista = listar_clientes_actualizados(&db, Some(&dueno), fecha).unwrap();
         let cli_listar = lista.iter().find(|c| c.id == c_listar).unwrap();
         assert_eq!(cli_listar.saldo_puntos, 0);
         assert_eq!(cli_listar.vencen_en, None);
@@ -1034,7 +1307,7 @@ mod tests {
             let conn = db.conn.lock().unwrap();
             crear_cliente_vencido(&conn, "555-9403", 3)
         };
-        let por_vencer = listar_clientes_por_vencer_actualizados(&db, fecha).unwrap();
+        let por_vencer = listar_clientes_por_vencer_actualizados(&db, Some(&dueno), fecha).unwrap();
         assert!(por_vencer.is_empty());
         {
             let conn = db.conn.lock().unwrap();

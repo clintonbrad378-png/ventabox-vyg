@@ -453,6 +453,8 @@ export default function Ventas() {
       }
       return siguiente;
     });
+    // La merma del canje pudo descontar stock de tienda: refrescar inventario.
+    cargar(true);
   }
 
   async function cobrar() {
@@ -714,6 +716,9 @@ export default function Ventas() {
                   <div className="flex flex-wrap gap-1.5 mt-auto pt-3">
                     <span className="text-xs text-surface-400">{t("Quedan: {n}", { n: fmt2(item.cantidad) })}</span>
                     {bajoStock && <Badge variant="danger" size="sm">{t("Poco")}</Badge>}
+                    {moduloActivo && vygProductosSinPuntosSet.has(Number(item.product_id)) && (
+                      <Badge variant="warning" size="sm">{t("Sin puntos")}</Badge>
+                    )}
                     {enCarrito && <Badge variant="primary" size="sm">{t("En lista: {n}", { n: fmt2(enCarrito.cantidad) })}</Badge>}
                   </div>
                 </button>

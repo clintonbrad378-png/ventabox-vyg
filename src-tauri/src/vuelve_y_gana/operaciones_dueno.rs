@@ -1,19 +1,20 @@
-//! Operaciones reservadas al dueño: resolver avisos de revisión y corregir
-//! puntos manualmente.
+//! Operaciones de la minisección `panel`: resolver avisos de revisión y
+//! corregir puntos manualmente.
 //!
 //! Todas las funciones reciben `&rusqlite::Connection` y NO abren
 //! transacciones propias: el llamador (comando Tauri) las envuelve en
-//! `Database::with_transaction`. El dueño se valida siempre contra la base con
-//! `requerir_dueno`, que devuelve el nombre actual del usuario; nunca se confía
-//! en el nombre enviado por el frontend.
+//! `Database::with_transaction`. La sesión se valida siempre contra la base con
+//! `requerir_miniseccion(..., "panel")`, que devuelve el nombre actual del
+//! usuario; nunca se confía en el nombre enviado por el frontend.
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
+use super::permisos::requerir_miniseccion;
 use super::puntos::{
     fin_de_vigencia, normalizar_fecha, procesar_vencimiento_cliente, TIPO_CORRECCION,
 };
-use super::sesion::{requerir_dueno, DuenoSesion};
+use super::sesion::DuenoSesion;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct AvisoRevision {
@@ -98,8 +99,8 @@ pub(crate) fn listar_avisos_pendientes(conn: &Connection) -> Result<Vec<AvisoRev
     Ok(avisos)
 }
 
-/// Resuelve un aviso pendiente (solo dueño). Guarda quién (`resuelto_por`),
-/// cuándo (`resuelto_en`) y por qué (`resolucion`).
+/// Resuelve un aviso pendiente (minisección `panel`). Guarda quién
+/// (`resuelto_por`), cuándo (`resuelto_en`) y por qué (`resolucion`).
 pub(crate) fn resolver_aviso(
     conn: &Connection,
     sesion: Option<&DuenoSesion>,
@@ -107,7 +108,7 @@ pub(crate) fn resolver_aviso(
     resolucion: &str,
     fecha: &str,
 ) -> Result<AvisoRevision, String> {
-    let dueno = requerir_dueno(conn, sesion)?;
+    let dueno = requerir_miniseccion(conn, sesion, "panel")?;
     let motivo = resolucion.trim();
     if motivo.is_empty() {
         return Err("La resolución del aviso no puede estar vacía".to_string());
@@ -137,11 +138,11 @@ pub(crate) fn resolver_aviso(
     obtener_aviso(conn, aviso_id)
 }
 
-/// Corrige manualmente los puntos de un cliente (solo dueño).
+/// Corrige manualmente los puntos de un cliente (minisección `panel`).
 ///
 /// No abre transacción propia: debe llamarse dentro de
 /// `Database::with_transaction`. Registra en el movimiento `correccion` quién
-/// (`usuario` = nombre real del dueño en la base), cuándo (`created_at`),
+/// (`usuario` = nombre real del usuario en la base), cuándo (`created_at`),
 /// cuánto (`puntos` = ajuste) y por qué (`descripcion = "Corrección: motivo"`).
 ///
 /// Antes de aplicar el ajuste procesa el vencimiento del cliente con la fecha
@@ -157,7 +158,7 @@ pub(crate) fn corregir_puntos(
     motivo: &str,
     fecha: &str,
 ) -> Result<ResultadoCorreccion, String> {
-    let dueno = requerir_dueno(conn, sesion)?;
+    let dueno = requerir_miniseccion(conn, sesion, "panel")?;
 
     let motivo = motivo.trim();
     if motivo.is_empty() {
@@ -248,8 +249,9 @@ mod tests {
     use super::*;
     use crate::vuelve_y_gana::clientes::{crear_cliente, obtener_cliente};
     use crate::vuelve_y_gana::puntos::sumar_puntos;
+    use crate::vuelve_y_gana::permisos::guardar_minisecciones;
     use crate::vuelve_y_gana::sesion::pruebas::{
-        crear_gerente_con_sesion, db_temporal, insertar_usuario, limpiar,
+        crear_gerente_con_sesion, db_temporal, insertar_usuario, limpiar, otorgar_seccion,
     };
     use crate::vuelve_y_gana::sesion::DuenoSesion;
 
@@ -347,6 +349,17 @@ mod tests {
             };
             assert!(resolver_aviso(&conn, Some(&sesion_inactivo), aviso1, "Motivo", fecha).is_err());
 
+            // No gerente con página pero sin minisección panel (default clientes).
+            let dep = insertar_usuario(&conn, "Dependiente", Some("1234"), false, true);
+            otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            let sesion_dep = DuenoSesion {
+                usuario_id: dep,
+                nombre: "Nombre Falso".to_string(),
+            };
+            let error =
+                resolver_aviso(&conn, Some(&sesion_dep), aviso1, "Motivo", fecha).unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+
             let sin_pin = insertar_usuario(&conn, "Gerente Sin Pin", None, true, true);
             let sesion_sin_pin = DuenoSesion {
                 usuario_id: sin_pin,
@@ -424,6 +437,17 @@ mod tests {
             assert_eq!(resuelto_sin_pin.resuelto_por, "Gerente Sin Pin");
             assert_eq!(resuelto_sin_pin.resolucion, "Revisado");
             assert!(listar_avisos_pendientes(&conn).unwrap().is_empty());
+
+            // Con minisección panel concedida, el no gerente puede resolver y
+            // se guarda el nombre real de la BD, no el de la sesión.
+            let aviso3 = insertar_aviso_pendiente(&conn, cliente_id);
+            guardar_minisecciones(&conn, dep, &["panel".to_string()]).unwrap();
+            let resuelto_dep =
+                resolver_aviso(&conn, Some(&sesion_dep), aviso3, "Caso revisado", fecha).unwrap();
+            assert_eq!(resuelto_dep.estado, "resuelto");
+            assert_eq!(resuelto_dep.resuelto_por, "Dependiente");
+            assert_eq!(resuelto_dep.resolucion, "Caso revisado");
+            assert!(listar_avisos_pendientes(&conn).unwrap().is_empty());
         }
         drop(db);
         limpiar(&dir);
@@ -474,6 +498,18 @@ mod tests {
                 corregir_puntos(&conn, Some(&inexistente), cliente_id, 10, "Motivo", fecha)
                     .is_err()
             );
+
+            // No gerente con página pero sin minisección panel (default clientes).
+            let dep = insertar_usuario(&conn, "Dependiente", Some("1234"), false, true);
+            otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            let sesion_dep = DuenoSesion {
+                usuario_id: dep,
+                nombre: "Nombre Falso".to_string(),
+            };
+            let error =
+                corregir_puntos(&conn, Some(&sesion_dep), cliente_id, 10, "Motivo", fecha)
+                    .unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
 
             assert_eq!(contar_correcciones(&conn, cliente_id), 0);
             let cli = obtener_cliente(&conn, cliente_id).unwrap().unwrap();
@@ -591,6 +627,26 @@ mod tests {
             assert_eq!(res_sin_pin.usuario, "Gerente Sin Pin");
             assert_eq!(res_sin_pin.ajuste, 2);
             assert_eq!(res_sin_pin.saldo_final, 7);
+
+            // Con minisección panel concedida, el no gerente puede corregir y
+            // se guarda el nombre real de la BD.
+            guardar_minisecciones(&conn, dep, &["panel".to_string()]).unwrap();
+            let res_dep = corregir_puntos(
+                &conn,
+                Some(&sesion_dep),
+                cliente_id,
+                3,
+                "Ajuste dependiente",
+                "2026-02-04 09:00:00",
+            )
+            .unwrap();
+            assert_eq!(res_dep.usuario, "Dependiente");
+            assert_eq!(res_dep.ajuste, 3);
+            assert_eq!(res_dep.saldo_final, 10);
+            assert_eq!(
+                movimiento_por_id(&conn, res_dep.movimiento_id).4,
+                "Dependiente"
+            );
         }
         drop(db);
         limpiar(&dir);

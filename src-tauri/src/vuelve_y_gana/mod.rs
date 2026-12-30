@@ -9,7 +9,7 @@
 //! existentes.
 //!
 //! Funciones de datos (`canjes`, `clientes`, `config`, `operaciones_dueno`,
-//! `panel`, `puntos`, `ventas`): NO abren transacciones propias; reciben
+//! `panel`, `permisos`, `puntos`, `ventas`): NO abren transacciones propias; reciben
 //! `&rusqlite::Connection` y operan directamente sobre ella para poder usarse
 //! dentro de `Database::with_transaction` (que no es reentrante).
 //!
@@ -29,6 +29,7 @@ pub(crate) mod comandos;
 pub(crate) mod config;
 pub(crate) mod operaciones_dueno;
 pub(crate) mod panel;
+pub(crate) mod permisos;
 pub(crate) mod puntos;
 pub(crate) mod sesion;
 pub(crate) mod ventas;

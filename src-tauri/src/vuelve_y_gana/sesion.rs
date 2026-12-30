@@ -1,16 +1,22 @@
-//! Sesión del dueño para el módulo «Vuelve y gana».
+//! Sesión de Vuelve y gana.
 //!
-//! Dueño = usuario activo con `usuarios.es_gerente = 1`. El módulo no pide PIN:
-//! la sesión se crea en Rust comprobando contra la base que el usuario existe,
-//! está activo y es gerente. La sesión vive en memoria en el estado Tauri
-//! `SesionDuenoVyg`; las operaciones sensibles siempre llaman a
-//! `requerir_dueno` contra la base para comprobar que el usuario sigue activo
-//! y es gerente.
+//! La sesión la puede iniciar cualquier usuario activo con permiso de página
+//! `vuelve-y-gana` en `usuario_permisos`, o cualquier gerente
+//! (`usuarios.es_gerente = 1`). El módulo no pide PIN: la sesión se crea en
+//! Rust comprobando contra la base que el usuario existe, está activo y tiene
+//! acceso. La sesión vive en memoria en el estado Tauri `SesionDuenoVyg`.
+//! Las operaciones sensibles se validan siempre contra la base con
+//! `permisos::requerir_miniseccion`, que además comprueba la minisección
+//! requerida (`clientes`, `por_vencer` o `panel`); los gerentes siempre tienen
+//! las tres. Los nombres `DuenoSesion`, `SesionDuenoVyg` y los comandos
+//! `*_dueno` se conservan por compatibilidad.
 
 use std::sync::Mutex;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Serialize;
+
+use super::permisos::autenticar_sesion_vuelve_y_gana;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct DuenoSesion {
@@ -18,7 +24,7 @@ pub(crate) struct DuenoSesion {
     pub nombre: String,
 }
 
-/// Estado Tauri de la sesión del dueño para «Vuelve y gana».
+/// Estado Tauri de la sesión de «Vuelve y gana».
 #[derive(Default)]
 pub(crate) struct SesionDuenoVyg {
     sesion: Mutex<Option<DuenoSesion>>,
@@ -45,64 +51,14 @@ impl SesionDuenoVyg {
     }
 }
 
-/// Autentica al dueño por `usuario_id`. Exige que el usuario exista, esté
-/// activo y sea gerente; no requiere PIN.
+/// Autentica una sesión de Vuelve y gana por `usuario_id`. Exige que el
+/// usuario exista, esté activo y sea gerente o tenga permiso de página
+/// `vuelve-y-gana`; no requiere PIN ni minisecciones guardadas.
 pub(crate) fn autenticar_dueno(
     conn: &Connection,
     usuario_id: i64,
 ) -> Result<DuenoSesion, String> {
-    let fila: Option<(String, i64, i64)> = conn
-        .query_row(
-            "SELECT nombre, es_gerente, activo
-             FROM usuarios WHERE id = ?1",
-            rusqlite::params![usuario_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    let Some((nombre, es_gerente, activo)) = fila else {
-        return Err("El usuario no existe".to_string());
-    };
-    if activo != 1 {
-        return Err("El usuario está desactivado".to_string());
-    }
-    if es_gerente != 1 {
-        return Err("Solo el dueño (usuario gerente) puede entrar a Vuelve y gana".to_string());
-    }
-    Ok(DuenoSesion { usuario_id, nombre })
-}
-
-/// Comprueba una sesión de dueño contra la base y devuelve el nombre actual.
-/// Rechaza si no hay sesión, el usuario ya no existe, fue desactivado o perdió
-/// `es_gerente`.
-pub(crate) fn requerir_dueno(
-    conn: &Connection,
-    sesion: Option<&DuenoSesion>,
-) -> Result<DuenoSesion, String> {
-    let Some(sesion) = sesion else {
-        return Err("Se requiere la sesión del dueño para esta operación".to_string());
-    };
-    let fila: Option<(String, i64, i64)> = conn
-        .query_row(
-            "SELECT nombre, es_gerente, activo
-             FROM usuarios WHERE id = ?1",
-            rusqlite::params![sesion.usuario_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    let Some((nombre, es_gerente, activo)) = fila else {
-        return Err("La sesión del dueño no es válida: el usuario no existe".to_string());
-    };
-    if activo != 1 || es_gerente != 1 {
-        return Err(
-            "La sesión del dueño no es válida: el usuario ya no es un gerente activo".to_string(),
-        );
-    }
-    Ok(DuenoSesion {
-        usuario_id: sesion.usuario_id,
-        nombre,
-    })
+    autenticar_sesion_vuelve_y_gana(conn, usuario_id)
 }
 
 #[cfg(test)]
@@ -163,12 +119,34 @@ pub(crate) mod pruebas {
         let id = insertar_usuario(conn, nombre, Some("1234"), true, true);
         autenticar_dueno(conn, id).unwrap()
     }
+
+    pub(crate) fn otorgar_seccion(conn: &Connection, usuario_id: i64, seccion: &str) {
+        conn.execute(
+            "INSERT OR IGNORE INTO usuario_permisos (usuario_id, seccion) VALUES (?1, ?2)",
+            rusqlite::params![usuario_id, seccion],
+        )
+        .unwrap();
+    }
+
+    pub(crate) fn quitar_seccion(conn: &Connection, usuario_id: i64, seccion: &str) {
+        conn.execute(
+            "DELETE FROM usuario_permisos WHERE usuario_id = ?1 AND seccion = ?2",
+            rusqlite::params![usuario_id, seccion],
+        )
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::pruebas::{crear_gerente_con_sesion, db_temporal, insertar_usuario, limpiar};
+    use super::pruebas::{
+        crear_gerente_con_sesion, db_temporal, insertar_usuario, limpiar, otorgar_seccion,
+        quitar_seccion,
+    };
     use super::*;
+    use crate::vuelve_y_gana::permisos::{
+        guardar_minisecciones, obtener_minisecciones_efectivas, requerir_miniseccion,
+    };
 
     #[test]
     fn login_correcto_gerente_activo_con_y_sin_pin() {
@@ -200,17 +178,52 @@ mod tests {
     }
 
     #[test]
-    fn login_rechaza_no_gerente_inactivo_e_inexistente() {
+    fn login_acepta_no_gerente_activo_con_pagina_y_sin_filas() {
+        let (db, dir) = db_temporal("sesion_login_no_gerente");
+        {
+            let conn = db.conn.lock().unwrap();
+            let dep = insertar_usuario(&conn, "Dependiente", Some("1234"), false, true);
+            otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            let sesion = autenticar_dueno(&conn, dep).unwrap();
+            assert_eq!(
+                sesion,
+                DuenoSesion {
+                    usuario_id: dep,
+                    nombre: "Dependiente".to_string(),
+                }
+            );
+            assert_eq!(
+                obtener_minisecciones_efectivas(&conn, dep).unwrap(),
+                vec!["clientes".to_string()]
+            );
+
+            // Con minisecciones guardadas también inicia sin PIN.
+            guardar_minisecciones(&conn, dep, &["panel".to_string()]).unwrap();
+            assert_eq!(autenticar_dueno(&conn, dep).unwrap().usuario_id, dep);
+        }
+        drop(db);
+        limpiar(&dir);
+    }
+
+    #[test]
+    fn login_rechaza_sin_pagina_inactivo_e_inexistente() {
         let (db, dir) = db_temporal("sesion_rechazos");
         {
             let conn = db.conn.lock().unwrap();
 
             let cajero = insertar_usuario(&conn, "Cajero", Some("1234"), false, true);
             let error = autenticar_dueno(&conn, cajero).unwrap_err();
-            assert!(error.contains("Solo el dueño"), "error: {error}");
+            assert!(error.contains("permiso"), "error: {error}");
+            assert!(!error.contains("sesión del dueño"), "error: {error}");
 
             let inactivo = insertar_usuario(&conn, "Gerente Inactivo", Some("1234"), true, false);
             let error = autenticar_dueno(&conn, inactivo).unwrap_err();
+            assert!(error.contains("desactivado"), "error: {error}");
+
+            let inactivo_con_pagina =
+                insertar_usuario(&conn, "Dependiente Inactivo", Some("1234"), false, false);
+            otorgar_seccion(&conn, inactivo_con_pagina, "vuelve-y-gana");
+            let error = autenticar_dueno(&conn, inactivo_con_pagina).unwrap_err();
             assert!(error.contains("desactivado"), "error: {error}");
 
             let error = autenticar_dueno(&conn, 99999).unwrap_err();
@@ -221,14 +234,17 @@ mod tests {
     }
 
     #[test]
-    fn requerir_dueno_valida_sesion_y_cambios_en_bd() {
+    fn requerir_miniseccion_valida_sesion_pagina_y_cambios_en_bd() {
         let (db, dir) = db_temporal("sesion_requerir");
         {
             let conn = db.conn.lock().unwrap();
-            assert!(requerir_dueno(&conn, None).is_err());
+            let error = requerir_miniseccion(&conn, None, "clientes").unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+            assert!(!error.contains("sesión del dueño"), "error: {error}");
 
+            // Gerente activo sin PIN ni filas: tiene las tres minisecciones.
             let dueno = crear_gerente_con_sesion(&conn, "Dueña Original");
-            let renovada = requerir_dueno(&conn, Some(&dueno)).unwrap();
+            let renovada = requerir_miniseccion(&conn, Some(&dueno), "panel").unwrap();
             assert_eq!(renovada.nombre, "Dueña Original");
 
             // El nombre se toma de la base si cambió.
@@ -237,18 +253,61 @@ mod tests {
                 rusqlite::params![dueno.usuario_id],
             )
             .unwrap();
-            assert_eq!(
-                requerir_dueno(&conn, Some(&dueno)).unwrap().nombre,
-                "Dueña Renombrada"
-            );
+            for miniseccion in ["clientes", "por_vencer", "panel"] {
+                assert_eq!(
+                    requerir_miniseccion(&conn, Some(&dueno), miniseccion)
+                        .unwrap()
+                        .nombre,
+                    "Dueña Renombrada"
+                );
+            }
 
-            // Sesión fabricada de un no gerente.
+            // Sesión fabricada de un no gerente sin página.
             let cajero = insertar_usuario(&conn, "Cajero", Some("1234"), false, true);
             let sesion_cajero = DuenoSesion {
                 usuario_id: cajero,
                 nombre: "Cajero".to_string(),
             };
-            assert!(requerir_dueno(&conn, Some(&sesion_cajero)).is_err());
+            let error =
+                requerir_miniseccion(&conn, Some(&sesion_cajero), "clientes").unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+            assert!(error.contains("permiso"), "error: {error}");
+
+            // No gerente con página y sin filas: por compatibilidad solo clientes.
+            let dep = insertar_usuario(&conn, "Dependiente", Some("1234"), false, true);
+            otorgar_seccion(&conn, dep, "vuelve-y-gana");
+            let sesion_dep = DuenoSesion {
+                usuario_id: dep,
+                nombre: "Dependiente".to_string(),
+            };
+            assert_eq!(
+                requerir_miniseccion(&conn, Some(&sesion_dep), "clientes")
+                    .unwrap()
+                    .usuario_id,
+                dep
+            );
+            for miniseccion in ["por_vencer", "panel"] {
+                let error = requerir_miniseccion(&conn, Some(&sesion_dep), miniseccion)
+                    .unwrap_err();
+                assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+            }
+
+            guardar_minisecciones(
+                &conn,
+                dep,
+                &["panel".to_string(), "por_vencer".to_string()],
+            )
+            .unwrap();
+            assert!(requerir_miniseccion(&conn, Some(&sesion_dep), "por_vencer").is_ok());
+            assert!(requerir_miniseccion(&conn, Some(&sesion_dep), "panel").is_ok());
+            assert!(requerir_miniseccion(&conn, Some(&sesion_dep), "clientes").is_err());
+
+            // Revocar la página tras iniciar sesión deniega aunque conserve filas.
+            quitar_seccion(&conn, dep, "vuelve-y-gana");
+            let error =
+                requerir_miniseccion(&conn, Some(&sesion_dep), "panel").unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+            assert!(error.contains("permiso"), "error: {error}");
 
             // Un gerente activo sin PIN es aceptado.
             let sin_pin = insertar_usuario(&conn, "Gerente Sin Pin", None, true, true);
@@ -256,7 +315,7 @@ mod tests {
                 usuario_id: sin_pin,
                 nombre: "Gerente Sin Pin".to_string(),
             };
-            let renovada = requerir_dueno(&conn, Some(&sesion_sin_pin)).unwrap();
+            let renovada = requerir_miniseccion(&conn, Some(&sesion_sin_pin), "panel").unwrap();
             assert_eq!(
                 renovada,
                 DuenoSesion {
@@ -271,15 +330,17 @@ mod tests {
                 rusqlite::params![dueno.usuario_id],
             )
             .unwrap();
-            assert!(requerir_dueno(&conn, Some(&dueno)).is_err());
+            assert!(requerir_miniseccion(&conn, Some(&dueno), "panel").is_err());
 
-            // Pierde es_gerente después de iniciar sesión.
+            // Pierde es_gerente y no tiene página después de iniciar sesión.
             conn.execute(
                 "UPDATE usuarios SET activo = 1, es_gerente = 0 WHERE id = ?1",
                 rusqlite::params![dueno.usuario_id],
             )
             .unwrap();
-            assert!(requerir_dueno(&conn, Some(&dueno)).is_err());
+            let error = requerir_miniseccion(&conn, Some(&dueno), "panel").unwrap_err();
+            assert!(error.contains("sesión de Vuelve y gana"), "error: {error}");
+            assert!(error.contains("permiso"), "error: {error}");
 
             // Recupera gerente sin PIN: sigue siendo válido.
             conn.execute(
@@ -288,7 +349,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                requerir_dueno(&conn, Some(&dueno)).unwrap().usuario_id,
+                requerir_miniseccion(&conn, Some(&dueno), "panel")
+                    .unwrap()
+                    .usuario_id,
                 dueno.usuario_id
             );
         }

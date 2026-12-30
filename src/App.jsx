@@ -28,7 +28,7 @@ import MediosBasicos from "./pages/MediosBasicos";
 import MiCaja from "./pages/MiCaja";
 import ActivacionLicencia from "./pages/ActivacionLicencia";
 import VuelveYGana from "./features/vuelve-y-gana/VuelveYGana";
-import { VygConfigProvider, useVygConfig } from "./features/vuelve-y-gana/VygConfigContext";
+import { VygConfigProvider } from "./features/vuelve-y-gana/VygConfigContext";
 import { Button, Input, Badge } from "./components/ui";
 import ErrorBoundary from "./components/ErrorBoundary";
 import LanguageSwitcher from "./components/LanguageSwitcher";
@@ -223,8 +223,7 @@ function SinAcceso() {
 }
 
 function AppContent() {
-  const { autenticado, loading, puedeVer, esGerente } = useAuth();
-  const { moduloActivo } = useVygConfig();
+  const { autenticado, loading, puedeVer } = useAuth();
   const { t } = useLang();
   const location = useLocation();
   const rutaAnteriorRef = useRef(null);
@@ -277,11 +276,7 @@ function AppContent() {
     return <UserGate />;
   }
 
-  const permitidas = RUTAS.filter(
-    (r) =>
-      puedeVer(r.seccion) &&
-      (r.seccion !== "vuelve-y-gana" || moduloActivo || esGerente)
-  );
+  const permitidas = RUTAS.filter((r) => puedeVer(r.seccion));
   const inicio = puedeVer("dashboard")
     ? <ErrorBoundary><Dashboard /></ErrorBoundary>
     : (permitidas[0]

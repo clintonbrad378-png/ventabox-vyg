@@ -15,6 +15,8 @@ import {
   generarSolicitudId,
 } from "../utils";
 
+const JUSTIFICACION_MERMA_INICIAL = "Concurso Vuelve y Gana";
+
 // Modal de canje reutilizable (también se usa en Ventas).
 // Props:
 //   isOpen, onClose, cliente (ClienteVyg), onCanjeado(resultado)
@@ -36,7 +38,9 @@ export function VygCanjeModal({ isOpen, onClose, cliente, onCanjeado }) {
   const [mermaProductoId, setMermaProductoId] = useState("");
   const [mermaCantidad, setMermaCantidad] = useState("");
   const [mermaTipoOrigen, setMermaTipoOrigen] = useState("general");
-  const [mermaJustificacion, setMermaJustificacion] = useState("");
+  const [mermaJustificacion, setMermaJustificacion] = useState(
+    JUSTIFICACION_MERMA_INICIAL
+  );
 
   const clienteId = cliente?.id ?? null;
   // Si no se pasa `isOpen`, el modal se muestra mientras haya cliente.
@@ -46,6 +50,13 @@ export function VygCanjeModal({ isOpen, onClose, cliente, onCanjeado }) {
   useEffect(() => {
     if (!abierto || clienteId === null) {
       solicitudIdRef.current = null;
+      setSeleccionado(null);
+      setErrorCanje("");
+      setCargandoPremios(false);
+      setMermaProductoId("");
+      setMermaCantidad("");
+      setMermaTipoOrigen("general");
+      setMermaJustificacion(JUSTIFICACION_MERMA_INICIAL);
       return;
     }
     solicitudIdRef.current = generarSolicitudId();
@@ -53,6 +64,10 @@ export function VygCanjeModal({ isOpen, onClose, cliente, onCanjeado }) {
     setErrorCanje("");
     setErrorPremios("");
     setPremios([]);
+    setMermaProductoId("");
+    setMermaCantidad("");
+    setMermaTipoOrigen("general");
+    setMermaJustificacion(JUSTIFICACION_MERMA_INICIAL);
 
     let vivo = true;
     setCargandoPremios(true);
@@ -77,14 +92,18 @@ export function VygCanjeModal({ isOpen, onClose, cliente, onCanjeado }) {
 
   useEffect(() => {
     if (!abierto) return;
+    let vivo = true;
     (async () => {
       try {
         const lista = await invoke("listar_productos");
-        setProductos(Array.isArray(lista) ? lista : []);
+        if (vivo) setProductos(Array.isArray(lista) ? lista : []);
       } catch (e) {
-        setProductos([]);
+        if (vivo) setProductos([]);
       }
     })();
+    return () => {
+      vivo = false;
+    };
   }, [abierto]);
 
   if (!cliente) return null;
@@ -122,6 +141,10 @@ export function VygCanjeModal({ isOpen, onClose, cliente, onCanjeado }) {
       );
       solicitudIdRef.current = generarSolicitudId();
       setSeleccionado(null);
+      setMermaProductoId("");
+      setMermaCantidad("");
+      setMermaTipoOrigen("general");
+      setMermaJustificacion(JUSTIFICACION_MERMA_INICIAL);
       if (onCanjeado) onCanjeado(res);
       if (onClose) onClose();
     } catch (e) {
@@ -308,7 +331,7 @@ export function VygCanjeModal({ isOpen, onClose, cliente, onCanjeado }) {
               value={mermaJustificacion}
               onChange={(e) => setMermaJustificacion(e.target.value)}
               className="w-full rounded-xl border bg-surface-900/50 text-surface-50 transition-all duration-150 px-4 py-2.5 text-sm border-surface-600 hover:border-surface-500 focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
-              placeholder={t("Justificación de la merma")}
+              placeholder={t("Motivo del concurso")}
               disabled={enviando}
             />
           </div>

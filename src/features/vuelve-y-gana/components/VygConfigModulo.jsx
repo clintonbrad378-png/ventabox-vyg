@@ -6,11 +6,12 @@ import { useToast } from "../../../hooks/useToast";
 import { parseNum } from "../../../utils/numbers";
 import { Badge, Button, Input, SectionCard } from "../../../components/ui";
 import { useVygConfig } from "../VygConfigContext";
+import { esErrorSesionVyg } from "../utils";
 
 // Configuración del módulo (solo dueño): activar/desactivar, nombre editable
 // y porcentaje de pérdida. Se usa en el panel del dueño y en la vista cuando
 // el módulo está desactivado.
-export default function VygConfigModulo({ config, onConfigurada }) {
+export default function VygConfigModulo({ config, onConfigurada, onSesionInvalida }) {
   const { t } = useLang();
   const { success, error } = useToast();
   const { recargarConfig } = useVygConfig();
@@ -47,7 +48,11 @@ export default function VygConfigModulo({ config, onConfigurada }) {
       await recargarConfig();
       if (onConfigurada) onConfigurada(cambios);
     } catch (e) {
-      error(String(e?.message || e));
+      const msg = String(e?.message || e);
+      if (onSesionInvalida && esErrorSesionVyg(msg)) {
+        onSesionInvalida();
+      }
+      error(msg);
     } finally {
       setGuardando(null);
     }
